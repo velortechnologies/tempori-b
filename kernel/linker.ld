@@ -30,7 +30,12 @@ SECTIONS
         __bss_end = .;
     }
 
-    /* 64 KiB EL1 stack (stage 0). */
+    /* IRQ/FIQ handler C/Rust stack — separate from per-thread stacks so dispatch can use SP safely. */
+    . = ALIGN(16);
+    . += 0x2000;
+    __irq_stack_top = .;
+
+    /* 64 KiB EL1 boot stack (thread 0 idle uses this until first preempt saves a frame here). */
     . = ALIGN(16);
     . += 0x10000;
     __stack_top = .;

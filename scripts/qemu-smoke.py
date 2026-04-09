@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot `kernel` under QEMU `virt`, capture PL011 serial to a temp file, assert boot strings + timer dots.
+"""Boot `kernel` under QEMU `virt`, capture PL011 serial to a temp file, assert boot strings + threading demo (A/B lines).
 
 Without `qemu-system-aarch64` on PATH (or `QEMU_AARCH64`), exits 0 with a warning so host-only
 workflows still pass; set `STRICT_QEMU=1` to fail hard if QEMU is missing.
@@ -73,8 +73,11 @@ def main() -> int:
         print("qemu-smoke: missing EL1 CurrentEL line", file=sys.stderr)
         print(text[-4000:], file=sys.stderr)
         return 1
-    if text.count(".") < 3:
-        print("qemu-smoke: expected multiple timer '.' ticks", file=sys.stderr)
+    if text.count("A\n") < 2 or text.count("B\n") < 2:
+        print(
+            "qemu-smoke: expected multiple A/B lines from kernel threads (no ordering check)",
+            file=sys.stderr,
+        )
         print(text[-4000:], file=sys.stderr)
         return 1
 

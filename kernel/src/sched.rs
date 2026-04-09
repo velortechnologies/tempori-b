@@ -1,0 +1,213 @@
+#![allow(unsafe_op_in_unsafe_fn)]
+
+//! Stage-0 kernel threading: single CPU, EL1 only, timer preemption, plain round-robin.
+//! `weight` in [`Thread`] is reserved for future weighted RR — not used for policy yet.
+//!
+//! Invariants (meeting `threading`): kernel-only threads, no FP/SIMD save, preempt only via arch
+//! timer PPI 30, one saved-context shape (`El1IrqFrame`).
+
+use core::arch::asm;
+use core::mem::size_of;
+use core::ptr::{addr_of_mut, null_mut, write_bytes};
+
+use crate::El1IrqFrame;
+use crate::time;
+
+/// Exported for `switch.s` — layout must match assembly loads at offsets 0, 8, 16.
+#[repr(C)]
+pub struct SchedIrqSwitch {
+    pub old_saved_sp: *mut u64,
+    pub new_sp: u64,
+    pub do_switch: u64,
+}
+
+#[unsafe(no_mangle)]
+pub static mut sched_irq_switch: SchedIrqSwitch = SchedIrqSwitch {
+    old_saved_sp: null_mut(),
+    new_sp: 0,
+    do_switch: 0,
+};
+
+pub const MAX_THREADS: usize = 3;
+const _: () = assert!(MAX_THREADS == 3);
+const _: () = assert!((8192 - size_of::<El1IrqFrame>()) % 16 == 0);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThreadState {
+    Runnable,
+    Sleeping,
+}
+
+#[derive(Clone, Copy)]
+pub struct Thread {
+    saved_sp: u64,
+    state: ThreadState,
+    /// Wake time in [`time::monotonic_ns`] when [`ThreadState::Sleeping`]; ignored if runnable.
+    wake_at: u64,
+    /// Reserved for future weighted timeslicing — v0 scheduler ignores this field.
+    #[allow(dead_code)]
+    weight: u8,
+}
+
+impl Thread {
+    const fn new(weight: u8) -> Self {
+        Self {
+            saved_sp: 0,
+            state: ThreadState::Runnable,
+            wake_at: 0,
+            weight,
+        }
+    }
+
+    fn is_runnable(&self) -> bool {
+        self.state == ThreadState::Runnable
+    }
+}
+
+static mut THREADS: [Thread; MAX_THREADS] = [Thread::new(0), Thread::new(1), Thread::new(2)];
+
+static mut CURRENT: usize = 0;
+
+#[repr(C, align(16))]
+struct Stack8k([u8; 8192]);
+
+static mut STACK_A: Stack8k = Stack8k([0; 8192]);
+static mut STACK_B: Stack8k = Stack8k([0; 8192]);
+
+/// # Safety
+/// `entry` must be a valid `extern "C" fn() -> !` for this EL/stack.
+unsafe fn push_synthetic_frame(stack_base: *const u8, stack_size: usize, entry: usize) -> u64 {
+    let top = stack_base as usize + stack_size;
+    let frame_base = top - size_of::<El1IrqFrame>();
+    let p = frame_base as *mut u8;
+    write_bytes(p, 0, size_of::<El1IrqFrame>());
+    let f = p as *mut El1IrqFrame;
+    (*f).elr_el1 = entry as u64;
+    /* EL1h AArch64: M[4:0]=0b00101. */
+    (*f).spsr_el1 = 0x0000_0005;
+    frame_base as u64
+}
+
+pub unsafe fn init() {
+    let stack_a = addr_of_mut!(STACK_A) as *const u8;
+    let stack_b = addr_of_mut!(STACK_B) as *const u8;
+    let ep_a = thread_a_main as usize;
+    let ep_b = thread_b_main as usize;
+    THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
+    THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
+    THREADS[0] = Thread::new(0);
+    THREADS[1].state = ThreadState::Runnable;
+    THREADS[2].state = ThreadState::Runnable;
+    CURRENT = 0;
+}
+
+pub(crate) unsafe fn clear_irq_switch_request() {
+    sched_irq_switch.do_switch = 0;
+    sched_irq_switch.old_saved_sp = null_mut();
+    sched_irq_switch.new_sp = 0;
+}
+
+unsafe fn request_switch(from: usize, to: usize) {
+    let old = addr_of_mut!(THREADS[from].saved_sp);
+    let new_sp = THREADS[to].saved_sp;
+    if new_sp == 0 {
+        return;
+    }
+    sched_irq_switch.old_saved_sp = old;
+    sched_irq_switch.new_sp = new_sp;
+    sched_irq_switch.do_switch = 1;
+}
+
+unsafe fn wake_sleepers(now: u64) {
+    for i in 0..MAX_THREADS {
+        let t = &raw mut THREADS[i];
+        if (*t).state == ThreadState::Sleeping && now >= (*t).wake_at {
+            (*t).state = ThreadState::Runnable;
+        }
+    }
+}
+
+unsafe fn pick_next_runnable(from: usize) -> usize {
+    for step in 1..=MAX_THREADS {
+        let j = (from + step) % MAX_THREADS;
+        if THREADS[j].is_runnable() {
+            return j;
+        }
+    }
+    from
+}
+
+/// Timer IRQ path: rearm + wake sleepers + maybe preempt (round-robin).
+pub unsafe fn on_timer_tick() {
+    clear_irq_switch_request();
+    let now = time::monotonic_ns();
+    wake_sleepers(now);
+    let cur = CURRENT;
+    let next = pick_next_runnable(cur);
+    if next != cur {
+        request_switch(cur, next);
+        CURRENT = next;
+    }
+}
+
+unsafe fn pick_next_for_syscall(from: usize) -> usize {
+    pick_next_runnable(from)
+}
+
+/// Voluntary yield: runnable, switch to another runnable if any.
+pub unsafe fn yield_current(_frame: *mut El1IrqFrame) {
+    clear_irq_switch_request();
+    let cur = CURRENT;
+    let next = pick_next_for_syscall(cur);
+    if next != cur {
+        request_switch(cur, next);
+        CURRENT = next;
+    }
+}
+
+/// Sleep until `deadline` (monotonic ns); thread sleeps, another runnable runs.
+pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
+    clear_irq_switch_request();
+    let cur = CURRENT;
+    THREADS[cur].state = ThreadState::Sleeping;
+    THREADS[cur].wake_at = deadline;
+    let next = pick_next_for_syscall(cur);
+    if next == cur {
+        /* Only self runnable — should not happen while idle exists; spin until timer wakes others. */
+        THREADS[cur].state = ThreadState::Runnable;
+        return;
+    }
+    request_switch(cur, next);
+    CURRENT = next;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn thread_a_main() -> ! {
+    loop {
+        crate::uart_puts("A\n");
+        sleep_for_ns(1_000_000_000);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn thread_b_main() -> ! {
+    loop {
+        crate::uart_puts("B\n");
+        sleep_for_ns(1_000_000_000);
+    }
+}
+
+pub fn sleep_for_ns(ns: u64) {
+    let now = time::monotonic_ns();
+    let deadline = now.saturating_add(ns);
+    unsafe {
+        asm!("svc #1", in("x0") deadline, options(nomem));
+    }
+}
+
+#[allow(dead_code)]
+pub fn yield_cpu() {
+    unsafe {
+        asm!("svc #0", options(nomem));
+    }
+}

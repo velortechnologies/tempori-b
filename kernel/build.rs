@@ -42,8 +42,11 @@ fn target_cpu_from_rustflags() -> String {
 fn main() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let linker = manifest_dir.join("linker.ld");
-    println!("cargo:rustc-link-arg=-T{}", linker.display());
-    println!("cargo:rerun-if-changed={}", linker.display());
+    let target = std::env::var("TARGET").expect("TARGET must be set by Cargo");
+    if target == "aarch64-unknown-none-softfloat" {
+        println!("cargo:rustc-link-arg=-T{}", linker.display());
+        println!("cargo:rerun-if-changed={}", linker.display());
+    }
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=RTOS_BOARD");
@@ -54,6 +57,5 @@ fn main() {
     let cpu = target_cpu_from_rustflags();
     println!("cargo:rustc-env=RTOS_CPU={cpu}");
 
-    let triple = std::env::var("TARGET").expect("TARGET must be set by Cargo");
-    println!("cargo:rustc-env=RTOS_RUST_TARGET={triple}");
+    println!("cargo:rustc-env=RTOS_RUST_TARGET={target}");
 }

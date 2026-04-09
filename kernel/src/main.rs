@@ -2,6 +2,8 @@
 #![no_main]
 
 mod asm;
+mod sched;
+mod time;
 
 use core::arch::asm;
 use core::mem::size_of;
@@ -11,16 +13,16 @@ use kernel::{GICD_BASE, GICR_BASE, GICR_SGI_OFFSET, PL011_BASE, PPI_ARCH_TIMER};
 
 /// EL1 IRQ stack frame built in `vectors.s` (`sub sp, #272`): GPRs `x0..=x30`, `ELR_EL1`, `SPSR_EL1`, then 8-byte pad.
 #[repr(C)]
-struct El1IrqFrame {
-    gpr: [u64; 31],
-    elr_el1: u64,
-    spsr_el1: u64,
-    _pad: [u8; 8],
+pub struct El1IrqFrame {
+    pub(crate) gpr: [u64; 31],
+    pub(crate) elr_el1: u64,
+    pub(crate) spsr_el1: u64,
+    pub(crate) _pad: [u8; 8],
 }
 
 const _: () = assert!(size_of::<El1IrqFrame>() == 272);
 
-// Stage 0 context: vectors.s saves GPRs x0–x30, ELR_EL1, SPSR_EL1. FP/SIMD out of scope — see docs/stage-0.md.
+// Stage 0+: vectors.s saves GPRs x0–x30, ELR_EL1, SPSR_EL1. FP/SIMD out of scope — see docs/stage-0.md.
 unsafe extern "C" {
     static mut __bss_start: u8;
     static mut __bss_end: u8;
@@ -107,26 +109,18 @@ mod uart {
     }
 }
 
+/// Banner / demo output (sched threads call into here).
+pub(crate) fn uart_puts(s: &str) {
+    uart::puts(s);
+}
+
 mod timer {
     use core::arch::asm;
 
     const TICKS: u32 = 0x10_000;
 
-    pub fn init_periodic() {
-        let ticks = u64::from(TICKS);
-        unsafe {
-            asm!(
-                "msr CNTP_CTL_EL0, xzr",
-                "msr CNTP_TVAL_EL0, {ticks}",
-                "mov w0, #1",
-                "msr CNTP_CTL_EL0, x0",
-                ticks = in(reg) ticks,
-                options(nostack),
-            );
-        }
-    }
-
-    pub fn rearm() {
+    /// Single periodic rearms (`CNTP_TVAL_EL0`); used from init and from the IRQ path.
+    pub fn rearm_periodic() {
         let ticks = u64::from(TICKS);
         unsafe {
             asm!(
@@ -219,23 +213,58 @@ mod gic {
     }
 }
 
+/// GIC ACK/EOI + arch-timer rearm + scheduler tick (no UART in the IRQ path).
 #[unsafe(no_mangle)]
-extern "C" fn handle_irq_el1(_frame: *mut El1IrqFrame) {
+pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
+    unsafe { sched::clear_irq_switch_request() };
     let iar = gic::iar1();
     let id = iar & 0x00FF_FFFF;
     if id == 1023 {
+        unsafe { sched::clear_irq_switch_request() };
         return;
     }
     if id == PPI_ARCH_TIMER {
-        timer_tick();
+        timer::rearm_periodic();
+        unsafe { sched::on_timer_tick() };
     }
     gic::eoir1(id);
     gic::dir(id);
 }
 
-fn timer_tick() {
-    uart::putb(b'.');
-    timer::rearm();
+const ESR_EC_SVC_A64: u64 = 0x15;
+
+/// EL1 SVC demux: `svc #0` yield, `svc #1` sleep-until (`x0` = deadline ns), `svc #2` TCG timer poll (rearm + tick).
+#[unsafe(no_mangle)]
+pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
+    unsafe { sched::clear_irq_switch_request() };
+    let esr: u64;
+    unsafe {
+        asm!("mrs {0}, ESR_EL1", out(reg) esr, options(nomem, nostack));
+    }
+    let ec = (esr >> 26) & 0x3f;
+    if ec != ESR_EC_SVC_A64 {
+        loop {
+            unsafe {
+                asm!("wfi", options(nomem, nostack));
+            }
+        }
+    }
+    let imm = esr & 0xffff;
+    unsafe {
+        match imm {
+            0 => sched::yield_current(frame),
+            1 => {
+                let deadline = (*frame).gpr[0];
+                sched::sleep_until_current(frame, deadline);
+            }
+            2 => {
+                /* QEMU TCG: ISTATUS may assert without IRQ/FIQ; idle mirrors the old CNTP poll path. */
+                timer::rearm_periodic();
+                sched::on_timer_tick();
+            }
+            _ => {}
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -266,8 +295,8 @@ pub extern "C" fn kernel_rust_entry() -> ! {
     uart::puts(" (expect 1 == EL1)\n");
 
     gic::init();
-    timer::init_periodic();
-
+    timer::rearm_periodic();
+    unsafe { sched::init() };
     unsafe {
         /* Kernel stack must use SP_EL1 for IRQ SPx vectors (offset 0x280). */
         asm!("msr SPSel, #1", options(nomem, nostack));
@@ -277,14 +306,28 @@ pub extern "C" fn kernel_rust_entry() -> ! {
         asm!("isb", options(nomem, nostack));
     }
 
+    idle_thread_main();
+}
+
+/// Thread 0 body: drive scheduler ticks via `svc #2` so we always have a real EL1 sync frame for `switch_context` (TCG may not deliver timer IRQ/ISTATUS reliably).
+fn idle_thread_main() -> ! {
+    let mut n: u64 = 0;
     loop {
-        /* WFI only wakes on CPU IRQ/FIQ; on QEMU TCG the timer may assert ISTATUS without raising those lines. */
+        /* Throttle: full `svc` every tick would melt the emulator; `rearm_periodic` keeps IRQs sane when they do fire. */
+        n = n.wrapping_add(1);
+        if n % 64 == 0 {
+            unsafe {
+                asm!("svc #2", options(nomem));
+            }
+        }
         let ctl: u64;
         unsafe {
             asm!("mrs {0}, CNTP_CTL_EL0", out(reg) ctl, options(nomem, nostack));
         }
         if (ctl & (1 << 2)) != 0 {
-            timer_tick();
+            unsafe {
+                asm!("svc #2", options(nomem));
+            }
         }
         core::hint::spin_loop();
     }

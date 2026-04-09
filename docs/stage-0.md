@@ -1,14 +1,15 @@
-# Stage 0 — memory map, boot, IRQ
+# Stage 0 — memory map, boot, IRQ, threading (kernel-only)
 
 ## QEMU
 
 - Use **`-M virt,gic-version=3`**: this kernel programs **GICv3** redistributors @ `0x080A_0000`. The default `virt` machine may select **GICv2**, where that range is not the redistributor — MMIO then **faults** at EL1.
-- **TCG quirk:** `-trace gicv3_cpuif_*` can show the CPU IRQ/FIQ lines staying low while `CNTP_CTL_EL0.ISTATUS` still sets; the idle loop therefore **also** polls `ISTATUS` and calls the same `timer_tick()` as the IRQ path so smoke tests and UART proof stay reliable.
+- **TCG quirk:** the arch timer may set `CNTP_CTL_EL0.ISTATUS` without raising CPU IRQ/FIQ. The **idle** thread therefore issues **`svc #2`** on a throttled spin (and when `ISTATUS` is set) so timer-driven scheduling still runs with a valid EL1 sync frame.
 
 ## Load / link
 
 - QEMU `-kernel` loads the ELF; link address **`0x4008_0000`** (`kernel/linker.ld`).
-- Stack: **64 KiB** upward from BSS (`__stack_top`).
+- **Boot stack:** **64 KiB** after BSS (`__stack_top`).
+- **IRQ dispatch stack:** **8 KiB** below the boot stack (`__irq_stack_top`) so Rust can run `irq_dispatch_rust` / `sync_dispatch_rust` without clobbering the per-thread exception frame.
 
 ## Boot (EL2 → EL1)
 
@@ -22,9 +23,10 @@ QEMU `virt` commonly starts AArch64 guests at **EL2**. `boot.s`:
 ## Vectors
 
 - `VBAR_EL1` → `vectors` (2 KiB aligned).
-- Timer IRQ is expected on **IRQ + SP_ELx** (offset **`0x280`**): `el1_irq_vector`.
-- Frame (**272 bytes** on stack): **`x0–x30`**, **`ELR_EL1`**, **`SPSR_EL1`**, **8-byte pad** (matches `El1IrqFrame` in `kernel/src/main.rs` and the `x0` argument to `handle_irq_el1`).
-- **FP/SIMD**: explicitly **out of scope** for stage 0 — widening the frame is a **stage ≥1** change.
+- **Synchronous exception** from EL1 with **SP_ELx** (offset **`0x200`**): `el1_sync_vector` — used for **`svc`** (yield, sleep-until, idle timer poll).
+- **IRQ + SP_ELx** (offset **`0x280`**): `el1_irq_vector`.
+- Frame (**272 bytes** on stack): **`x0–x30`**, **`ELR_EL1`**, **`SPSR_EL1`**, **8-byte pad** (`El1IrqFrame` in `kernel/src/main.rs`).
+- **FP/SIMD**: explicitly **out of scope** — widening the frame is a **stage ≥1** change.
 
 ## Devices
 
@@ -34,16 +36,20 @@ QEMU `virt` commonly starts AArch64 guests at **EL2**. `boot.s`:
 | GIC RD/SGI    | `0x080A_0000` + stride | Redistributor + SGI/PPI bank |
 | PL011 UART    | `0x0900_0000`   | Serial output                 |
 
-PPI **30** is the **non-secure physical timer**. The vector table also hooks **FIQ + SP_ELx** (`0x300`) to the same handler, and boot uses **`daifclr #3`** (IRQ+FIQ), after observing TCG/`virt` timer delivery quirks.
+PPI **30** is the **non-secure physical timer**. **FIQ + SP_ELx** (`0x300`) uses the same IRQ path; boot uses **`daifclr #3`** (IRQ+FIQ).
 
-## GIC + timer handler
+## GIC + timer
 
-- Distributor: **ARE_NS** + **Group1 enable** (see `gic::init`).
-- Redistributor (CPU0 SGI frame): priority + **ISENABLER0** for PPI 30.
-- CPU interface: `ICC_SRE_EL1`, **PMR**, **BPR1**, **IGRPEN1**, **EOImode split** (`ICC_CTLR_EL1`).
-- Handler: `ICC_IAR1_EL1` → work (`'.'` + `CNTP_TVAL_EL0` reload) → **`ICC_EOIR1_EL1`** →
-  **`ICC_DIR_EL1`**.
+- Same bring-up as before (`gic::init`): ARE_NS, PPI 30 enable, **EOImode split**.
+- **IRQ path:** `irq_dispatch_rust` ACKs the interrupt, **`timer::rearm_periodic()`**, then `sched::on_timer_tick()` — **no UART** in the IRQ handler.
+- **Context switch:** `switch_context` + `irq_dispatch_asm_tail` in `kernel/src/switch.s` (LR is preserved across `bl switch_context` with **`x17`**).
+
+## Time + scheduler (stage-0 contract)
+
+- **Monotonic clock:** `time::counter()` / `freq()` / `monotonic_ns()` from **`CNTPCT_EL0`** / **`CNTFRQ_EL0`**.
+- **Threads:** single CPU, **kernel-only**, **plain round-robin**; `Thread::weight` is **reserved** (future weighted RR).
+- **Syscalls:** `svc #0` yield, `svc #1` sleep-until (`x0` = deadline ns), `svc #2` idle timer poll (rearm + tick).
 
 ## Proof of work
 
-One **`.`** per timer interrupt on PL011; UART is polled (FIFO not full) — acceptable for stage 0.
+Smoke test expects **boot banner**, **CurrentEL=1**, and **multiple `A\n` / `B\n`** lines from two kernel threads (no interleaving assertion).
