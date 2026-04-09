@@ -1,0 +1,3 @@
+[target.aarch64-unknown-none-softfloat]
+# Keep target-cpu aligned with `scripts/qemu-boot.py` / `qemu-smoke.py` (`-cpu cortex-a72`).
+rustflags = ["-C", "link-arg=--nmagic", "-C", "target-cpu=cortex-a72"]

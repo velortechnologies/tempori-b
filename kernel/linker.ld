@@ -1,0 +1,37 @@
+/* Stage 0: QEMU virt loads -kernel ELF at 0x4008_0000. */
+ENTRY(_start)
+
+SECTIONS
+{
+    . = 0x40080000;
+
+    .text.boot : ALIGN(4096) {
+        KEEP(*(.text.boot))
+    }
+
+    .text : ALIGN(4096) {
+        . = ALIGN(2048);
+        KEEP(*(.vectors))
+        *(.text .text.*)
+    }
+
+    .rodata : ALIGN(4096) {
+        *(.rodata .rodata.*)
+    }
+
+    .data : ALIGN(4096) {
+        *(.data .data.*)
+    }
+
+    .bss : ALIGN(4096) {
+        __bss_start = .;
+        *(.bss .bss.*)
+        *(COMMON)
+        __bss_end = .;
+    }
+
+    /* 64 KiB EL1 stack (stage 0). */
+    . = ALIGN(16);
+    . += 0x10000;
+    __stack_top = .;
+}

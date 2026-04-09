@@ -1,0 +1,59 @@
+//! Linker script + compile-time labels for the boot banner (`env!("RTOS_*")`).
+//! Board default is stage-0 QEMU `virt`; CPU is taken from `-C target-cpu=` when present.
+
+use std::path::Path;
+
+fn target_cpu_from_rustflags() -> String {
+    fn from_encoded(encoded: &str) -> Option<String> {
+        for part in encoded.split('\x1f') {
+            let p = part.trim();
+            if let Some(v) = p.strip_prefix("-Ctarget-cpu=") {
+                return Some(v.to_string());
+            }
+            let p = p.strip_prefix("-C").map_or(p, str::trim);
+            if let Some(v) = p.strip_prefix("target-cpu=") {
+                return Some(v.to_string());
+            }
+        }
+        None
+    }
+
+    if let Ok(f) = std::env::var("CARGO_ENCODED_RUSTFLAGS")
+        && let Some(cpu) = from_encoded(&f)
+    {
+        return cpu;
+    }
+    if let Ok(f) = std::env::var("RUSTFLAGS") {
+        let mut it = f.split_whitespace();
+        while let Some(w) = it.next() {
+            if w == "-C"
+                && let Some(next) = it.next()
+                && let Some(v) = next.strip_prefix("target-cpu=")
+            {
+                return v.to_string();
+            } else if let Some(v) = w.strip_prefix("-Ctarget-cpu=") {
+                return v.to_string();
+            }
+        }
+    }
+    "generic".to_string()
+}
+
+fn main() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let linker = manifest_dir.join("linker.ld");
+    println!("cargo:rustc-link-arg=-T{}", linker.display());
+    println!("cargo:rerun-if-changed={}", linker.display());
+
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=RTOS_BOARD");
+
+    let board = std::env::var("RTOS_BOARD").unwrap_or_else(|_| "qemu-virt".into());
+    println!("cargo:rustc-env=RTOS_BOARD={board}");
+
+    let cpu = target_cpu_from_rustflags();
+    println!("cargo:rustc-env=RTOS_CPU={cpu}");
+
+    let triple = std::env::var("TARGET").expect("TARGET must be set by Cargo");
+    println!("cargo:rustc-env=RTOS_RUST_TARGET={triple}");
+}
