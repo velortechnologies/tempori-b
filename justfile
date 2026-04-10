@@ -6,6 +6,14 @@ test:
     cargo test -p kernel
     python3 scripts/qemu-smoke.py
 
+# Pi 5 serial-only smoke (NON-DESTRUCTIVE: does not flash SD). UART on mgmt host — set PI5_HOST=root@10.90.1.120. Full flash+test: `just pi5-full-rite`.
+test-pi5:
+    python3 scripts/pi5-smoke.py
+
+# DESTRUCTIVE on management host: flashes /dev/sda1 boot FAT, sha256 chain, enable_uart=1 guard, devboard off/on. Requires PI5_HOST and PI5_I_WILL_FLASH_SDA=1 or PI5_AUTOMATED_RITE=1 (see `docs/pi5.md`). PI5_PROBE_BUILD=1 → probe image + probe serial pass.
+pi5-full-rite:
+    python3 scripts/pi5-full-rite.py
+
 fmt:
     cargo fmt --all
 

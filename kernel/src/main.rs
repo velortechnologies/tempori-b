@@ -1,5 +1,12 @@
 #![no_std]
 #![no_main]
+#![cfg_attr(
+    all(feature = "pi5-probe", rtos_board = "rpi5"),
+    allow(dead_code, unused_imports)
+)]
+
+#[cfg(all(feature = "pi5-probe", rtos_board = "qemu_virt"))]
+compile_error!("pi5-probe requires RTOS_BOARD=rpi5 (bare-metal PL011 probe, not QEMU virt).");
 
 mod asm;
 mod sched;
@@ -10,11 +17,14 @@ use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use kernel::{
-    BootMode, GICD_BASE, GICR_BASE, GICR_SGI_OFFSET, PL011_BASE, PPI_ARCH_TIMER,
-    copy_chosen_bootargs, parse_boot_mode_from_bootargs, set_kernel_boot_mode,
+    BootMode, PL011_BASE, PPI_ARCH_TIMER, UART_FBRD, UART_IBRD, copy_chosen_bootargs,
+    parse_boot_mode_from_bootargs, set_kernel_boot_mode,
 };
 
-/// Figlet `-f speed` “Nucleus paratus” from the forge scroll (`rtos/meetings/params` — Tabularium path; project **Temporis**), baked in at compile time.
+#[cfg(rtos_board = "qemu_virt")]
+use kernel::{GICD_BASE, GICR_BASE, GICR_SGI_OFFSET};
+
+/// Figlet `-f speed` "Nucleus paratus" from the forge scroll (`rtos/meetings/params` — Tabularium path; project **Temporis**), baked in at compile time.
 const NUCLEUS_PARATUS_ASCII: &str = include_str!("../res/nucleus_banner.txt");
 
 /// EL1 IRQ stack frame built in `vectors.s` (`sub sp, #272`): GPRs `x0..=x30`, `ELR_EL1`, `SPSR_EL1`, then 8-byte pad.
@@ -72,7 +82,7 @@ fn mmio_write32(addr: u64, v: u32) {
 }
 
 mod uart {
-    use super::{PL011_BASE, mmio_read32, mmio_write32};
+    use super::{PL011_BASE, UART_FBRD, UART_IBRD, mmio_read32, mmio_write32};
 
     const UARTDR: u64 = 0x000;
     const UARTFR: u64 = 0x018;
@@ -81,18 +91,85 @@ mod uart {
     const UARTFBRD: u64 = 0x028;
     const UARTLCR_H: u64 = 0x02C;
 
+    #[cfg(rtos_board = "qemu_virt")]
     pub fn init() {
+        reinit_baud_divisors(UART_IBRD, UART_FBRD);
+    }
+
+    /// Pi 5 firmware already demonstrates a working boot UART path on the lab wire.
+    /// Reprogramming PL011 at entry can break that inherited console before first proof.
+    #[cfg(rtos_board = "rpi5")]
+    pub fn init() {}
+
+    /// Wait until TX FIFO is empty and the shift register is idle (PL011 `UARTFR`: TXFE=1, BUSY=0).
+    /// Required before `UARTCR=0` in [`reinit_baud_divisors`]: `puts` only drains to the FIFO.
+    ///
+    /// Bails out after ~500 k iterations so a gated UART clock (UARTFR reads 0x00, TXFE never
+    /// asserts) does not hang the probe loop. At 1 GHz that is ~500 µs — well over a full 16-byte
+    /// FIFO drain at 115 200 baud (~1.4 ms worst-case when actually clocked).
+    fn drain_tx() {
         let b = PL011_BASE;
-        /* QEMU virt PL011 is already usable for many builds; keep explicit 115200-style init. */
+        let mut iters: u32 = 0;
+        loop {
+            let fr = mmio_read32(b + UARTFR);
+            if fr & 0x88 == 0x80 {
+                break; // TXFE=1, BUSY=0 — line truly idle
+            }
+            iters = iters.wrapping_add(1);
+            if iters >= 500_000 {
+                break; // clock likely gated; give up rather than hang forever
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Read the divisors currently programmed by firmware (snapshot before any reinit).
+    #[cfg(rtos_board = "rpi5")]
+    pub fn read_divisors() -> (u32, u32) {
+        let b = PL011_BASE;
+        (mmio_read32(b + UARTIBRD), mmio_read32(b + UARTFBRD))
+    }
+
+    /// Same as [`reinit_baud_divisors`] but targets an explicit MMIO `base` address.
+    /// Used to probe a DTB-derived UART base that differs from the compile-time [`PL011_BASE`].
+    #[cfg(rtos_board = "rpi5")]
+    pub(super) fn reinit_baud_divisors_at(base: u64, ibrd: u32, fbrd: u32) {
+        drain_tx();
+        mmio_write32(base + UARTCR, 0);
+        mmio_write32(base + UARTIBRD, ibrd);
+        mmio_write32(base + UARTFBRD, fbrd);
+        mmio_write32(base + UARTLCR_H, 0x70);
+        mmio_write32(base + UARTCR, 0x301);
+    }
+
+    /// Reprogram PL011 baud divisors (UART disabled briefly). Same line length / 8N1 as [`init`].
+    pub(super) fn reinit_baud_divisors(ibrd: u32, fbrd: u32) {
+        let b = PL011_BASE;
+        drain_tx();
         mmio_write32(b + UARTCR, 0);
-        mmio_write32(b + UARTIBRD, 1);
-        mmio_write32(b + UARTFBRD, 0);
+        mmio_write32(b + UARTIBRD, ibrd);
+        mmio_write32(b + UARTFBRD, fbrd);
         mmio_write32(b + UARTLCR_H, 0x70);
         mmio_write32(b + UARTCR, 0x301);
     }
 
     fn tx_ready(b: u64) -> bool {
         (mmio_read32(b + UARTFR) & (1 << 5)) == 0
+    }
+
+    #[cfg(rtos_board = "rpi5")]
+    pub(super) fn putb_at(base: u64, byte: u8) {
+        while !tx_ready(base) {
+            core::hint::spin_loop();
+        }
+        mmio_write32(base + UARTDR, u32::from(byte));
+    }
+
+    #[cfg(rtos_board = "rpi5")]
+    pub(super) fn puts_at(base: u64, s: &str) {
+        for c in s.bytes() {
+            putb_at(base, c);
+        }
     }
 
     pub fn putb(byte: u8) {
@@ -130,6 +207,75 @@ mod uart {
             putb(*b);
         }
     }
+
+    /// PL011 `UARTFR` / `UARTIBRD` at `peek_base`, line emitted on the BSP UART (GPIO14/15 wire).
+    #[cfg(rtos_board = "rpi5")]
+    pub(super) fn puts_mmio_peek_pl011_line(peek_base: u64) {
+        let wire = PL011_BASE;
+        let fr = mmio_read32(peek_base + UARTFR);
+        let ibrd = mmio_read32(peek_base + UARTIBRD);
+        puts("temporis pi5 probe: mmiopeek base=");
+        put_u64_hex_at(wire, peek_base);
+        puts(" FR=");
+        put_u32_hex_at(wire, fr);
+        puts(" IBRD=");
+        put_u64_decimal(u64::from(ibrd));
+        puts("\r\n");
+    }
+
+    #[cfg(rtos_board = "rpi5")]
+    fn put_u32_hex_at(base: u64, val: u32) {
+        putb_at(base, b'0');
+        putb_at(base, b'x');
+        for s in (0..8).rev() {
+            let n = ((val >> (s * 4)) & 0xf) as u8;
+            putb_at(base, if n < 10 { b'0' + n } else { b'a' + (n - 10) });
+        }
+    }
+
+    #[cfg(rtos_board = "rpi5")]
+    pub(super) fn put_u64_hex_at(base: u64, mut n: u64) {
+        putb_at(base, b'0');
+        putb_at(base, b'x');
+        let mut buf = [0u8; 16];
+        let mut i = buf.len();
+        if n == 0 {
+            putb_at(base, b'0');
+            return;
+        }
+        while n > 0 {
+            i -= 1;
+            let d = (n & 0xf) as u8;
+            buf[i] = if d < 10 { b'0' + d } else { b'a' + (d - 10) };
+            n >>= 4;
+        }
+        for &b in &buf[i..] {
+            putb_at(base, b);
+        }
+    }
+
+    #[cfg(rtos_board = "rpi5")]
+    pub(super) fn put_u64_decimal_at(base: u64, mut n: u64) {
+        if n == 0 {
+            putb_at(base, b'0');
+            return;
+        }
+        let mut tmp = [0u8; 20];
+        let mut i = tmp.len();
+        while n > 0 {
+            i -= 1;
+            tmp[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+        for &b in &tmp[i..] {
+            putb_at(base, b);
+        }
+    }
+
+    #[cfg(rtos_board = "rpi5")]
+    pub(super) fn read_divisors_at(base: u64) -> (u32, u32) {
+        (mmio_read32(base + UARTIBRD), mmio_read32(base + UARTFBRD))
+    }
 }
 
 /// Banner / demo output (sched threads call into here).
@@ -162,6 +308,7 @@ mod timer {
     }
 }
 
+#[cfg(rtos_board = "qemu_virt")]
 mod gic {
     use super::{
         GICD_BASE, GICR_BASE, GICR_SGI_OFFSET, PPI_ARCH_TIMER, asm, mmio_read32, mmio_write32,
@@ -240,6 +387,23 @@ mod gic {
     }
 }
 
+/// Pi 5 ships **GIC-400** (see `docs/pi5.md`). Stage 0 still runs the QEMU **GICv3** path only; IRQs stay masked.
+#[cfg(rtos_board = "rpi5")]
+mod gic {
+    pub fn init() {}
+
+    #[inline]
+    pub fn iar1() -> u32 {
+        1023
+    }
+
+    #[inline]
+    pub fn eoir1(_id: u32) {}
+
+    #[inline]
+    pub fn dir(_id: u32) {}
+}
+
 /// GIC ACK/EOI + arch-timer rearm + scheduler tick (no UART in the IRQ path).
 #[unsafe(no_mangle)]
 pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
@@ -302,58 +466,173 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         asm!("isb", options(nomem, nostack));
     }
 
+    #[cfg(all(feature = "pi5-probe", rtos_board = "rpi5"))]
+    pi5_serial_probe_loop(dtb);
+
+    #[cfg(not(all(feature = "pi5-probe", rtos_board = "rpi5")))]
     uart::init();
 
-    let mut boot_buf = [0u8; 512];
-    let bootargs = match unsafe { copy_chosen_bootargs(dtb, &mut boot_buf) } {
-        Some(n) => &boot_buf[..n],
-        None => {
-            uart::puts("bootargs: FDT read failed\n");
-            &[]
+    #[cfg(not(all(feature = "pi5-probe", rtos_board = "rpi5")))]
+    {
+        let mut boot_buf = [0u8; 512];
+        let bootargs = match unsafe { copy_chosen_bootargs(dtb, &mut boot_buf) } {
+            Some(n) => &boot_buf[..n],
+            None => {
+                uart::puts("bootargs: FDT read failed\n");
+                &[]
+            }
+        };
+        let parsed = parse_boot_mode_from_bootargs(bootargs);
+        if let Some(d) = parsed.diagnostic() {
+            uart::puts(d);
         }
+        let boot_mode = parsed.mode();
+        set_kernel_boot_mode(boot_mode);
+
+        uart::puts("temporis stage0: boot OK\n");
+        uart::puts("temporis stage0: Board: ");
+        uart::puts(env!("RTOS_BOARD"));
+        uart::puts("\ntemporis stage0: CPU: ");
+        uart::puts(env!("RTOS_CPU"));
+        uart::puts(" (rustc target ");
+        uart::puts(env!("RTOS_RUST_TARGET"));
+        uart::puts(")\n");
+
+        let current_el: u64;
+        unsafe {
+            asm!("mrs {0}, CurrentEL", out(reg) current_el, options(nomem, nostack));
+        }
+        let el = (current_el >> 2) & 3;
+        uart::puts("temporis stage0: CurrentEL=");
+        uart::hex_nibble(el as u8);
+        uart::puts(" (expect 1 == EL1)\n");
+
+        if boot_mode == BootMode::Regular {
+            uart::puts(NUCLEUS_PARATUS_ASCII);
+        }
+
+        gic::init();
+        timer::rearm_periodic();
+        unsafe { sched::init(boot_mode) };
+        unsafe {
+            /* Kernel stack must use SP_EL1 for IRQ SPx vectors (offset 0x280). */
+            asm!("msr SPSel, #1", options(nomem, nostack));
+            asm!("isb", options(nomem, nostack));
+        }
+        #[cfg(rtos_board = "qemu_virt")]
+        unsafe {
+            /* Unmask IRQ + FIQ (see FIQ vector at VBAR+0x300). */
+            asm!("msr DAIFClr, #3", options(nomem, nostack));
+            asm!("isb", options(nomem, nostack));
+        }
+
+        idle_thread_main();
+    }
+}
+
+/// UART-only bring-up loop: no scheduler or GIC — `pi-3` DT UART list first; **BSP PL011** if enumeration is empty (Pi DT `reg` vs parser gap).
+#[cfg(all(feature = "pi5-probe", rtos_board = "rpi5"))]
+fn pi5_serial_probe_loop(dtb: *const u8) -> ! {
+    use kernel::{
+        UART_FBRD, UART_FBRD_CLOCK48, UART_FBRD_CLOCK50, UART_IBRD, UART_IBRD_CLOCK48,
+        UART_IBRD_CLOCK50, UartCandidate, enumerate_uart_probe_targets_dtb,
+        pi5_probe_pl011_fallback_candidate, pl011_divisors_115200,
     };
-    let parsed = parse_boot_mode_from_bootargs(bootargs);
-    if let Some(d) = parsed.diagnostic() {
-        uart::puts(d);
+
+    const MAX: usize = 16;
+    let mut cands: [UartCandidate; MAX] = core::array::from_fn(|_| UartCandidate::default());
+
+    loop {
+        let n = if let Some(n) = unsafe { enumerate_uart_probe_targets_dtb(dtb, &mut cands) }
+            && n > 0
+        {
+            n
+        } else {
+            cands[0] = pi5_probe_pl011_fallback_candidate();
+            1
+        };
+
+        for i in 0..n {
+            let c = &cands[i];
+            let base = c.base();
+            uart::puts_mmio_peek_pl011_line(base);
+            uart::puts_at(base, "temporis pi5 probe: uart label=");
+            let lab = c.label_bytes();
+            let label_str = core::str::from_utf8(lab).unwrap_or("non-utf8");
+            uart::puts_at(base, label_str);
+            uart::puts_at(base, " base=");
+            uart::put_u64_hex_at(base, base);
+            uart::puts_at(base, " dt_clk_hz=");
+            match c.clock_hz() {
+                Some(hz) => uart::put_u64_decimal_at(base, u64::from(hz)),
+                None => uart::puts_at(base, "none"),
+            }
+            uart::puts_at(base, "\r\n");
+
+            let (snap_ibrd, snap_fbrd) = uart::read_divisors_at(base);
+
+            struct Try {
+                tag: &'static str,
+                ibrd: u32,
+                fbrd: u32,
+            }
+
+            let fw = Try {
+                tag: "fw-snap",
+                ibrd: snap_ibrd,
+                fbrd: snap_fbrd,
+            };
+            let dt9216 = Try {
+                tag: "dt-9216k",
+                ibrd: UART_IBRD,
+                fbrd: UART_FBRD,
+            };
+            let g48 = Try {
+                tag: "guess-48m",
+                ibrd: UART_IBRD_CLOCK48,
+                fbrd: UART_FBRD_CLOCK48,
+            };
+            let g50 = Try {
+                tag: "guess-50m",
+                ibrd: UART_IBRD_CLOCK50,
+                fbrd: UART_FBRD_CLOCK50,
+            };
+
+            let run_try = |tr: &Try| {
+                uart::puts_at(base, "temporis pi5 probe: try=");
+                uart::puts_at(base, tr.tag);
+                uart::puts_at(base, " ibrd=");
+                uart::put_u64_decimal_at(base, u64::from(tr.ibrd));
+                uart::puts_at(base, " fbrd=");
+                uart::put_u64_decimal_at(base, u64::from(tr.fbrd));
+                uart::puts_at(base, "\r\n");
+                uart::reinit_baud_divisors_at(base, tr.ibrd, tr.fbrd);
+                uart::puts_at(base, "temporis pi5 probe: alive ");
+                uart::puts_at(base, tr.tag);
+                uart::puts_at(base, "\r\n");
+            };
+
+            if let Some(clk) = c.clock_hz() {
+                let (ci, cf) = pl011_divisors_115200(clk);
+                let dt_clk = Try {
+                    tag: "dt-clk",
+                    ibrd: ci,
+                    fbrd: cf,
+                };
+                for tr in &[fw, dt_clk, dt9216, g48, g50] {
+                    run_try(tr);
+                }
+            } else {
+                for tr in &[fw, dt9216, g48, g50] {
+                    run_try(tr);
+                }
+            }
+        }
+
+        for _ in 0..12_000_000u32 {
+            core::hint::spin_loop();
+        }
     }
-    let boot_mode = parsed.mode();
-    set_kernel_boot_mode(boot_mode);
-
-    uart::puts("temporis stage0: boot OK\n");
-    uart::puts("temporis stage0: Board: ");
-    uart::puts(env!("RTOS_BOARD"));
-    uart::puts("\ntemporis stage0: CPU: ");
-    uart::puts(env!("RTOS_CPU"));
-    uart::puts(" (rustc target ");
-    uart::puts(env!("RTOS_RUST_TARGET"));
-    uart::puts(")\n");
-
-    let current_el: u64;
-    unsafe {
-        asm!("mrs {0}, CurrentEL", out(reg) current_el, options(nomem, nostack));
-    }
-    let el = (current_el >> 2) & 3;
-    uart::puts("temporis stage0: CurrentEL=");
-    uart::hex_nibble(el as u8);
-    uart::puts(" (expect 1 == EL1)\n");
-
-    if boot_mode == BootMode::Regular {
-        uart::puts(NUCLEUS_PARATUS_ASCII);
-    }
-
-    gic::init();
-    timer::rearm_periodic();
-    unsafe { sched::init(boot_mode) };
-    unsafe {
-        /* Kernel stack must use SP_EL1 for IRQ SPx vectors (offset 0x280). */
-        asm!("msr SPSel, #1", options(nomem, nostack));
-        asm!("isb", options(nomem, nostack));
-        /* Unmask IRQ + FIQ (see FIQ vector at VBAR+0x300). */
-        asm!("msr DAIFClr, #3", options(nomem, nostack));
-        asm!("isb", options(nomem, nostack));
-    }
-
-    idle_thread_main();
 }
 
 /// Thread 0 body: drive scheduler ticks via `svc #2` so we always have a real EL1 sync frame for `switch_context` (TCG may not deliver timer IRQ/ISTATUS reliably).

@@ -37,6 +37,17 @@ tithe is **small modules, explicit invariants, verified output** — not cargo-c
 Smoke uses a **wall-clock timeout** around QEMU plus **serial capture** — the guest does **not**
 rely on semihosting `SYS_EXIT` in stage 0. Documented here per forge consensus.
 
+## Raspberry Pi 5 (lab, optional)
+
+Real-hardware flow is **off** the default QEMU gate. See **`docs/pi5.md`**.
+
+- Serial-only smoke: **`just test-pi5`** with **`PI5_HOST=root@…`** (non-destructive over SSH).
+- Full flash + boot + serial: **`just pi5-full-rite`** with **`PI5_HOST`** and **`PI5_I_WILL_FLASH_SDA=1`**
+  (human) **or** **`PI5_AUTOMATED_RITE=1`** (machine spirit / CI in a **trusted** lab only — still
+  flashes **`/dev/sda1`** on the management host).
+
+Meeting doctrine: **`rtos/meetings/pi-2`** (Tabularium).
+
 ## Formatting
 
 Run `cargo fmt --all` after Rust edits (`just fmt`).

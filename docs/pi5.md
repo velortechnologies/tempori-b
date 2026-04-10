@@ -1,0 +1,115 @@
+# Raspberry Pi 5 — lab access and bring-up notes (Temporis stage 0)
+
+This document records **how to reach the board** and how the **in-tree `RTOS_BOARD=rpi5`** build differs from the default QEMU `virt` target. It does **not** claim full Pi 5 parity with the GICv3 + redistributor path used on `virt`.
+
+## Lab access (forge)
+
+- **Management host:** `ssh root@10.90.1.120`
+- **Board serial:** `/dev/ttyUSB0`, **115200** 8N1 (default)
+- **SD card block device on the management host (when the card is attached to the host):** **`/dev/sda`** — **`/dev/sda1`** is the **FAT boot** partition (replace `kernel_2712.img` / `kernel8.img` per firmware); **`/dev/sda2`** is legacy Linux and may be wiped. (`/dev/sg0` may also exist for the same card; **mount and flash use `sda1`**, not `sg`.)
+
+## Power / SD routing
+
+- **`devboard on`** — connect the SD card to the Pi 5 and power the board on. **Unmount** the card from the host first if it was mounted.
+- **`devboard off`** — power the board off and attach the SD to the host (e.g. for imaging).
+
+## Data safety
+
+Everything on the card (e.g. under **`/dev/sda`**) may be wiped during bring-up experiments. Treat it as **expendable** test media.
+
+## Build (`RTOS_BOARD=rpi5`)
+
+The kernel `build.rs` selects `kernel/linker-rpi5.ld` (image linked at **`0x0008_0000`**, typical AArch64 `kernel8.img` entry used by Pi firmware flows) and enables `cfg(rtos_board = "rpi5")`.
+
+BSP constants for MMIO and UART divisors are aligned with Linux **`bcm2712.dtsi`** (e.g. PL011 **`uart0`** @ **`0x107d001000`**, **`clk_uart` = 9.216 MHz** → **IBRD=5**, **FBRD=0** for **115200** baud).
+
+```bash
+RTOS_BOARD=rpi5 cargo build -p kernel --target aarch64-unknown-none-softfloat
+```
+
+Default remains **`RTOS_BOARD=qemu-virt`** (normalized to `rtos_board="qemu_virt"`); CI and `just test` use that path.
+
+## FDT / `bootargs`
+
+On Pi 5, the boot loader normally passes a valid DTB pointer in **x0**. The FDT helper uses that pointer and **does not** fall back to QEMU’s fixed RAM-base DTB (`0x4000_0000`).
+
+## GIC / IRQs (honest limitation)
+
+The **runnable** QEMU path programs **GICv3** and uses **ICC_*\*** system registers plus the `virt` distributor / redistributor map.
+
+The Pi 5 device tree describes **`arm,gic-400`** @ **`0x107fff9000`** — not the same programming model or layout as our `virt` bring-up.
+
+For **`RTOS_BOARD=rpi5`** today:
+
+- **`gic::init` is a no-op** (no distributor / redistributor pokes, no `ICC_*` setup).
+- **IRQ and FIQ stay masked** at EL1 (`DAIFClr` is **not** applied) so we do not rely on a timer IRQ that was never enabled.
+- The **idle** path still uses **`svc #2`** timer polling and **`CNTP_*_EL0`**, so logical timer ticks and the **`mode=test-scheduler`** / **`mode=test-timer`** demos may still move forward **without** external timer interrupts — subject to real-hardware verification.
+
+**Next rite** (future task): proper **GIC-400** (or firmware-visible interrupt controller) bring-up and only then unmask IRQ/FIQ and share code paths with QEMU where it is honest.
+
+## Serial smoke (first proof on wire)
+
+The USB UART is on the **management host** (see [Lab access](#lab-access-forge)), not on every developer laptop. From your checkout, point the script at that host:
+
+**`just test-pi5`** is **non-destructive** (serial only). **`just pi5-full-rite`** performs the **SD flash** rite.
+
+```bash
+PI5_HOST=root@10.90.1.120 just test-pi5
+```
+
+Or:
+
+```bash
+PI5_HOST=root@10.90.1.120 python3 scripts/pi5-smoke.py
+```
+
+The script runs **`stty`** + **`timeout`** + **`cat`** on the remote over **`ssh`** (BatchMode, 115200 8N1). **`PI5_SERIAL`** is the device path **on the remote** (default `/dev/ttyUSB0`).
+
+**Local mode** (no **`PI5_HOST`**): opens **`PI5_SERIAL`** on *this* machine with `termios` — use after **`ssh root@10.90.1.120`** if you prefer to run the script from a shell on the management host.
+
+**Pass:** capture contains `temporis stage0: boot OK`, `CurrentEL=1`, and **`Board: rpi5`**.
+
+Env: **`PI5_HOST`**, **`PI5_SERIAL`**, **`PI5_SMOKE_TIMEOUT`**, **`PI5_SSH_OPTS`** (extra `ssh` args), **`PI5_NO_BUILD=1`**, **`STRICT_PI5=1`** (local-only: fail if local device missing; with **`PI5_HOST`**, SSH/banner failures always exit non-zero).
+
+## Full lab rite (build → `objcopy` → flash → power → serial)
+
+**Destructive** on the **management host**: mounts **`PI5_BOOT_PART`** (default **`/dev/sda1`**), overwrites the active **`kernel*.img`**, runs **`devboard off` / `devboard on`**. The script **logs** `BOOT_DEV`, lists existing `kernel*.img`, and picks the flash target in firmware order: **`config.txt` `kernel=`** basename first (what the bootloader loads when set), else **`kernel_2712.img`** if present, else **`kernel8.img`**, else default **`kernel8.img`**. Optional **`PI5_MIRROR_STANDARD_KERNELS=1`** also writes the same image to **`kernel_2712.img`** and **`kernel8.img`** with per-file SHA-256 checks (filename-arbitration bring-up).
+
+From your dev machine (local **`llvm-objcopy`** / `OBJCOPY`, then **`scp`** to the host):
+
+```bash
+export PI5_HOST=root@10.90.1.120
+export PI5_I_WILL_FLASH_SDA=1
+just pi5-full-rite
+```
+
+**Machine spirits / CI** (trusted lab only): same rite with explicit automation ack — **`PI5_AUTOMATED_RITE=1`** instead of **`PI5_I_WILL_FLASH_SDA=1`** (equivalent destructive scope; use in guarded runners, never on random hosts).
+
+Or `python3 scripts/pi5-full-rite.py`. **`PI5_SKIP_FLASH=1`** skips mount/write/`devboard` and only runs the **SSH serial** check (no flash acknowledgment required then).
+
+### Hash chain (Logis / Ferrum)
+
+The full rite logs **SHA-256** of the raw kernel image **before** mount, verifies the staging file on the management host, and verifies again **after** `cp`+`sync` to the FAT target. A mismatch aborts the rite (truncated `scp`, wrong disk, etc.).
+
+### `config.txt` / UART mux (Ferrum)
+
+Bare metal only pokes PL011 MMIO; it does **not** set GPIO pinmux. If **`enable_uart=1`** is missing, firmware may leave UART TX disconnected and serial shows **zero bytes**. The flash rite logs relevant `config.txt` lines and **appends `enable_uart=1`** when no `enable_uart=` key exists (or creates `config.txt` if absent). Warnings are printed for `enable_uart=0` or `arm_64bit=0`.
+
+### UART-only probe (`pi5-probe`)
+
+For “first byte on wire” without FDT/scheduler noise:
+
+```bash
+RTOS_BOARD=rpi5 cargo build -p kernel --target aarch64-unknown-none-softfloat --features pi5-probe
+```
+
+Flash that image with the usual rite; set **`PI5_PROBE_BUILD=1`** so the rite builds with the feature and accepts serial line **`temporis pi5 probe: alive`** instead of the full stage0 banner. For serial-only checks on an already-flashed probe image, use **`PI5_EXPECT_PROBE=1`** (and optionally **`PI5_PROBE_BUILD=1`** if you want a local rebuild).
+
+## Lab baseline vs Temporis (meeting `pi-2`)
+
+Serial output from **Linux** (e.g. Raspberry Pi OS using `kernel8.img`) shows the **USB-UART path and power rite** can work. It does **not** prove our **bare-metal** image was flashed to the slot firmware loads, nor that our **hardcoded PL011 divisors** match firmware’s UART clock — Linux typically queries the firmware mailbox. Use **`pi5-full-rite[scroll-evidence]`** (`KERNEL_ON_FAT`, per-file sha256, sibling **WARNING** when the other standard slot still holds a different image) plus raw probe capture for Temporis proof.
+
+## Acceptance (meeting gate)
+
+- **QEMU:** `just test` / `cargo test -p kernel` stay green with default board.
+- **Pi 5:** **`just test-pi5`** / `pi5-smoke.py` for serial-only; **`just pi5-full-rite`** for the **full flash rite** (**`PI5_I_WILL_FLASH_SDA=1`** or **`PI5_AUTOMATED_RITE=1`**). Forge meeting notes: **`rtos/meetings/pi-2`** (Tabularium).

@@ -3,6 +3,11 @@ name = "kernel"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+# Pi 5 only: minimal UART spam loop for first-byte-on-wire bring-up (see `docs/pi5.md`).
+pi5-probe = []
+
 [lib]
 path = "src/lib.rs"
 

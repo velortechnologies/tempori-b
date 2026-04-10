@@ -1,0 +1,458 @@
+"""Shared Pi 5 lab helpers: serial checks, SSH capture, optional rpi5 build."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import select
+import shlex
+import shutil
+import subprocess
+import termios
+from pathlib import Path
+
+from qemu_common import repo_root
+
+
+def check_common(text: str) -> str | None:
+    if "temporis stage0: boot OK" not in text:
+        return "missing boot banner"
+    if not re.search(r"CurrentEL=1\b", text):
+        return "missing EL1 CurrentEL line"
+    return None
+
+
+def check_pi5_banner(text: str) -> str | None:
+    if err := check_common(text):
+        return err
+    if "Board: rpi5" not in text:
+        return "expected 'Board: rpi5' (kernel not built with RTOS_BOARD=rpi5?)"
+    return None
+
+
+def check_pi5_probe(text: str) -> str | None:
+    if "temporis pi5 probe: alive" not in text:
+        return "missing probe line (image must be built with --features pi5-probe / PI5_PROBE_BUILD=1)"
+    return None
+
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def sha256_hex_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def remote_sha256_hex(host: str, remote_path: str, ssh_extra: list[str]) -> str:
+    q = shlex.quote(remote_path)
+    script = f"set -euo pipefail\nsha256sum {q} | awk '{{print $1}}'\n"
+    r = ssh_bash(host, script, ssh_extra, timeout=120.0)
+    if r.returncode != 0:
+        err = r.stderr.decode("utf-8", errors="replace").strip()
+        raise OSError(f"remote sha256sum failed (exit {r.returncode}): {err}")
+    out = r.stdout.decode("utf-8", errors="replace").strip()
+    if not _SHA256_RE.fullmatch(out):
+        raise OSError(f"remote sha256sum returned unexpected output: {out!r}")
+    return out
+
+
+def _termios_baud(baud: int) -> int:
+    if baud == 9600:
+        return termios.B9600
+    if baud == 115200:
+        return termios.B115200
+    raise ValueError(f"unsupported serial baud {baud} (use 9600 or 115200)")
+
+
+def configure_serial(fd: int, baud: int = 115200) -> None:
+    speed = _termios_baud(baud)
+    attrs = termios.tcgetattr(fd)
+    attrs[0] = 0  # iflag
+    attrs[1] = 0  # oflag
+    attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+    attrs[3] = 0  # lflag
+    attrs[6][termios.VMIN] = 0
+    attrs[6][termios.VTIME] = 0
+    termios.cfsetispeed(attrs, speed)
+    termios.cfsetospeed(attrs, speed)
+    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+
+
+def dual_baud_wanted() -> bool:
+    """Ferrum gate: wrong UART clock → right bytes, wrong baud looks like silence.
+
+    Default **on** when probe pass is expected (``PI5_EXPECT_PROBE`` / ``PI5_PROBE_BUILD``).
+    Override with ``PI5_DUAL_BAUD=0`` or ``PI5_DUAL_BAUD=1``.
+    """
+    explicit = os.environ.get("PI5_DUAL_BAUD", "").strip()
+    if explicit == "1":
+        return True
+    if explicit == "0":
+        return False
+    return os.environ.get("PI5_EXPECT_PROBE") == "1" or os.environ.get(
+        "PI5_PROBE_BUILD"
+    ) == "1"
+
+
+def read_serial_local(path: str, total_timeout: float, baud: int = 115200) -> str:
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+    try:
+        configure_serial(fd, baud)
+        chunks: list[bytes] = []
+        remaining = total_timeout
+        while remaining > 0:
+            r, _, _ = select.select([fd], [], [], min(remaining, 0.5))
+            if fd in r:
+                data = os.read(fd, 4096)
+                if data:
+                    chunks.append(data)
+            remaining -= 0.5
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
+
+
+def read_serial_local_dual_baud(path: str, total_timeout: float) -> str:
+    """Two passes at 115200 then 9600 (no devboard): useful when the guest repeats TX (probe)."""
+    a = read_serial_local(path, total_timeout, 115200)
+    b = read_serial_local(path, total_timeout, 9600)
+    return (
+        "=== pi5 serial capture baud=115200 ===\n"
+        + a
+        + "\n=== pi5 serial capture baud=9600 ===\n"
+        + b
+    )
+
+
+def _stty_baud_arg(baud: int) -> str:
+    if baud not in (9600, 115200):
+        raise ValueError(f"unsupported serial baud {baud} (use 9600 or 115200)")
+    return str(baud)
+
+
+def read_serial_remote_after_devboard_reset(
+    host: str,
+    remote_dev: str,
+    total_timeout: float,
+    ssh_extra: list[str],
+    baud: int = 115200,
+) -> str:
+    """Power-cycle via ``devboard`` (if present) then capture serial — use when the board already
+    booted and stage0 prints only once (Regular mode is silent after banner).
+    """
+    t = max(1, int(total_timeout + 0.999))
+    qdev = shlex.quote(remote_dev)
+    rate = _stty_baud_arg(baud)
+    remote_cmd = (
+        "set +e; "
+        "if command -v devboard >/dev/null 2>&1; then "
+        "devboard off >/dev/null 2>&1; sleep 2; devboard on >/dev/null 2>&1; sleep 3; "
+        "else echo 'pi5: devboard not found; capture without power cycle' 1>&2; fi; "
+        f"stty -F {qdev} {rate} raw -echo 2>/dev/null || true; "
+        f"timeout {t} cat {qdev}; "
+        "ec=$?; "
+        "[[ $ec -eq 0 || $ec -eq 124 ]]; exit $?"
+    )
+    ssh_base = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=15",
+        host,
+        remote_cmd,
+    ]
+    cmd = ssh_base[:1] + ssh_extra + ssh_base[1:]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        timeout=float(t + 120),
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        msg = f"ssh remote capture+reset failed (exit {proc.returncode})"
+        if err:
+            msg = f"{msg}: {err}"
+        raise OSError(msg)
+    return proc.stdout.decode("utf-8", errors="replace")
+
+
+def read_serial_remote(
+    host: str,
+    remote_dev: str,
+    total_timeout: float,
+    ssh_extra: list[str],
+    baud: int = 115200,
+) -> str:
+    """Run ``stty`` + ``timeout`` + ``cat`` on the management host (Linux)."""
+    t = max(1, int(total_timeout + 0.999))
+    qdev = shlex.quote(remote_dev)
+    rate = _stty_baud_arg(baud)
+    remote_cmd = (
+        f"stty -F {qdev} {rate} raw -echo 2>/dev/null || true; "
+        f"timeout {t} cat {qdev}"
+    )
+    ssh_base = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=15",
+        host,
+        remote_cmd,
+    ]
+    cmd = ssh_base[:1] + ssh_extra + ssh_base[1:]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        timeout=float(t + 90),
+    )
+    if proc.returncode not in (0, 124):
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        msg = f"ssh remote capture failed (exit {proc.returncode})"
+        if err:
+            msg = f"{msg}: {err}"
+        raise OSError(msg)
+    return proc.stdout.decode("utf-8", errors="replace")
+
+
+def read_serial_remote_dual_baud_sequential(
+    host: str, remote_dev: str, total_timeout: float, ssh_extra: list[str]
+) -> str:
+    """Same power state: 115200 then 9600. Fits **pi5-probe** (repeated line) when the board is
+    already running; one-shot banners need ``read_serial_remote_dual_baud_devboard`` instead.
+    """
+    t = max(1, int(total_timeout + 0.999))
+    qdev = shlex.quote(remote_dev)
+    remote_cmd = (
+        "set +e; "
+        "echo '=== pi5 serial capture baud=115200 ==='; "
+        f"stty -F {qdev} 115200 raw -echo 2>/dev/null || true; "
+        f"timeout {t} cat {qdev}; "
+        "echo '=== pi5 serial capture baud=9600 ==='; "
+        f"stty -F {qdev} 9600 raw -echo 2>/dev/null || true; "
+        f"timeout {t} cat {qdev}; "
+        "ec=$?; "
+        "[[ $ec -eq 0 || $ec -eq 124 ]]; exit $?"
+    )
+    ssh_base = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=15",
+        host,
+        remote_cmd,
+    ]
+    cmd = ssh_base[:1] + ssh_extra + ssh_base[1:]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        timeout=float(t * 2 + 90),
+    )
+    if proc.returncode not in (0, 124):
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        msg = f"ssh remote dual capture failed (exit {proc.returncode})"
+        if err:
+            msg = f"{msg}: {err}"
+        raise OSError(msg)
+    return proc.stdout.decode("utf-8", errors="replace")
+
+
+def read_serial_remote_dual_baud_one_reset(
+    host: str, remote_dev: str, total_timeout: float, ssh_extra: list[str]
+) -> str:
+    """One ``devboard`` cycle, then full listen window per baud (probe spam path)."""
+    t = max(1, int(total_timeout + 0.999))
+    qdev = shlex.quote(remote_dev)
+    remote_cmd = (
+        "set +e; "
+        "if command -v devboard >/dev/null 2>&1; then "
+        "devboard off >/dev/null 2>&1; sleep 2; devboard on >/dev/null 2>&1; sleep 3; "
+        "else echo 'pi5: devboard not found; capture without power cycle' 1>&2; fi; "
+        "echo '=== pi5 serial capture baud=115200 ==='; "
+        f"stty -F {qdev} 115200 raw -echo 2>/dev/null || true; "
+        f"timeout {t} cat {qdev}; "
+        "echo '=== pi5 serial capture baud=9600 ==='; "
+        f"stty -F {qdev} 9600 raw -echo 2>/dev/null || true; "
+        f"timeout {t} cat {qdev}; "
+        "ec=$?; "
+        "[[ $ec -eq 0 || $ec -eq 124 ]]; exit $?"
+    )
+    ssh_base = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=15",
+        host,
+        remote_cmd,
+    ]
+    cmd = ssh_base[:1] + ssh_extra + ssh_base[1:]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        timeout=float(t * 2 + 120),
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        msg = f"ssh remote capture+reset dual failed (exit {proc.returncode})"
+        if err:
+            msg = f"{msg}: {err}"
+        raise OSError(msg)
+    return proc.stdout.decode("utf-8", errors="replace")
+
+
+def read_serial_remote_dual_baud_devboard(
+    host: str, remote_dev: str, total_timeout: float, ssh_extra: list[str]
+) -> str:
+    """Two boots: reset + cat @115200, then reset + cat @9600 (Ferrum / one-shot banner safe)."""
+    first = read_serial_remote_after_devboard_reset(
+        host, remote_dev, total_timeout, ssh_extra, baud=115200
+    )
+    second = read_serial_remote_after_devboard_reset(
+        host, remote_dev, total_timeout, ssh_extra, baud=9600
+    )
+    return (
+        "=== pi5 serial capture baud=115200 (after devboard reset) ===\n"
+        + first
+        + "\n=== pi5 serial capture baud=9600 (after devboard reset) ===\n"
+        + second
+    )
+
+
+def capture_pi5_serial(
+    host: str | None,
+    serial_path: str,
+    timeout: float,
+    ssh_extra: list[str],
+    *,
+    remote: bool,
+    devboard_reset: bool,
+    dual_baud: bool,
+    probe_repeated_tx: bool,
+) -> str:
+    """Lab rite entry: local vs SSH, optional dual baud (meeting ``pi-2`` / Ferrum gate)."""
+    if not dual_baud:
+        if remote:
+            if devboard_reset:
+                return read_serial_remote_after_devboard_reset(
+                    host or "", serial_path, timeout, ssh_extra
+                )
+            return read_serial_remote(host or "", serial_path, timeout, ssh_extra)
+        if devboard_reset:
+            raise OSError(
+                "pi5: PI5_DEVBOARD_RESET requires PI5_HOST (devboard lives on the management host)"
+            )
+        return read_serial_local(serial_path, timeout)
+
+    if remote:
+        if devboard_reset:
+            if probe_repeated_tx:
+                return read_serial_remote_dual_baud_one_reset(
+                    host or "", serial_path, timeout, ssh_extra
+                )
+            return read_serial_remote_dual_baud_devboard(
+                host or "", serial_path, timeout, ssh_extra
+            )
+        return read_serial_remote_dual_baud_sequential(
+            host or "", serial_path, timeout, ssh_extra
+        )
+
+    if devboard_reset:
+        raise OSError(
+            "pi5: PI5_DUAL_BAUD with PI5_DEVBOARD_RESET requires PI5_HOST "
+            "(use sequential dual on local: read_serial_local_dual_baud)"
+        )
+    return read_serial_local_dual_baud(serial_path, timeout)
+
+
+def parse_ssh_opts(raw: str) -> list[str]:
+    return [x for x in raw.split() if x]
+
+
+def maybe_build_rpi5(root: Path) -> None:
+    if os.environ.get("PI5_NO_BUILD") == "1":
+        return
+    env = os.environ.copy()
+    env["RTOS_BOARD"] = "rpi5"
+    cmd = [
+        "cargo",
+        "build",
+        "-p",
+        "kernel",
+        "--target",
+        "aarch64-unknown-none-softfloat",
+    ]
+    if os.environ.get("PI5_PROBE_BUILD") == "1":
+        cmd.extend(["--features", "pi5-probe"])
+    subprocess.run(cmd, cwd=root, check=True, env=env)
+
+
+def ssh_bash(
+    host: str,
+    script: str,
+    ssh_extra: list[str],
+    *,
+    timeout: float = 300.0,
+) -> subprocess.CompletedProcess[bytes]:
+    cmd = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=15",
+        *ssh_extra,
+        host,
+        "bash",
+        "-s",
+    ]
+    return subprocess.run(
+        cmd,
+        input=script.encode("utf-8"),
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+def find_objcopy() -> str:
+    if env := os.environ.get("OBJCOPY"):
+        if shutil.which(env) or Path(env).is_file():
+            return env
+
+    for name in ("llvm-objcopy", "rust-objcopy", "aarch64-linux-gnu-objcopy"):
+        p = shutil.which(name)
+        if p:
+            return p
+    try:
+        sysroot = subprocess.run(
+            ["rustc", "--print", "sysroot"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        triple = subprocess.run(
+            ["rustc", "-vV"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        host_triple = ""
+        for line in triple.splitlines():
+            if line.startswith("host: "):
+                host_triple = line.split(":", 1)[1].strip()
+                break
+        if host_triple:
+            candidate = Path(sysroot) / "lib" / "rustlib" / host_triple / "bin" / "llvm-objcopy"
+            if candidate.is_file():
+                return str(candidate)
+    except (subprocess.CalledProcessError, OSError):
+        pass
+    raise FileNotFoundError(
+        "no objcopy found (install llvm-objcopy or set OBJCOPY=... to strip ELF → raw binary)"
+    )

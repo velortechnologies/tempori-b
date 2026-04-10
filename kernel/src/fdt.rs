@@ -77,6 +77,683 @@ pub unsafe fn copy_chosen_bootargs(dtb: *const u8, buf: &mut [u8]) -> Option<usi
     copy_chosen_bootargs_slice(blob, buf)
 }
 
+/// Copy the `stdout-path` property from `/chosen` into `buf`. Returns byte count, or `None` on parse error.
+///
+/// # Safety
+/// `dtb` must be null or point to a valid FDT blob in device memory for the lifetime of this call.
+pub unsafe fn copy_chosen_stdout_path(dtb: *const u8, buf: &mut [u8]) -> Option<usize> {
+    let dtb = unsafe { dtb_effective_pointer(dtb) };
+    if dtb.is_null() {
+        return Some(0);
+    }
+    let tot = unsafe { read_totalsize(dtb)? };
+    if tot > 16 * 1024 * 1024 {
+        return None;
+    }
+    let blob = unsafe { core::slice::from_raw_parts(dtb, tot) };
+    copy_chosen_prop_slice(blob, buf, b"stdout-path")
+}
+
+/// Parsed FDT layout (bounds for struct + strings blocks).
+struct FdtLayout {
+    struct_off: usize,
+    struct_end: usize,
+    strings_off: usize,
+    strings_end: usize,
+}
+
+fn fdt_layout(blob: &[u8]) -> Option<FdtLayout> {
+    let tot = blob.len();
+    if tot < 40 {
+        return None;
+    }
+    let off_struct = be_u32(blob, 8)? as usize;
+    let off_strings = be_u32(blob, 12)? as usize;
+    let version = be_u32(blob, 20)?;
+    if version < 17 {
+        return None;
+    }
+    let size_dt_strings = be_u32(blob, 32)? as usize;
+    let size_dt_struct = be_u32(blob, 36)? as usize;
+    if off_struct
+        .checked_add(size_dt_struct)
+        .filter(|&e| e <= tot)
+        .is_none()
+    {
+        return None;
+    }
+    if off_strings
+        .checked_add(size_dt_strings)
+        .filter(|&e| e <= tot)
+        .is_none()
+    {
+        return None;
+    }
+    let strings_end = off_strings.saturating_add(size_dt_strings);
+    let struct_end = off_struct.saturating_add(size_dt_struct);
+    Some(FdtLayout {
+        struct_off: off_struct,
+        struct_end,
+        strings_off: off_strings,
+        strings_end,
+    })
+}
+
+fn trim_nul(data: &[u8]) -> &[u8] {
+    let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+    &data[..end]
+}
+
+fn path_normalize_in_place(buf: &mut [u8], len: &mut usize) {
+    if *len == 0 {
+        return;
+    }
+    if buf[0] != b'/' {
+        let n = *len;
+        if n + 1 > buf.len() {
+            *len = 0;
+            return;
+        }
+        buf.copy_within(0..n, 1);
+        buf[0] = b'/';
+        *len = n + 1;
+    }
+}
+
+/// If `name` is `serial` + decimal digits, return the numeric suffix (e.g. `serial10` → 10).
+fn serial_alias_index(name: &[u8]) -> Option<u32> {
+    decimal_suffix_after_prefix(name, b"serial")
+}
+
+/// Same as [`serial_alias_index`] for `uart0` / `uart10` style aliases (Pi DTS uses both).
+fn uart_alias_index(name: &[u8]) -> Option<u32> {
+    decimal_suffix_after_prefix(name, b"uart")
+}
+
+fn decimal_suffix_after_prefix(name: &[u8], prefix: &[u8]) -> Option<u32> {
+    let rest = name.strip_prefix(prefix)?;
+    if rest.is_empty() {
+        return None;
+    }
+    let mut n = 0u32;
+    for &b in rest {
+        if !matches!(b, b'0'..=b'9') {
+            return None;
+        }
+        n = n.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
+    }
+    Some(n)
+}
+
+const MAX_ALIASES: usize = 48;
+
+struct AliasTable {
+    names: [[u8; 32]; MAX_ALIASES],
+    name_lens: [u8; MAX_ALIASES],
+    targets: [[u8; 160]; MAX_ALIASES],
+    target_lens: [u8; MAX_ALIASES],
+    len: usize,
+}
+
+impl AliasTable {
+    const fn empty() -> Self {
+        Self {
+            names: [[0u8; 32]; MAX_ALIASES],
+            name_lens: [0u8; MAX_ALIASES],
+            targets: [[0u8; 160]; MAX_ALIASES],
+            target_lens: [0u8; MAX_ALIASES],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, name: &[u8], target: &[u8]) -> Option<()> {
+        if self.len >= MAX_ALIASES || name.is_empty() || name.len() > 31 || target.len() > 159 {
+            return None;
+        }
+        let i = self.len;
+        self.names[i][..name.len()].copy_from_slice(name);
+        self.name_lens[i] = name.len().try_into().ok()?;
+        self.targets[i][..target.len()].copy_from_slice(target);
+        self.target_lens[i] = target.len().try_into().ok()?;
+        self.len += 1;
+        Some(())
+    }
+
+    fn find_target(&self, name: &[u8]) -> Option<&[u8]> {
+        for i in 0..self.len {
+            let nl = usize::from(self.name_lens[i]);
+            if name == &self.names[i][..nl] {
+                let tl = usize::from(self.target_lens[i]);
+                return Some(&self.targets[i][..tl]);
+            }
+        }
+        None
+    }
+}
+
+/// All `/aliases` properties (names + string targets). Used to resolve `stdout-path` chains like
+/// `uart0` → `serial0` → `/soc/...`.
+fn collect_aliases(blob: &[u8], layout: &FdtLayout) -> Option<AliasTable> {
+    let mut table = AliasTable::empty();
+    let mut cur = layout.struct_off;
+    let struct_end = layout.struct_end;
+    let strings_off = layout.strings_off;
+    let strings_end = layout.strings_end;
+
+    let mut depth = 0usize;
+    let mut path_buf = [0u8; 256];
+    let mut path_len = 0usize;
+    let mut path_snap = [0usize; 48];
+
+    while cur < struct_end {
+        let tok = be_u32(blob, cur)?;
+        cur = cur.checked_add(4)?;
+        if cur > struct_end {
+            return None;
+        }
+        match tok {
+            FDT_BEGIN_NODE => {
+                let (name, next) = read_cstr(blob, cur, struct_end)?;
+                cur = next;
+                path_snap[depth] = path_len;
+                depth = depth.checked_add(1)?;
+                if depth >= 2 {
+                    let seg = trim_nul(name);
+                    if !seg.is_empty() {
+                        let need = path_len.checked_add(1)?.checked_add(seg.len())?;
+                        if need > path_buf.len() {
+                            return None;
+                        }
+                        path_buf[path_len] = b'/';
+                        path_buf[path_len + 1..need].copy_from_slice(seg);
+                        path_len = need;
+                    }
+                }
+            }
+            FDT_END_NODE => {
+                depth = depth.checked_sub(1)?;
+                path_len = path_snap[depth];
+            }
+            FDT_PROP => {
+                let plen = be_u32(blob, cur)? as usize;
+                cur = cur.checked_add(4)?;
+                let nameoff = be_u32(blob, cur)? as usize;
+                cur = cur.checked_add(4)?;
+                let data_end = cur.checked_add(plen)?;
+                if data_end > struct_end {
+                    return None;
+                }
+                let pname = cstr_name_in_strings(blob, strings_off, strings_end, nameoff)?;
+                if &path_buf[..path_len] == b"/aliases" {
+                    let v = trim_nul(&blob[cur..data_end]);
+                    table.push(pname, v)?;
+                }
+                cur = align4(data_end);
+                if cur > struct_end {
+                    return None;
+                }
+            }
+            FDT_NOP => {}
+            FDT_END => break,
+            _ => return None,
+        }
+    }
+    Some(table)
+}
+
+/// Resolve a device path or alias name to a full `/...` path using `/aliases` (chains, bounded).
+/// Returns the byte length written to `out`.
+fn resolve_device_path_into(table: &AliasTable, start: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut scratch = [0u8; 160];
+    let mut len = start.len().min(scratch.len());
+    scratch[..len].copy_from_slice(&start[..len]);
+
+    for _ in 0..8 {
+        let cur = trim_nul(&scratch[..len]);
+        if cur.is_empty() {
+            return None;
+        }
+        if cur[0] == b'/' {
+            let n = cur.len().min(out.len());
+            out[..n].copy_from_slice(cur);
+            return Some(n);
+        }
+        let next = table.find_target(cur)?;
+        len = next.len().min(scratch.len());
+        scratch[..len].copy_from_slice(next);
+    }
+    None
+}
+
+fn reg_first_address(reg: &[u8], address_cells: u32, size_cells: u32) -> Option<u64> {
+    let cell = 4usize;
+    let ac = usize::try_from(address_cells).ok()?;
+    let sc = usize::try_from(size_cells).ok()?;
+    let entry = ac.checked_add(sc)?.checked_mul(cell)?;
+    if reg.len() < entry {
+        return None;
+    }
+    match address_cells {
+        1 => Some(u64::from(be_u32(reg, 0)?)),
+        2 => Some((u64::from(be_u32(reg, 0)?) << 32) | u64::from(be_u32(reg, 4)?)),
+        _ => None,
+    }
+}
+
+/// BCM2712 / Pi 5: RP1 PL011 nodes use `reg` cells like `<0xc0 0x40030000 0x0 0x100>` under
+/// `#address-cells = <2>`. That encodes an RP1-side bus address, **not** the CPU physical MMIO
+/// window (Linux / firmware report `0x1c00030000` for the same UART). Map only that pattern so
+/// other boards’ two-cell addresses pass through untouched.
+fn bcm2712_rp1_reg_encoded_to_cpu_phys(encoded: u64) -> u64 {
+    let hi = (encoded >> 32) as u32;
+    let lo = (encoded & 0xffff_ffff) as u32;
+    if hi == 0xc0 && (0x4000_0000..0x5000_0000).contains(&lo) {
+        0x1c_0000_0000u64 + u64::from(lo - 0x4000_0000)
+    } else {
+        encoded
+    }
+}
+
+/// Walk subtree starting at `cur` (must point at `FDT_BEGIN_NODE`).
+/// Returns `(hit, bubble)` where `bubble` means a matching node with `reg` was found in this subtree.
+fn walk_find_reg_clock(
+    blob: &[u8],
+    cur: &mut usize,
+    struct_end: usize,
+    strings_off: usize,
+    strings_end: usize,
+    path_buf: &mut [u8],
+    path_len: &mut usize,
+    depth: usize,
+    path_snap: &mut [usize; 48],
+    target_path: &[u8],
+    parent_ac: u32,
+    parent_sc: u32,
+) -> Option<(Option<(u64, Option<u32>)>, bool)> {
+    let tok = be_u32(blob, *cur)?;
+    if tok != FDT_BEGIN_NODE {
+        return None;
+    }
+    *cur = cur.checked_add(4)?;
+    let (name, next) = read_cstr(blob, *cur, struct_end)?;
+    *cur = next;
+    if depth >= path_snap.len() {
+        return None;
+    }
+    path_snap[depth] = *path_len;
+    let d = depth.checked_add(1)?;
+    if d >= 2 {
+        let seg = trim_nul(name);
+        if !seg.is_empty() {
+            let need = path_len.checked_add(1)?.checked_add(seg.len())?;
+            if need > path_buf.len() {
+                return None;
+            }
+            path_buf[*path_len] = b'/';
+            path_buf[*path_len + 1..need].copy_from_slice(seg);
+            *path_len = need;
+        }
+    }
+
+    let path_matches = *path_len == target_path.len() && &path_buf[..*path_len] == target_path;
+
+    let mut child_ac = parent_ac;
+    let mut child_sc = parent_sc;
+    let mut reg_val: Option<u64> = None;
+    let mut clk_val: Option<u32> = None;
+
+    loop {
+        if *cur >= struct_end {
+            return None;
+        }
+        let tok = be_u32(blob, *cur)?;
+        *cur = cur.checked_add(4)?;
+        if *cur > struct_end {
+            return None;
+        }
+        match tok {
+            FDT_PROP => {
+                let plen = be_u32(blob, *cur)? as usize;
+                *cur = cur.checked_add(4)?;
+                let nameoff = be_u32(blob, *cur)? as usize;
+                *cur = cur.checked_add(4)?;
+                let data_end = cur.checked_add(plen)?;
+                if data_end > struct_end {
+                    return None;
+                }
+                let pname = cstr_name_in_strings(blob, strings_off, strings_end, nameoff)?;
+                let data = &blob[*cur..data_end];
+                if pname == b"#address-cells" && plen >= 4 {
+                    child_ac = be_u32(data, 0)?;
+                } else if pname == b"#size-cells" && plen >= 4 {
+                    child_sc = be_u32(data, 0)?;
+                } else if path_matches {
+                    if pname == b"reg" {
+                        reg_val = reg_first_address(data, parent_ac, parent_sc)
+                            .map(bcm2712_rp1_reg_encoded_to_cpu_phys);
+                    } else if pname == b"clock-frequency" && plen >= 4 {
+                        clk_val = Some(be_u32(data, 0)?);
+                    }
+                }
+                *cur = align4(data_end);
+                if *cur > struct_end {
+                    return None;
+                }
+            }
+            FDT_BEGIN_NODE => {
+                *cur -= 4;
+                let (sub, bubble) = walk_find_reg_clock(
+                    blob,
+                    cur,
+                    struct_end,
+                    strings_off,
+                    strings_end,
+                    path_buf,
+                    path_len,
+                    d,
+                    path_snap,
+                    target_path,
+                    child_ac,
+                    child_sc,
+                )?;
+                if bubble {
+                    return Some((sub, true));
+                }
+            }
+            FDT_END_NODE => {
+                *path_len = path_snap[depth];
+                if path_matches {
+                    if let Some(addr) = reg_val {
+                        return Some((Some((addr, clk_val)), true));
+                    }
+                }
+                return Some((None, false));
+            }
+            FDT_NOP => {}
+            FDT_END => return None,
+            _ => return None,
+        }
+    }
+}
+
+fn find_reg_clock_for_path(
+    blob: &[u8],
+    layout: &FdtLayout,
+    target_path: &[u8],
+) -> Option<(u64, Option<u32>)> {
+    let mut cur = layout.struct_off;
+    let mut path_buf = [0u8; 256];
+    let mut path_len = 0usize;
+    let mut path_snap = [0usize; 48];
+    let (hit, bubble) = walk_find_reg_clock(
+        blob,
+        &mut cur,
+        layout.struct_end,
+        layout.strings_off,
+        layout.strings_end,
+        &mut path_buf,
+        &mut path_len,
+        0,
+        &mut path_snap,
+        target_path,
+        2,
+        2,
+    )?;
+    if bubble { hit } else { None }
+}
+
+/// Copy `/chosen` `stdout-path`, resolve through `/aliases` when needed, normalize to a `/` path in `out`.
+/// Returns length of the path in `out`, or `None` on parse error.
+pub fn chosen_stdout_resolved_path(blob: &[u8], out: &mut [u8]) -> Option<usize> {
+    let layout = fdt_layout(blob)?;
+    let mut raw = [0u8; 256];
+    let n = copy_chosen_prop_slice(blob, &mut raw, b"stdout-path")?;
+    if n == 0 {
+        return None;
+    }
+    let mut tmp = [0u8; 256];
+    let path_part = trim_nul(&raw[..n]);
+    let path_part = if let Some(colon) = path_part.iter().position(|&b| b == b':') {
+        &path_part[..colon]
+    } else {
+        path_part
+    };
+    if path_part.is_empty() {
+        return None;
+    }
+    let table = collect_aliases(blob, &layout)?;
+    let rlen = resolve_device_path_into(&table, path_part, &mut tmp)?;
+    let mut wlen = rlen;
+    if wlen > out.len() {
+        return None;
+    }
+    out[..wlen].copy_from_slice(&tmp[..wlen]);
+    path_normalize_in_place(out, &mut wlen);
+    Some(wlen)
+}
+
+/// DT-backed UART MMIO target for bring-up probes. Immutable snapshot — no device model.
+pub struct UartCandidate {
+    label: [u8; 48],
+    label_len: u8,
+    base: u64,
+    clock_hz: Option<u32>,
+}
+
+impl Default for UartCandidate {
+    fn default() -> Self {
+        Self {
+            label: [0u8; 48],
+            label_len: 0,
+            base: 0,
+            clock_hz: None,
+        }
+    }
+}
+
+impl UartCandidate {
+    pub fn label_bytes(&self) -> &[u8] {
+        &self.label[..usize::from(self.label_len)]
+    }
+
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
+    pub fn clock_hz(&self) -> Option<u32> {
+        self.clock_hz
+    }
+
+    /// When DT enumeration yields no MMIO UART (parse quirks / `reg` decode), Pi bring-up still needs a mouthpiece.
+    pub fn probe_fallback_pl011(mmio_base: u64) -> Self {
+        const L: &[u8] = b"fallback-pl011";
+        let mut u = Self::default();
+        u.label[..L.len()].copy_from_slice(L);
+        u.label_len = L.len() as u8;
+        u.base = mmio_base;
+        u.clock_hz = None;
+        u
+    }
+}
+
+/// PL011 divisors for **115200 8N1** from a UART reference clock (`clock-frequency` in DT), integer-rounded `FBRD`.
+pub fn pl011_divisors_115200(clock_hz: u32) -> (u32, u32) {
+    const BAUD: u64 = 115_200;
+    let num = u64::from(clock_hz);
+    let den = 16 * BAUD;
+    if den == 0 {
+        return (1, 0);
+    }
+    let ibrd = u32::try_from(num / den).unwrap_or(1);
+    let rem = num % den;
+    let fbrd = u32::try_from((rem.saturating_mul(64).saturating_add(den / 2)) / den).unwrap_or(0);
+    if fbrd >= 64 {
+        (ibrd.saturating_add(1), 0)
+    } else {
+        (ibrd, fbrd)
+    }
+}
+
+fn push_candidate(
+    out: &mut [UartCandidate],
+    count: &mut usize,
+    label: &[u8],
+    base: u64,
+    clock_hz: Option<u32>,
+) -> Option<()> {
+    let i = *count;
+    if i >= out.len() || label.is_empty() || label.len() > out[0].label.len() {
+        return None;
+    }
+    out[i].label = [0u8; 48];
+    out[i].label[..label.len()].copy_from_slice(label);
+    out[i].label_len = label.len().try_into().ok()?;
+    out[i].base = base;
+    out[i].clock_hz = clock_hz;
+    *count += 1;
+    Some(())
+}
+
+fn base_already_listed(out: &[UartCandidate], n: usize, base: u64) -> bool {
+    out[..n].iter().any(|c| c.base == base)
+}
+
+/// Enumerate UART MMIO bases from the FDT: resolved `stdout-path` first, then `serialN` and `uartN`
+/// aliases (numeric order), deduplicated by `reg` address. Pi 5 / real boards: **DT only** — no compile-time UART base.
+///
+/// Returns the number of entries written to `out`, or `None` if the blob is malformed.
+pub fn enumerate_uart_probe_targets(blob: &[u8], out: &mut [UartCandidate]) -> Option<usize> {
+    let layout = fdt_layout(blob)?;
+    let table = collect_aliases(blob, &layout)?;
+
+    let mut stdout_norm = [0u8; 256];
+    let mut stdout_norm_len: Option<usize> = None;
+    let mut raw_stdout = [0u8; 256];
+    if let Some(n) =
+        copy_chosen_prop_slice(blob, &mut raw_stdout, b"stdout-path").filter(|&n| n > 0)
+    {
+        let path_part = trim_nul(&raw_stdout[..n]);
+        let path_part = if let Some(colon) = path_part.iter().position(|&b| b == b':') {
+            &path_part[..colon]
+        } else {
+            path_part
+        };
+        if !path_part.is_empty()
+            && let Some(rlen) = resolve_device_path_into(&table, path_part, &mut stdout_norm)
+        {
+            let mut wlen = rlen;
+            path_normalize_in_place(&mut stdout_norm, &mut wlen);
+            stdout_norm_len = Some(wlen);
+        }
+    }
+
+    let mut path_buf = [0u8; 256];
+    let mut count = 0usize;
+
+    if let Some(wlen) = stdout_norm_len
+        && let Some((base, clk)) = find_reg_clock_for_path(blob, &layout, &stdout_norm[..wlen])
+    {
+        push_candidate(out, &mut count, b"stdout-path", base, clk)?;
+    }
+
+    let mut order = [(0u32, 0usize); MAX_ALIASES];
+    let mut n_order = 0usize;
+    for i in 0..table.len {
+        let nl = usize::from(table.name_lens[i]);
+        let name = &table.names[i][..nl];
+        if let Some(idx) = serial_alias_index(name).or_else(|| uart_alias_index(name)) {
+            order[n_order] = (idx, i);
+            n_order += 1;
+        }
+    }
+    for i in 1..n_order {
+        let k = order[i].0;
+        let mut j = i;
+        while j > 0 && order[j - 1].0 > k {
+            order.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+
+    let mut work = [0u8; 256];
+    for k in 0..n_order {
+        let ai = order[k].1;
+        let nl = usize::from(table.name_lens[ai]);
+        let name = &table.names[ai][..nl];
+        let tl = usize::from(table.target_lens[ai]);
+        let tgt = &table.targets[ai][..tl];
+        let rlen = resolve_device_path_into(&table, tgt, &mut work)?;
+        if rlen > path_buf.len() {
+            return None;
+        }
+        path_buf[..rlen].copy_from_slice(&work[..rlen]);
+        let mut wlen = rlen;
+        path_normalize_in_place(&mut path_buf, &mut wlen);
+        let full = &path_buf[..wlen];
+        if let Some(sw) = stdout_norm_len
+            && sw == wlen
+            && full == &stdout_norm[..sw]
+        {
+            continue;
+        }
+        let Some((base, clk)) = find_reg_clock_for_path(blob, &layout, full) else {
+            continue;
+        };
+        if base_already_listed(out, count, base) {
+            continue;
+        }
+        push_candidate(out, &mut count, name, base, clk)?;
+    }
+
+    Some(count)
+}
+
+/// # Safety
+/// `dtb` must be null or point to a valid FDT blob for the duration of the call.
+pub unsafe fn enumerate_uart_probe_targets_dtb(
+    dtb: *const u8,
+    out: &mut [UartCandidate],
+) -> Option<usize> {
+    let dtb = unsafe { dtb_effective_pointer(dtb) };
+    if dtb.is_null() {
+        return Some(0);
+    }
+    let tot = unsafe { read_totalsize(dtb)? };
+    if tot > 16 * 1024 * 1024 {
+        return None;
+    }
+    let blob = unsafe { core::slice::from_raw_parts(dtb, tot) };
+    enumerate_uart_probe_targets(blob, out)
+}
+
+/// Parse the `@HEXADDR` unit-address suffix from a DT node path or alias-resolved path.
+///
+/// Examples: `b"/soc/serial@107d001000"` → `Some(0x107d001000)`, `b"serial0"` → `None`.
+pub fn fdt_at_hex_addr(path: &[u8]) -> Option<u64> {
+    let at = path.iter().rposition(|&b| b == b'@')?;
+    let hex = &path[at + 1..];
+    // Strip optional trailing `:baudrate` suffix (stdout-path can be `path:options`)
+    let hex = if let Some(colon) = hex.iter().position(|&b| b == b':') {
+        &hex[..colon]
+    } else {
+        hex
+    };
+    if hex.is_empty() {
+        return None;
+    }
+    let mut val: u64 = 0;
+    for &b in hex {
+        let nibble = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        val = val.checked_shl(4)?.checked_add(u64::from(nibble))?;
+    }
+    Some(val)
+}
+
 /// # Safety
 /// `ptr` must be null or point to at least 4 readable bytes.
 pub unsafe fn fdt_magic_valid(ptr: *const u8) -> bool {
@@ -96,9 +773,12 @@ pub unsafe fn dtb_effective_pointer(primary: *const u8) -> *const u8 {
     if unsafe { fdt_magic_valid(primary) } {
         return primary;
     }
-    let fallback = QEMU_VIRT_DTB_RAM_BASE as *const u8;
-    if unsafe { fdt_magic_valid(fallback) } {
-        return fallback;
+    #[cfg(rtos_board = "qemu_virt")]
+    {
+        let fallback = QEMU_VIRT_DTB_RAM_BASE as *const u8;
+        if unsafe { fdt_magic_valid(fallback) } {
+            return fallback;
+        }
     }
     primary
 }
@@ -114,6 +794,11 @@ unsafe fn read_totalsize(dtb: *const u8) -> Option<usize> {
 }
 
 fn copy_chosen_bootargs_slice(blob: &[u8], buf: &mut [u8]) -> Option<usize> {
+    copy_chosen_prop_slice(blob, buf, b"bootargs")
+}
+
+/// Walk the FDT struct and copy the named property from `/chosen` into `buf`.
+fn copy_chosen_prop_slice(blob: &[u8], buf: &mut [u8], prop_name: &[u8]) -> Option<usize> {
     let tot = blob.len();
     if tot < 40 {
         return None;
@@ -194,7 +879,7 @@ fn copy_chosen_bootargs_slice(blob: &[u8], buf: &mut [u8]) -> Option<usize> {
                 if in_chosen {
                     if let Some(pname) =
                         cstr_name_in_strings(blob, off_strings, strings_end, nameoff)
-                        && pname == b"bootargs"
+                        && pname == prop_name
                     {
                         let n = plen.min(buf.len());
                         buf[..n].copy_from_slice(&blob[cur..cur + n]);
@@ -308,5 +993,220 @@ mod tests {
             s.contains("mode=test-scheduler") || s.contains("console="),
             "unexpected bootargs: {s:?}"
         );
+    }
+
+    fn strings_block(keys: &[&str]) -> (Vec<u8>, Vec<u32>) {
+        let mut blob = Vec::new();
+        let mut offs = Vec::new();
+        for k in keys {
+            offs.push(blob.len() as u32);
+            blob.extend_from_slice(k.as_bytes());
+            blob.push(0);
+        }
+        (blob, offs)
+    }
+
+    fn push_begin(v: &mut Vec<u8>, name: &str) {
+        v.extend_from_slice(&be_u32_w(FDT_BEGIN_NODE));
+        let start = v.len();
+        v.extend_from_slice(name.as_bytes());
+        v.push(0);
+        while (v.len() - start) % 4 != 0 {
+            v.push(0);
+        }
+    }
+
+    fn push_prop(v: &mut Vec<u8>, nameoff: u32, data: &[u8]) {
+        v.extend_from_slice(&be_u32_w(FDT_PROP));
+        v.extend_from_slice(&be_u32_w(data.len() as u32));
+        v.extend_from_slice(&be_u32_w(nameoff));
+        v.extend_from_slice(data);
+        while v.len() % 4 != 0 {
+            v.push(0);
+        }
+    }
+
+    fn push_end(v: &mut Vec<u8>) {
+        v.extend_from_slice(&be_u32_w(FDT_END_NODE));
+    }
+
+    /// `/chosen` `stdout-path` = `serial10`, `/aliases`, two `uart@` nodes with `reg` + `clock-frequency`.
+    fn dtb_uart_stdout_and_serial_aliases() -> Vec<u8> {
+        let keys = [
+            "chosen",
+            "stdout-path",
+            "aliases",
+            "serial0",
+            "serial10",
+            "reg",
+            "clock-frequency",
+            "uart0",
+        ];
+        let (strings, o) = strings_block(&keys);
+        let o_stdout = o[1];
+        let o_s0 = o[3];
+        let o_s10 = o[4];
+        let o_reg = o[5];
+        let o_clk = o[6];
+        let o_uart0 = o[7];
+
+        let reg1000: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0x01, 0];
+        let reg2000: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0x01, 0];
+        let clk48 = 48_000_000u32.to_be_bytes();
+
+        let mut st = Vec::new();
+        push_begin(&mut st, "");
+        push_begin(&mut st, "chosen");
+        push_prop(&mut st, o_stdout, b"serial10");
+        push_end(&mut st);
+        push_begin(&mut st, "aliases");
+        push_prop(&mut st, o_s0, b"/uart@1000");
+        push_prop(&mut st, o_s10, b"/uart@2000");
+        push_prop(&mut st, o_uart0, b"serial0");
+        push_end(&mut st);
+        push_begin(&mut st, "uart@1000");
+        push_prop(&mut st, o_reg, &reg1000);
+        push_prop(&mut st, o_clk, &clk48);
+        push_end(&mut st);
+        push_begin(&mut st, "uart@2000");
+        push_prop(&mut st, o_reg, &reg2000);
+        push_end(&mut st);
+        push_end(&mut st);
+        st.extend_from_slice(&be_u32_w(FDT_END));
+
+        let size_struct = st.len();
+        let strings_len = strings.len();
+        let off_rsv = 40usize;
+        let off_struct = align4(off_rsv + 16);
+        let off_strings = off_struct + size_struct;
+        let totalsize = off_strings + strings_len;
+
+        let mut blob = vec![0u8; totalsize];
+        blob[0..4].copy_from_slice(&be_u32_w(FDT_MAGIC));
+        blob[4..8].copy_from_slice(&(totalsize as u32).to_be_bytes());
+        blob[8..12].copy_from_slice(&(off_struct as u32).to_be_bytes());
+        blob[12..16].copy_from_slice(&(off_strings as u32).to_be_bytes());
+        blob[16..20].copy_from_slice(&(off_rsv as u32).to_be_bytes());
+        blob[20..24].copy_from_slice(&be_u32_w(17));
+        blob[24..28].copy_from_slice(&be_u32_w(16));
+        blob[28..32].copy_from_slice(&[0u8; 4]);
+        blob[32..36].copy_from_slice(&(strings_len as u32).to_be_bytes());
+        blob[36..40].copy_from_slice(&(size_struct as u32).to_be_bytes());
+
+        let rsv = off_rsv;
+        blob[rsv..rsv + 8].copy_from_slice(&be_u64_w(0));
+        blob[rsv + 8..rsv + 16].copy_from_slice(&be_u64_w(0));
+
+        blob[off_struct..off_struct + size_struct].copy_from_slice(&st);
+        blob[off_strings..off_strings + strings_len].copy_from_slice(&strings);
+
+        blob
+    }
+
+    #[test]
+    fn chosen_stdout_resolves_alias_chain() {
+        let dtb = dtb_uart_stdout_and_serial_aliases();
+        let mut out = [0u8; 128];
+        let n = chosen_stdout_resolved_path(&dtb, &mut out).expect("resolve");
+        assert_eq!(&out[..n], b"/uart@2000");
+    }
+
+    #[test]
+    fn enumerate_stdout_then_serial_aliases_numeric_order() {
+        let dtb = dtb_uart_stdout_and_serial_aliases();
+        let mut buf: [UartCandidate; 8] = core::array::from_fn(|_| UartCandidate::default());
+        let n = enumerate_uart_probe_targets(&dtb, &mut buf).expect("enumerate");
+        assert_eq!(n, 2);
+        assert_eq!(buf[0].base(), 0x2000);
+        assert_eq!(buf[0].label_bytes(), b"stdout-path");
+        assert_eq!(buf[0].clock_hz(), None);
+        assert_eq!(buf[1].base(), 0x1000);
+        assert_eq!(buf[1].label_bytes(), b"serial0");
+        assert_eq!(buf[1].clock_hz(), Some(48_000_000));
+    }
+
+    #[test]
+    fn pl011_divisors_match_lab_guesses() {
+        assert_eq!(pl011_divisors_115200(9_216_000), (5, 0));
+        assert_eq!(pl011_divisors_115200(48_000_000), (26, 3));
+        assert_eq!(pl011_divisors_115200(50_000_000), (27, 8));
+    }
+
+    /// Pi 5 RP1 PL011 `reg = <0xc0 0x40030000 0x0 0x100>` → CPU physical `0x1c00030000`.
+    fn dtb_rp1_style_uart_reg_stdout() -> Vec<u8> {
+        let keys = ["chosen", "stdout-path", "aliases", "serial0", "reg"];
+        let (strings, o) = strings_block(&keys);
+        let o_stdout = o[1];
+        let o_s0 = o[3];
+        let o_reg = o[4];
+
+        let reg_rp1: [u8; 16] = {
+            let mut r = [0u8; 16];
+            r[0..4].copy_from_slice(&0xc0u32.to_be_bytes());
+            r[4..8].copy_from_slice(&0x4003_0000u32.to_be_bytes());
+            r[8..12].copy_from_slice(&0u32.to_be_bytes());
+            r[12..16].copy_from_slice(&0x100u32.to_be_bytes());
+            r
+        };
+
+        let mut st = Vec::new();
+        push_begin(&mut st, "");
+        push_begin(&mut st, "chosen");
+        push_prop(&mut st, o_stdout, b"serial0");
+        push_end(&mut st);
+        push_begin(&mut st, "aliases");
+        push_prop(&mut st, o_s0, b"/rp1uart");
+        push_end(&mut st);
+        push_begin(&mut st, "rp1uart");
+        push_prop(&mut st, o_reg, &reg_rp1);
+        push_end(&mut st);
+        push_end(&mut st);
+        st.extend_from_slice(&be_u32_w(FDT_END));
+
+        let size_struct = st.len();
+        let strings_len = strings.len();
+        let off_rsv = 40usize;
+        let off_struct = align4(off_rsv + 16);
+        let off_strings = off_struct + size_struct;
+        let totalsize = off_strings + strings_len;
+
+        let mut blob = vec![0u8; totalsize];
+        blob[0..4].copy_from_slice(&be_u32_w(FDT_MAGIC));
+        blob[4..8].copy_from_slice(&(totalsize as u32).to_be_bytes());
+        blob[8..12].copy_from_slice(&(off_struct as u32).to_be_bytes());
+        blob[12..16].copy_from_slice(&(off_strings as u32).to_be_bytes());
+        blob[16..20].copy_from_slice(&(off_rsv as u32).to_be_bytes());
+        blob[20..24].copy_from_slice(&be_u32_w(17));
+        blob[24..28].copy_from_slice(&be_u32_w(16));
+        blob[28..32].copy_from_slice(&[0u8; 4]);
+        blob[32..36].copy_from_slice(&(strings_len as u32).to_be_bytes());
+        blob[36..40].copy_from_slice(&(size_struct as u32).to_be_bytes());
+
+        let rsv = off_rsv;
+        blob[rsv..rsv + 8].copy_from_slice(&be_u64_w(0));
+        blob[rsv + 8..rsv + 16].copy_from_slice(&be_u64_w(0));
+
+        blob[off_struct..off_struct + size_struct].copy_from_slice(&st);
+        blob[off_strings..off_strings + strings_len].copy_from_slice(&strings);
+
+        blob
+    }
+
+    #[test]
+    fn rp1_reg_fixup_maps_pcie_view_to_cpu_phys() {
+        assert_eq!(
+            bcm2712_rp1_reg_encoded_to_cpu_phys(0xC0_4003_0000),
+            0x1c0003_0000
+        );
+    }
+
+    #[test]
+    fn enumerate_rp1_reg_cells_maps_to_cpu_phys() {
+        let dtb = dtb_rp1_style_uart_reg_stdout();
+        let mut buf: [UartCandidate; 4] = core::array::from_fn(|_| UartCandidate::default());
+        let n = enumerate_uart_probe_targets(&dtb, &mut buf).expect("enumerate");
+        assert_eq!(n, 1);
+        assert_eq!(buf[0].base(), 0x1c0003_0000);
+        assert_eq!(buf[0].label_bytes(), b"stdout-path");
     }
 }
