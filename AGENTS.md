@@ -6,6 +6,7 @@ tithe is **small modules, explicit invariants, verified output** — not cargo-c
 ## Target
 
 - Machine: `qemu-system-aarch64 -M virt,gic-version=3` (single core for stage 0; **GICv3** required — default `virt` may pick GICv2 and our redistributor MMIO will fault).
+- Kernel ELF is linked at **`0x4010_0000`** so the guest DTB (incl. `-append` → `/chosen/bootargs`) fits below the image on `virt`; see `docs/stage-0.md`.
 - UART: **PL011** @ `0x0900_0000`.
 - Interrupts: **ARM GICv3** (distributor @ `0x0800_0000`, redistributors from `0x080A_0000`).
 - Timer: **ARM generic timer** physical (`CNTP_*_EL0`), PPI **30**, via GIC; **FIQ unmasked** as well as IRQ (`daifclr #3`) because some `virt`/CPU combos deliver the timer as **FIQ** (see `vectors.s` offset `0x300`).
@@ -26,7 +27,7 @@ tithe is **small modules, explicit invariants, verified output** — not cargo-c
 - Host-only unit tests: `cargo test -p kernel` (constants / pure checks in `kernel` lib).
 - QEMU smoke (boot banner + `CurrentEL=1` + multiple `A`/`B` thread lines): `just test` or
   `python3 scripts/qemu-smoke.py`
-- Interactive boot (serial on stdio): `just boot` or `python3 scripts/qemu-boot.py`
+- Interactive boot (serial on stdio): `just boot-debug` / `just boot` (release), optional args → QEMU `-append` (e.g. `just boot-debug mode=test-timer`), or `python3 scripts/qemu-boot.py …`
 - Release boot: `just boot-release` (sets `RTOS_KERNEL_RELEASE=1` for `qemu-boot.py`)
 - Optional env: `QEMU_AARCH64` (path to QEMU), `QEMU_SMOKE_TIMEOUT` (seconds, default `12`),
   `STRICT_QEMU=1` (fail if QEMU is missing instead of skipping smoke).

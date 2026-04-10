@@ -9,9 +9,11 @@
 use core::arch::asm;
 use core::mem::size_of;
 use core::ptr::{addr_of_mut, null_mut, write_bytes};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::El1IrqFrame;
 use crate::time;
+use kernel::BootMode;
 
 /// Exported for `switch.s` — layout must match assembly loads at offsets 0, 8, 16.
 #[repr(C)]
@@ -73,6 +75,13 @@ static mut THREADS: [Thread; MAX_THREADS] = [
 
 static mut CURRENT: usize = 0;
 
+/// Logical timer ticks seen by [`on_timer_tick`] (IRQ path + idle `svc #2` poll). Used for `mode=test-timer` dots from non-IRQ context.
+static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
+
+pub fn timer_tick_count() -> u64 {
+    TIMER_TICKS.load(Ordering::Relaxed)
+}
+
 #[repr(C, align(16))]
 struct Stack8k([u8; 8192]);
 
@@ -94,20 +103,29 @@ unsafe fn push_synthetic_frame(stack_base: *const u8, stack_size: usize, entry: 
     frame_base as u64
 }
 
-pub unsafe fn init() {
-    let stack_a = addr_of_mut!(STACK_A) as *const u8;
-    let stack_b = addr_of_mut!(STACK_B) as *const u8;
-    let stack_c = addr_of_mut!(STACK_C) as *const u8;
-    let ep_a = thread_a_main as usize;
-    let ep_b = thread_b_main as usize;
-    let ep_t = thread_time_main as usize;
-    THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
-    THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
-    THREADS[3].saved_sp = push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_t);
+pub unsafe fn init(boot_mode: BootMode) {
     THREADS[0] = Thread::new(0);
-    THREADS[1].state = ThreadState::Runnable;
-    THREADS[2].state = ThreadState::Runnable;
-    THREADS[3].state = ThreadState::Runnable;
+    if boot_mode == BootMode::TestScheduler {
+        let stack_a = addr_of_mut!(STACK_A) as *const u8;
+        let stack_b = addr_of_mut!(STACK_B) as *const u8;
+        let stack_c = addr_of_mut!(STACK_C) as *const u8;
+        let ep_a = thread_a_main as usize;
+        let ep_b = thread_b_main as usize;
+        let ep_t = thread_time_main as usize;
+        THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
+        THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
+        THREADS[3].saved_sp = push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_t);
+        THREADS[1].state = ThreadState::Runnable;
+        THREADS[2].state = ThreadState::Runnable;
+        THREADS[3].state = ThreadState::Runnable;
+    } else {
+        for i in 1..MAX_THREADS {
+            THREADS[i] = Thread::new(i as u8);
+            THREADS[i].saved_sp = 0;
+            THREADS[i].state = ThreadState::Sleeping;
+            THREADS[i].wake_at = u64::MAX;
+        }
+    }
     CURRENT = 0;
 }
 
@@ -149,6 +167,7 @@ unsafe fn pick_next_runnable(from: usize) -> usize {
 
 /// Timer IRQ path: rearm + wake sleepers + maybe preempt (round-robin).
 pub unsafe fn on_timer_tick() {
+    TIMER_TICKS.fetch_add(1, Ordering::Relaxed);
     clear_irq_switch_request();
     let now = time::monotonic_ns();
     wake_sleepers(now);

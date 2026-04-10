@@ -9,7 +9,13 @@ use core::arch::asm;
 use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
-use kernel::{GICD_BASE, GICR_BASE, GICR_SGI_OFFSET, PL011_BASE, PPI_ARCH_TIMER};
+use kernel::{
+    BootMode, GICD_BASE, GICR_BASE, GICR_SGI_OFFSET, PL011_BASE, PPI_ARCH_TIMER,
+    copy_chosen_bootargs, parse_boot_mode_from_bootargs, set_kernel_boot_mode,
+};
+
+/// Figlet `-f speed` “Nucleus paratus” from the forge scroll (`rtos/meetings/params`), baked in at compile time.
+const NUCLEUS_PARATUS_ASCII: &str = include_str!("../res/nucleus_banner.txt");
 
 /// EL1 IRQ stack frame built in `vectors.s` (`sub sp, #272`): GPRs `x0..=x30`, `ELR_EL1`, `SPSR_EL1`, then 8-byte pad.
 #[repr(C)]
@@ -289,7 +295,7 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_rust_entry() -> ! {
+pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
     let vbar = addr_of!(vectors) as u64;
     unsafe {
         asm!("msr VBAR_EL1, {0}", in(reg) vbar, options(nomem, nostack));
@@ -297,6 +303,22 @@ pub extern "C" fn kernel_rust_entry() -> ! {
     }
 
     uart::init();
+
+    let mut boot_buf = [0u8; 512];
+    let bootargs = match unsafe { copy_chosen_bootargs(dtb, &mut boot_buf) } {
+        Some(n) => &boot_buf[..n],
+        None => {
+            uart::puts("bootargs: FDT read failed\n");
+            &[]
+        }
+    };
+    let parsed = parse_boot_mode_from_bootargs(bootargs);
+    if let Some(d) = parsed.diagnostic() {
+        uart::puts(d);
+    }
+    let boot_mode = parsed.mode();
+    set_kernel_boot_mode(boot_mode);
+
     uart::puts("rtos stage0: boot OK\n");
     uart::puts("rtos stage0: Board: ");
     uart::puts(env!("RTOS_BOARD"));
@@ -315,9 +337,13 @@ pub extern "C" fn kernel_rust_entry() -> ! {
     uart::hex_nibble(el as u8);
     uart::puts(" (expect 1 == EL1)\n");
 
+    if boot_mode == BootMode::Regular {
+        uart::puts(NUCLEUS_PARATUS_ASCII);
+    }
+
     gic::init();
     timer::rearm_periodic();
-    unsafe { sched::init() };
+    unsafe { sched::init(boot_mode) };
     unsafe {
         /* Kernel stack must use SP_EL1 for IRQ SPx vectors (offset 0x280). */
         asm!("msr SPSel, #1", options(nomem, nostack));
@@ -333,7 +359,15 @@ pub extern "C" fn kernel_rust_entry() -> ! {
 /// Thread 0 body: drive scheduler ticks via `svc #2` so we always have a real EL1 sync frame for `switch_context` (TCG may not deliver timer IRQ/ISTATUS reliably).
 fn idle_thread_main() -> ! {
     let mut n: u64 = 0;
+    let mut printed_ticks: u64 = 0;
     loop {
+        if kernel::kernel_boot_mode() == BootMode::TestTimer {
+            let t = sched::timer_tick_count();
+            while printed_ticks < t {
+                uart::putb(b'.');
+                printed_ticks += 1;
+            }
+        }
         /* Throttle: full `svc` every tick would melt the emulator; `rearm_periodic` keeps IRQs sane when they do fire. */
         n = n.wrapping_add(1);
         if n % 64 == 0 {

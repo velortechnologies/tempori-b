@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Boot `kernel` under QEMU `virt`, capture serial: boot + A/B threads + monotonic `T=<ms>ms` lines (strictly increasing ms).
+"""Boot `kernel` under QEMU `virt`, capture serial: three `-append` modes per forge consensus.
+
+- **regular** (no `-append`): static figlet-speed ASCII banner (see `kernel/res/nucleus_banner.txt`), no A/B scheduler demo lines.
+- **test-scheduler**: boot + A/B threads + monotonic `T=<ms>ms` (strictly increasing ms).
+- **test-timer**: multiple `.` from non-IRQ idle path.
 
 Without `qemu-system-aarch64` on PATH (or `QEMU_AARCH64`), exits 0 with a warning so host-only
 workflows still pass; set `STRICT_QEMU=1` to fail hard if QEMU is missing.
@@ -12,9 +16,98 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from qemu_common import find_qemu, kernel_elf, qemu_machine, repo_root
+
+
+def run_capture(
+    qemu: str,
+    kernel: Path,
+    machine: str,
+    timeout: float,
+    append: str | None,
+) -> str:
+    with tempfile.NamedTemporaryFile(prefix="rtos-serial-", delete=False) as f:
+        serial_path = f.name
+
+    cmd = [
+        qemu,
+        "-M",
+        machine,
+        "-cpu",
+        "cortex-a72",
+        "-display",
+        "none",
+        "-serial",
+        f"file:{serial_path}",
+        "-kernel",
+        str(kernel),
+    ]
+    if append is not None:
+        cmd.extend(["-append", append])
+
+    try:
+        subprocess.run(cmd, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pass
+
+    data = Path(serial_path).read_bytes()
+    Path(serial_path).unlink(missing_ok=True)
+    return data.decode("utf-8", errors="replace")
+
+
+def check_common(text: str) -> str | None:
+    if "rtos stage0: boot OK" not in text:
+        return "missing boot banner"
+    if not re.search(r"CurrentEL=1\b", text):
+        return "missing EL1 CurrentEL line"
+    return None
+
+
+# First line of `figlet -f speed Nucleus paratus` (matches `kernel/res/nucleus_banner.txt`).
+REGULAR_BANNER_MARK = "_____   __            ______"
+
+
+def check_regular(text: str) -> str | None:
+    if err := check_common(text):
+        return err
+    if REGULAR_BANNER_MARK not in text:
+        return "regular mode: missing ASCII banner (first figlet line)"
+    if text.count("A\n") != 0 or text.count("B\n") != 0:
+        return "regular mode: unexpected A/B scheduler lines"
+    return None
+
+
+def check_test_scheduler(text: str) -> str | None:
+    if err := check_common(text):
+        return err
+    if REGULAR_BANNER_MARK in text:
+        return "test-scheduler: unexpected regular-mode ASCII banner (wrong mode?)"
+    if text.count("A\n") < 2 or text.count("B\n") < 2:
+        return "test-scheduler: expected multiple A/B lines"
+    t_ms = [int(m.group(1)) for m in re.finditer(r"T=(\d+)ms", text)]
+    if len(t_ms) < 2:
+        return "test-scheduler: expected at least two T=<ms>ms lines"
+    for a, b in zip(t_ms, t_ms[1:]):
+        if b <= a:
+            return "test-scheduler: T= ms must be strictly increasing"
+    wall_ms = int(float(os.environ.get("QEMU_SMOKE_TIMEOUT", "12")) * 1000.0)
+    if t_ms[-1] > wall_ms * 1_000_000:
+        return "test-scheduler: final T= absurd vs timeout"
+    return None
+
+
+def check_test_timer(text: str) -> str | None:
+    if err := check_common(text):
+        return err
+    dots = text.count(".")
+    if dots < 4:
+        return "test-timer: expected multiple '.' from idle"
+    if REGULAR_BANNER_MARK in text:
+        return "test-timer: unexpected regular-mode ASCII banner"
+    return None
 
 
 def main() -> int:
@@ -39,75 +132,23 @@ def main() -> int:
         return 1
 
     timeout = float(os.environ.get("QEMU_SMOKE_TIMEOUT", "12"))
-    with tempfile.NamedTemporaryFile(prefix="rtos-serial-", delete=False) as f:
-        serial_path = f.name
-
     machine = qemu_machine()
-    cmd = [
-        qemu,
-        "-M",
-        machine,
-        "-cpu",
-        "cortex-a72",
-        "-display",
-        "none",
-        "-serial",
-        f"file:{serial_path}",
-        "-kernel",
-        str(kernel),
+
+    scenarios: list[tuple[str, str | None, Callable[[str], str | None]]] = [
+        ("regular", None, check_regular),
+        ("test-scheduler", "mode=test-scheduler", check_test_scheduler),
+        ("test-timer", "mode=test-timer", check_test_timer),
     ]
-    try:
-        subprocess.run(cmd, cwd=root, check=False, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        pass
 
-    data = Path(serial_path).read_bytes()
-    Path(serial_path).unlink(missing_ok=True)
-    text = data.decode("utf-8", errors="replace")
-
-    if "rtos stage0: boot OK" not in text:
-        print("qemu-smoke: missing boot banner", file=sys.stderr)
-        print(text[-4000:], file=sys.stderr)
-        return 1
-    if not re.search(r"CurrentEL=1\b", text):
-        print("qemu-smoke: missing EL1 CurrentEL line", file=sys.stderr)
-        print(text[-4000:], file=sys.stderr)
-        return 1
-    if text.count("A\n") < 2 or text.count("B\n") < 2:
-        print(
-            "qemu-smoke: expected multiple A/B lines from kernel threads (no ordering check)",
-            file=sys.stderr,
-        )
-        print(text[-4000:], file=sys.stderr)
-        return 1
-
-    t_ms = [int(m.group(1)) for m in re.finditer(r"T=(\d+)ms", text)]
-    if len(t_ms) < 2:
-        print(
-            "qemu-smoke: expected at least two T=<ms>ms lines from monotonic demo thread",
-            file=sys.stderr,
-        )
-        print(text[-4000:], file=sys.stderr)
-        return 1
-    for a, b in zip(t_ms, t_ms[1:]):
-        if b <= a:
-            print(
-                "qemu-smoke: monotonic ms samples must be strictly increasing (TCG may run faster than wall)",
-                file=sys.stderr,
-            )
-            print(t_ms, file=sys.stderr)
+    for name, append, check in scenarios:
+        text = run_capture(qemu, kernel, machine, timeout, append)
+        err = check(text)
+        if err is not None:
+            print(f"qemu-smoke [{name}]: {err}", file=sys.stderr)
+            print(text[-4000:], file=sys.stderr)
             return 1
-    wall_ms = int(timeout * 1000.0)
-    # TCG guest time can vastly exceed wall time; only cap obvious garbage (Enginseer / Ferrum: no tight wall tie).
-    if t_ms[-1] > wall_ms * 1_000_000:
-        print(
-            "qemu-smoke: final T= value absurdly large vs smoke timeout (sanity check)",
-            file=sys.stderr,
-        )
-        print(t_ms[-1], file=sys.stderr)
-        return 1
 
-    print("qemu-smoke: ok")
+    print("qemu-smoke: ok (regular + test-scheduler + test-timer)")
     return 0
 
 

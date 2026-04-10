@@ -3,6 +3,8 @@
 .type _start, %function
 
 _start:
+    /* QEMU passes DTB pointer in x0; stash before EL2 setup clobbers it. */
+    mov     x19, x0
     mrs     x20, CurrentEL
     ubfx    x20, x20, #2, #2
     cmp     x20, #2
@@ -56,6 +58,7 @@ el1_boot:
 
     bl      boot_zero_bss
 
+    mov     x0, x19
     bl      kernel_rust_entry
 
 el1_park:

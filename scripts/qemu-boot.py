@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Build (unless NO_BUILD=1) and run the kernel under QEMU with serial on stdio (-nographic).
 
+Extra CLI arguments are joined with spaces and passed to QEMU as **`-append`** (DTB
+`/chosen/bootargs`), e.g. `python3 scripts/qemu-boot.py mode=test-timer`.
+
 Env:
   NO_BUILD=1 — skip `cargo build`
   RTOS_KERNEL_RELEASE=1 — `cargo build --release` and run `target/.../release/kernel`
@@ -58,6 +61,9 @@ def main() -> int:
         "-kernel",
         str(elf),
     ]
+    append = " ".join(sys.argv[1:]).strip()
+    if append:
+        cmd.extend(["-append", append])
     return subprocess.run(cmd, cwd=root).returncode
 
 

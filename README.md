@@ -14,11 +14,14 @@ Hard-real-time path **stage 0**: EL1 kernel, **vector table**, **GPR IRQ frame**
 
 ```sh
 cargo build -p kernel --target aarch64-unknown-none-softfloat
-qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -nographic -serial mon:stdio \
+qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -nographic \
   -kernel target/aarch64-unknown-none-softfloat/debug/kernel
+# optional: `-append 'mode=test-timer'` (or `test-scheduler`, `regular`)
 ```
 
-You should see a boot banner, `CurrentEL=1`, then a stream of `.` from the timer IRQ handler.
+With `just`: `just boot-debug` (debug ELF) or `just boot` (release). Pass kernel args after the recipe — they become QEMU `-append`, e.g. `just boot-debug mode=test-timer`.
+
+Default **`mode=regular`**: boot lines plus ASCII **Nucleus paratus** banner (`kernel/res/nucleus_banner.txt`). **`mode=test-timer`**: dots from idle (not the IRQ handler). **`mode=test-scheduler`**: A/B/`T=` demo threads.
 
 ## Tests
 

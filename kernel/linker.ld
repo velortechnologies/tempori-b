@@ -1,9 +1,11 @@
-/* Stage 0: QEMU virt loads -kernel ELF at 0x4008_0000. */
+/* Stage 0: QEMU virt loads -kernel ELF here. Placed at +1 MiB so the DTB fits in RAM below
+ * (QEMU installs /chosen/bootargs into the DTB in [RAM base, image_low); gap was too small at 0x4008_0000).
+ */
 ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x40080000;
+    . = 0x40100000;
 
     .text.boot : ALIGN(4096) {
         KEEP(*(.text.boot))
