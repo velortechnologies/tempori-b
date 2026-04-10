@@ -23,14 +23,16 @@ def find_qemu() -> str | None:
         "/opt/homebrew/bin/qemu-system-aarch64",
         "/usr/local/bin/qemu-system-aarch64",
     ):
-        if p.is_file() and os.access(p, os.X_OK):
-            return p
+        candidate = Path(p)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
     return None
 
 
-def kernel_elf(root: Path | None = None) -> Path:
+def kernel_elf(root: Path | None = None, *, release: bool = False) -> Path:
     r = root or repo_root()
-    return r / "target/aarch64-unknown-none-softfloat/debug/kernel"
+    profile = "release" if release else "debug"
+    return r / f"target/aarch64-unknown-none-softfloat/{profile}/kernel"
 
 
 def qemu_machine() -> str:

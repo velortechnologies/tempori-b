@@ -46,10 +46,11 @@ PPI **30** is the **non-secure physical timer**. **FIQ + SP_ELx** (`0x300`) uses
 
 ## Time + scheduler (stage-0 contract)
 
-- **Monotonic clock:** `time::counter()` / `freq()` / `monotonic_ns()` from **`CNTPCT_EL0`** / **`CNTFRQ_EL0`**.
-- **Threads:** single CPU, **kernel-only**, **plain round-robin**; `Thread::weight` is **reserved** (future weighted RR).
+- **Monotonic clock:** `time::counter()` / `freq()` / `monotonic_ns()` from **`CNTPCT_EL0`** / **`CNTFRQ_EL0`**. The formula is **architecturally** correct (counter × 1e9 / frequency).
+- **QEMU TCG vs wall clock:** under **TCG**, `CNTPCT_EL0` advances with **emulated instruction progress**, not host wall time. Guest “seconds” can be **much shorter or longer** than real seconds. The clock is **self-consistent** (monotone, consistent with `CNTFRQ_EL0`), but **do not expect** guest monotonic ms to track a stopwatch on the host. CI therefore checks **`T=<ms>ms` lines are strictly increasing**, not equality with wall time.
+- **Threads:** single CPU, **kernel-only**, **plain round-robin**; `Thread::weight` is **reserved** (future weighted RR). Demo threads: **A**, **B**, and a **time** thread printing **`T=<ms>ms`** (~1 s guest sleep between lines).
 - **Syscalls:** `svc #0` yield, `svc #1` sleep-until (`x0` = deadline ns), `svc #2` idle timer poll (rearm + tick).
 
 ## Proof of work
 
-Smoke test expects **boot banner**, **CurrentEL=1**, and **multiple `A\n` / `B\n`** lines from two kernel threads (no interleaving assertion).
+Smoke test expects **boot banner**, **CurrentEL=1**, **multiple `A\n` / `B\n`**, **at least two `T=<ms>ms` lines** with **strictly increasing** `ms` values (no A/B interleaving assertion).

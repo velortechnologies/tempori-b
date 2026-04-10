@@ -107,11 +107,32 @@ mod uart {
         let d = if n < 10 { b'0' + n } else { b'a' + (n - 10) };
         putb(d);
     }
+
+    pub fn put_u64_decimal(mut n: u64) {
+        if n == 0 {
+            putb(b'0');
+            return;
+        }
+        let mut tmp = [0u8; 20];
+        let mut i = tmp.len();
+        while n > 0 {
+            i -= 1;
+            tmp[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+        for b in &tmp[i..] {
+            putb(*b);
+        }
+    }
 }
 
 /// Banner / demo output (sched threads call into here).
 pub(crate) fn uart_puts(s: &str) {
     uart::puts(s);
+}
+
+pub(crate) fn uart_put_u64(n: u64) {
+    uart::put_u64_decimal(n);
 }
 
 mod timer {

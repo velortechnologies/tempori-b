@@ -27,6 +27,7 @@ tithe is **small modules, explicit invariants, verified output** — not cargo-c
 - QEMU smoke (boot banner + `CurrentEL=1` + multiple `A`/`B` thread lines): `just test` or
   `python3 scripts/qemu-smoke.py`
 - Interactive boot (serial on stdio): `just boot` or `python3 scripts/qemu-boot.py`
+- Release boot: `just boot-release` (sets `RTOS_KERNEL_RELEASE=1` for `qemu-boot.py`)
 - Optional env: `QEMU_AARCH64` (path to QEMU), `QEMU_SMOKE_TIMEOUT` (seconds, default `12`),
   `STRICT_QEMU=1` (fail if QEMU is missing instead of skipping smoke).
 

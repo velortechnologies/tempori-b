@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot `kernel` under QEMU `virt`, capture PL011 serial to a temp file, assert boot strings + threading demo (A/B lines).
+"""Boot `kernel` under QEMU `virt`, capture serial: boot + A/B threads + monotonic `T=<ms>ms` lines (strictly increasing ms).
 
 Without `qemu-system-aarch64` on PATH (or `QEMU_AARCH64`), exits 0 with a warning so host-only
 workflows still pass; set `STRICT_QEMU=1` to fail hard if QEMU is missing.
@@ -79,6 +79,32 @@ def main() -> int:
             file=sys.stderr,
         )
         print(text[-4000:], file=sys.stderr)
+        return 1
+
+    t_ms = [int(m.group(1)) for m in re.finditer(r"T=(\d+)ms", text)]
+    if len(t_ms) < 2:
+        print(
+            "qemu-smoke: expected at least two T=<ms>ms lines from monotonic demo thread",
+            file=sys.stderr,
+        )
+        print(text[-4000:], file=sys.stderr)
+        return 1
+    for a, b in zip(t_ms, t_ms[1:]):
+        if b <= a:
+            print(
+                "qemu-smoke: monotonic ms samples must be strictly increasing (TCG may run faster than wall)",
+                file=sys.stderr,
+            )
+            print(t_ms, file=sys.stderr)
+            return 1
+    wall_ms = int(timeout * 1000.0)
+    # TCG guest time can vastly exceed wall time; only cap obvious garbage (Enginseer / Ferrum: no tight wall tie).
+    if t_ms[-1] > wall_ms * 1_000_000:
+        print(
+            "qemu-smoke: final T= value absurdly large vs smoke timeout (sanity check)",
+            file=sys.stderr,
+        )
+        print(t_ms[-1], file=sys.stderr)
         return 1
 
     print("qemu-smoke: ok")

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Build (unless NO_BUILD=1) and run the kernel under QEMU with serial on stdio (-nographic).
 
+Env:
+  NO_BUILD=1 — skip `cargo build`
+  RTOS_KERNEL_RELEASE=1 — `cargo build --release` and run `target/.../release/kernel`
+
 Exit with an error if QEMU is missing (no silent skip — this target is for humans).
 """
 
@@ -24,14 +28,21 @@ def main() -> int:
         )
         return 1
 
+    release = os.environ.get("RTOS_KERNEL_RELEASE") == "1"
     if os.environ.get("NO_BUILD") != "1":
-        subprocess.run(
-            ["cargo", "build", "-p", "kernel", "--target", "aarch64-unknown-none-softfloat"],
-            cwd=root,
-            check=True,
-        )
+        cmd = [
+            "cargo",
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "aarch64-unknown-none-softfloat",
+        ]
+        if release:
+            cmd.append("--release")
+        subprocess.run(cmd, cwd=root, check=True)
 
-    elf = kernel_elf(root)
+    elf = kernel_elf(root, release=release)
     if not elf.is_file():
         print(f"qemu-boot: kernel binary missing: {elf}", file=sys.stderr)
         return 1

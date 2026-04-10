@@ -7,3 +7,5 @@ panic = "abort"
 
 [profile.release]
 panic = "abort"
+# Size-optimized bare-metal: less aggressive inlining than `3` (safer for MMIO `volatile` paths).
+opt-level = "s"

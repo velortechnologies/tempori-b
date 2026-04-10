@@ -28,8 +28,8 @@ pub static mut sched_irq_switch: SchedIrqSwitch = SchedIrqSwitch {
     do_switch: 0,
 };
 
-pub const MAX_THREADS: usize = 3;
-const _: () = assert!(MAX_THREADS == 3);
+pub const MAX_THREADS: usize = 4;
+const _: () = assert!(MAX_THREADS == 4);
 const _: () = assert!((8192 - size_of::<El1IrqFrame>()) % 16 == 0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,7 +64,12 @@ impl Thread {
     }
 }
 
-static mut THREADS: [Thread; MAX_THREADS] = [Thread::new(0), Thread::new(1), Thread::new(2)];
+static mut THREADS: [Thread; MAX_THREADS] = [
+    Thread::new(0),
+    Thread::new(1),
+    Thread::new(2),
+    Thread::new(3),
+];
 
 static mut CURRENT: usize = 0;
 
@@ -73,6 +78,7 @@ struct Stack8k([u8; 8192]);
 
 static mut STACK_A: Stack8k = Stack8k([0; 8192]);
 static mut STACK_B: Stack8k = Stack8k([0; 8192]);
+static mut STACK_C: Stack8k = Stack8k([0; 8192]);
 
 /// # Safety
 /// `entry` must be a valid `extern "C" fn() -> !` for this EL/stack.
@@ -91,13 +97,17 @@ unsafe fn push_synthetic_frame(stack_base: *const u8, stack_size: usize, entry: 
 pub unsafe fn init() {
     let stack_a = addr_of_mut!(STACK_A) as *const u8;
     let stack_b = addr_of_mut!(STACK_B) as *const u8;
+    let stack_c = addr_of_mut!(STACK_C) as *const u8;
     let ep_a = thread_a_main as usize;
     let ep_b = thread_b_main as usize;
+    let ep_t = thread_time_main as usize;
     THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
     THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
+    THREADS[3].saved_sp = push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_t);
     THREADS[0] = Thread::new(0);
     THREADS[1].state = ThreadState::Runnable;
     THREADS[2].state = ThreadState::Runnable;
+    THREADS[3].state = ThreadState::Runnable;
     CURRENT = 0;
 }
 
@@ -193,6 +203,18 @@ pub extern "C" fn thread_a_main() -> ! {
 pub extern "C" fn thread_b_main() -> ! {
     loop {
         crate::uart_puts("B\n");
+        sleep_for_ns(1_000_000_000);
+    }
+}
+
+/// Prints `T=<ms>ms\\n` from [`time::monotonic_ns`] / 1_000_000 (smoke parses this line).
+#[unsafe(no_mangle)]
+pub extern "C" fn thread_time_main() -> ! {
+    loop {
+        let ms = time::monotonic_ns() / 1_000_000;
+        crate::uart_puts("T=");
+        crate::uart_put_u64(ms);
+        crate::uart_puts("ms\n");
         sleep_for_ns(1_000_000_000);
     }
 }
