@@ -59,7 +59,7 @@ def run_capture(
 
 
 def check_common(text: str) -> str | None:
-    if "rtos stage0: boot OK" not in text:
+    if "temporis stage0: boot OK" not in text:
         return "missing boot banner"
     if not re.search(r"CurrentEL=1\b", text):
         return "missing EL1 CurrentEL line"

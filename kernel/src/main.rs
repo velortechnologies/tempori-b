@@ -14,7 +14,7 @@ use kernel::{
     copy_chosen_bootargs, parse_boot_mode_from_bootargs, set_kernel_boot_mode,
 };
 
-/// Figlet `-f speed` “Nucleus paratus” from the forge scroll (`rtos/meetings/params`), baked in at compile time.
+/// Figlet `-f speed` “Nucleus paratus” from the forge scroll (`rtos/meetings/params` — Tabularium path; project **Temporis**), baked in at compile time.
 const NUCLEUS_PARATUS_ASCII: &str = include_str!("../res/nucleus_banner.txt");
 
 /// EL1 IRQ stack frame built in `vectors.s` (`sub sp, #272`): GPRs `x0..=x30`, `ELR_EL1`, `SPSR_EL1`, then 8-byte pad.
@@ -319,10 +319,10 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
     let boot_mode = parsed.mode();
     set_kernel_boot_mode(boot_mode);
 
-    uart::puts("rtos stage0: boot OK\n");
-    uart::puts("rtos stage0: Board: ");
+    uart::puts("temporis stage0: boot OK\n");
+    uart::puts("temporis stage0: Board: ");
     uart::puts(env!("RTOS_BOARD"));
-    uart::puts("\nrtos stage0: CPU: ");
+    uart::puts("\ntemporis stage0: CPU: ");
     uart::puts(env!("RTOS_CPU"));
     uart::puts(" (rustc target ");
     uart::puts(env!("RTOS_RUST_TARGET"));
@@ -333,7 +333,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         asm!("mrs {0}, CurrentEL", out(reg) current_el, options(nomem, nostack));
     }
     let el = (current_el >> 2) & 3;
-    uart::puts("rtos stage0: CurrentEL=");
+    uart::puts("temporis stage0: CurrentEL=");
     uart::hex_nibble(el as u8);
     uart::puts(" (expect 1 == EL1)\n");
 

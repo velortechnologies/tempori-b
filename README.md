@@ -1,4 +1,4 @@
-# rtos — stage 0 (QEMU `virt`, aarch64)
+# Temporis — stage 0 (QEMU `virt`, aarch64)
 
 Hard-real-time path **stage 0**: EL1 kernel, **vector table**, **GPR IRQ frame**, **GICv3** +
 **generic timer**, **PL011** proof (`'.'` every tick). Built in **Rust (2024 edition)** with a

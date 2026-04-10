@@ -1,4 +1,4 @@
-"""Shared QEMU path / machine / kernel ELF helpers for RTOS scripts."""
+"""Shared QEMU path / machine / kernel ELF helpers for Temporis stage-0 scripts."""
 
 from __future__ import annotations
 

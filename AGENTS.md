@@ -1,4 +1,4 @@
-# RTOS stage 0 — agent / maintainer brief
+# Temporis stage 0 — agent / maintainer brief
 
 Doctrine for this repo is **minimal bare-metal on QEMU `virt`**, not a full OS. The Throne’s
 tithe is **small modules, explicit invariants, verified output** — not cargo-cult `async`.

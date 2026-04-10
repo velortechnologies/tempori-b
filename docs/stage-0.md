@@ -1,4 +1,4 @@
-# Stage 0 — memory map, boot, IRQ, threading (kernel-only)
+# Temporis — stage 0 — memory map, boot, IRQ, threading (kernel-only)
 
 ## QEMU
 
@@ -60,7 +60,7 @@ PPI **30** is the **non-secure physical timer**. **FIQ + SP_ELx** (`0x300`) uses
 
 ## Proof of work
 
-`scripts/qemu-smoke.py` runs **three** QEMU captures:
+Serial boot lines use the **`temporis stage0:`** prefix (see `kernel/src/main.rs`). `scripts/qemu-smoke.py` runs **three** QEMU captures:
 
 1. **No `-append`:** ASCII **Nucleus paratus** banner (first figlet line `_____   __            ______`), **no** `A\n`/`B\n`.
 2. **`-append 'mode=test-scheduler'`:** boot banner, **no** regular ASCII banner, **multiple `A\n`/`B\n`**, **≥2** `T=<ms>ms` with **strictly increasing** `ms`.
