@@ -183,6 +183,18 @@ mod uart {
         (mmio_read32(b + UARTFR) & (1 << 5)) == 0
     }
 
+    /// PL011 text: Unix LF → CRLF for dumb serial hosts; leaves existing `\r\n` as-is.
+    fn puts_crlf(mut emit: impl FnMut(u8), s: &str) {
+        let mut prev_was_cr = false;
+        for c in s.bytes() {
+            if c == b'\n' && !prev_was_cr {
+                emit(b'\r');
+            }
+            emit(c);
+            prev_was_cr = c == b'\r';
+        }
+    }
+
     #[cfg(rtos_board = "rpi5")]
     pub(super) fn putb_at(base: u64, byte: u8) {
         while !tx_ready(base) {
@@ -193,9 +205,7 @@ mod uart {
 
     #[cfg(rtos_board = "rpi5")]
     pub(super) fn puts_at(base: u64, s: &str) {
-        for c in s.bytes() {
-            putb_at(base, c);
-        }
+        puts_crlf(|b| putb_at(base, b), s);
     }
 
     pub fn putb(byte: u8) {
@@ -207,9 +217,7 @@ mod uart {
     }
 
     pub fn puts(s: &str) {
-        for c in s.bytes() {
-            putb(c);
-        }
+        puts_crlf(|b| putb(b), s);
     }
 
     pub fn hex_nibble(n: u8) {

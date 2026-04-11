@@ -19,6 +19,18 @@ test-pi5-dry:
 pi5-full-rite:
     python3 scripts/pi5-full-rite.py
 
+# Same flash rite as `pi5-full-rite`, but always rebuilds the rpi5 kernel first (`PI5_NO_BUILD=1` for the script). `PI5_RELEASE=1` or `RTOS_KERNEL_RELEASE=1` → `cargo build --release` (matches script ELF path). For `PI5_PROBE_BUILD` / `PI5_IMG`, use `pi5-full-rite` so the script runs `cargo` with the right flags.
+flash-devboard:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export RTOS_BOARD=rpi5
+    if [[ "${PI5_RELEASE:-}" == "1" || "${RTOS_KERNEL_RELEASE:-}" == "1" ]]; then
+        cargo build -p kernel --target aarch64-unknown-none-softfloat --release
+    else
+        cargo build -p kernel --target aarch64-unknown-none-softfloat
+    fi
+    PI5_HOST=root@10.90.1.120 PI5_I_WILL_FLASH_SDA=1 PI5_REMOTE_OBJCOPY=1 PI5_NO_BUILD=1 python3 scripts/pi5-full-rite.py
+
 fmt:
     cargo fmt --all
 

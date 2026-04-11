@@ -232,7 +232,7 @@ pub extern "C" fn thread_b_main() -> ! {
     }
 }
 
-/// Prints `T=<ms>ms\\n` from [`time::monotonic_ns`] / 1_000_000 (smoke parses this line).
+/// Prints `T=<ms>ms` plus a line break from [`time::monotonic_ns`] / 1_000_000 (smoke parses this line; UART emits CRLF).
 #[unsafe(no_mangle)]
 pub extern "C" fn thread_time_main() -> ! {
     loop {
