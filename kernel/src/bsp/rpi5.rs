@@ -7,9 +7,18 @@
 /// Firmware logs identify it as `RP1_UART 0000001c00030000`, and DT aliases map `serial0` / `uart0`
 /// to RP1 while `/chosen/stdout-path` still points at `serial10`.
 pub const PL011_BASE: u64 = 0x1c00030000;
+/// RP1 `io_bank0` (RP2040-style GPIO): bus `0x400d0000` → CPU phys in the same `0x1c…` RP1 window as [`PL011_BASE`].
+/// (Literals live in `boot.s`; keep these for docs / future Rust pinctrl.)
+#[allow(dead_code)]
+pub const RP1_IO_BANK0_BASE: u64 = 0x1c000d0000;
+/// `GPIO_CTRL.FUNCSEL` for UART on header GPIO14 (TX) / 15 (RX); see RP1 / `bcm2712-rpi-5-b` pinctrl.
+#[allow(dead_code)]
+pub const RP1_GPIO_FUNCSEL_UART: u32 = 4;
 /// GIC distributor (`gicv2` first `reg` bank in `bcm2712.dtsi`). Present for documentation / future GIC-400 work.
 pub const GICD_BASE: u64 = 0x107fff9000;
-/// Not a GICv3 redistributor base; placeholder so shared symbols exist. **Do not** use with current `gic` code.
+/// GIC-400 CPU interface (MMIO), second `reg` bank in `bcm2712` DT (`arm,gic-400`).
+pub const GICC_BASE: u64 = 0x107fff7000;
+/// Not GICv3; placeholder so shared `kernel` lib symbols exist for tests / docs.
 pub const GICR_BASE: u64 = 0x107fffa000;
 pub const GICR_SGI_OFFSET: u64 = 0x1_0000;
 pub const PPI_ARCH_TIMER: u32 = 30;

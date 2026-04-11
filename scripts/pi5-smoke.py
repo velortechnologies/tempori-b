@@ -26,6 +26,8 @@ Env:
   before capture (Regular boot prints the banner once; a second ``cat`` after boot sees silence).
 - ``PI5_PROBE_BUILD`` — if ``1``, ``cargo build`` uses ``--features pi5-probe`` (UART spam only).
 - ``PI5_EXPECT_PROBE`` — if ``1``, pass criteria use the probe line instead of the full stage0 banner.
+- ``PI5_EXPECT_C_PROBE`` — if ``1``, pass criteria look for ``it works`` (archived ``experiments/pi-c-probe/probe.img`` on wire).
+- ``PI5_SKIP_EARLY_WIRE`` — if ``1``, do not require asm sequence ``012!34`` after relocate (default **off** for normal ``rpi5`` banner pass).
 - ``PI5_DUAL_BAUD`` — if ``1``, capture at **115200 and 9600** (Ferrum UART-clock gate). Default **on**
   when probe is expected (``PI5_EXPECT_PROBE`` / ``PI5_PROBE_BUILD``); set ``PI5_DUAL_BAUD=0`` to force single baud.
 """
@@ -42,6 +44,8 @@ from qemu_common import repo_root
 from pi5_common import (
     capture_pi5_serial,
     check_pi5_banner,
+    check_pi5_c_probe,
+    check_pi5_early_wire,
     check_pi5_probe,
     dual_baud_wanted,
     maybe_build_rpi5,
@@ -73,10 +77,17 @@ def main() -> int:
             )
             return 0
 
-    maybe_build_rpi5(root)
+    expect_c = os.environ.get("PI5_EXPECT_C_PROBE") == "1"
+    if not expect_c:
+        maybe_build_rpi5(root)
 
     expect_probe = os.environ.get("PI5_EXPECT_PROBE") == "1"
-    probe_spam = expect_probe or os.environ.get("PI5_PROBE_BUILD") == "1"
+    probe_spam = expect_probe or os.environ.get("PI5_PROBE_BUILD") == "1" or expect_c
+    require_early_wire = (
+        os.environ.get("PI5_SKIP_EARLY_WIRE", "").strip() != "1"
+        and not expect_c
+        and not expect_probe
+    )
     dual = dual_baud_wanted()
     devboard_reset = os.environ.get("PI5_DEVBOARD_RESET") == "1"
 
@@ -98,14 +109,31 @@ def main() -> int:
         print("pi5-smoke: ssh timed out", file=sys.stderr)
         return 1
 
-    err = check_pi5_probe(text) if expect_probe else check_pi5_banner(text)
+    if expect_c:
+        err = check_pi5_c_probe(text)
+    elif expect_probe:
+        err = check_pi5_probe(text)
+    else:
+        err = check_pi5_banner(text)
+        if err is None and require_early_wire:
+            err = check_pi5_early_wire(text)
     if err is not None:
         print(f"pi5-smoke: {err}", file=sys.stderr)
         print(text[-4000:], file=sys.stderr)
         return 1
 
     mode = f"ssh {host}" if remote else f"local {serial_path}"
-    tail = "probe line" if expect_probe else "boot banner + EL1 + Board: rpi5"
+    tail = (
+        "C probe it works"
+        if expect_c
+        else "probe line"
+        if expect_probe
+        else (
+            "boot banner + EL1 + Board: rpi5 + early-wire 012!34"
+            if require_early_wire
+            else "boot banner + EL1 + Board: rpi5"
+        )
+    )
     print(f"pi5-smoke: ok ({mode}; {tail})")
     print(
         "pi5-smoke: if this was real-wire proof, paste capture into Tabularium rtos/meetings/pi-2",

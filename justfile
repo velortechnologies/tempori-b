@@ -6,9 +6,14 @@ test:
     cargo test -p kernel
     python3 scripts/qemu-smoke.py
 
-# Pi 5 serial-only smoke (NON-DESTRUCTIVE: does not flash SD). UART on mgmt host — set PI5_HOST=root@10.90.1.120. Full flash+test: `just pi5-full-rite`.
+# Pi 5 serial-only smoke (NON-DESTRUCTIVE: does not flash SD). UART on mgmt host — set PI5_HOST=root@10.90.1.120. Full flash+test: `just pi5-full-rite`. Default pass includes early-wire `012!34` (set `PI5_SKIP_EARLY_WIRE=1` to skip).
 test-pi5:
     python3 scripts/pi5-smoke.py
+
+# No hardware: `rpi5` kernel cross-build + archived C probe `make probe` (meeting pi-c tests 1+3 dry).
+test-pi5-dry:
+    RTOS_BOARD=rpi5 cargo build -p kernel --target aarch64-unknown-none-softfloat
+    make -C experiments/pi-c-probe probe
 
 # DESTRUCTIVE on management host: flashes /dev/sda1 boot FAT, sha256 chain, enable_uart=1 guard, devboard off/on. Requires PI5_HOST and PI5_I_WILL_FLASH_SDA=1 or PI5_AUTOMATED_RITE=1 (see `docs/pi5.md`). PI5_PROBE_BUILD=1 → probe image + probe serial pass.
 pi5-full-rite:
@@ -16,6 +21,20 @@ pi5-full-rite:
 
 fmt:
     cargo fmt --all
+
+# Archived minimal C UART probe (pi-c): raw `experiments/pi-c-probe/probe.img` @ 0x80000.
+pi5-c-probe:
+    make -C experiments/pi-c-probe probe
+
+# Flash C probe + serial check (`it works`). Needs `PI5_HOST`, `PI5_I_WILL_FLASH_SDA=1` (or `PI5_AUTOMATED_RITE=1`).
+pi5-c-probe-flash:
+    just pi5-c-probe
+    PI5_IMG=experiments/pi-c-probe/probe.img PI5_EXPECT_C_PROBE=1 PI5_FORCE_KERNEL8=1 python3 scripts/pi5-full-rite.py
+
+# Flash normal `rpi5` kernel + early-wire check `012!34` (`PI5_EXPECT_FERRUM_BANG=1`). Same flesh-ack; add `PI5_REMOTE_OBJCOPY=1` if local objcopy missing.
+pi5-ferrum-bang-flash:
+    RTOS_BOARD=rpi5 cargo build -p kernel --target aarch64-unknown-none-softfloat
+    PI5_EXPECT_FERRUM_BANG=1 PI5_FORCE_KERNEL8=1 python3 scripts/pi5-full-rite.py
 
 # Cross-build bare-metal kernel (QEMU virt load address in `kernel/linker.ld`).
 build-kernel:

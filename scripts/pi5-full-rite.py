@@ -11,15 +11,16 @@ Requires:
 
 Flow (Logis / Ferrum order):
 
-1. Local: ``RTOS_BOARD=rpi5`` ``cargo build`` (unless ``PI5_NO_BUILD=1``).
-2. Local: ``objcopy --strip-all -O binary`` → temporary image.
+1. Local: ``RTOS_BOARD=rpi5`` ``cargo build`` (unless ``PI5_NO_BUILD=1`` or ``PI5_IMG``).
+2. Local: ``objcopy --strip-all -O binary`` → temporary image (skipped when ``PI5_IMG`` points at a raw ``.img``).
 3. ``scp`` image to host ``/tmp/temporis_kernel.img``.
 4. Remote: ``devboard off``, mount ``PI5_BOOT_PART`` (default ``/dev/sda1``), pick target kernel: **`config.txt`
    ``kernel=`` basename first** (what firmware loads), else ``kernel_2712.img`` if present, else ``kernel8.img``,
    else default ``kernel8.img``; copy image, unmount, ``devboard on``.
 5. Remote: verify ``sha256`` of staging image, mount boot FAT, ensure ``enable_uart=1`` in ``config.txt`` (GPIO
    mux), flash kernel, verify on-FAT hash, ``devboard on``, immediate serial capture.
-6. Assert full stage0 banner **or** probe line if ``PI5_PROBE_BUILD=1``.
+6. Assert full stage0 banner, **or** Rust probe line if ``PI5_PROBE_BUILD=1``, **or** C probe
+   ``it works`` if ``PI5_EXPECT_C_PROBE=1`` (use with ``PI5_IMG=experiments/pi-c-probe/probe.img``).
 
 Env:
 
@@ -30,6 +31,9 @@ Env:
 - ``PI5_REMOTE_OBJCOPY=1`` — ``scp`` the ELF to the management host and run ``aarch64-linux-gnu-objcopy``
   there (when the runner has no local ``llvm-objcopy``). Override binary with ``PI5_REMOTE_OBJCOPY_BIN``.
 - ``PI5_PROBE_BUILD=1`` — build with ``--features pi5-probe`` (UART-only spam); serial pass uses probe line, not full banner.
+- ``PI5_IMG`` — path to a **raw** AArch64 image (e.g. ``experiments/pi-c-probe/probe.img``); skips cargo/objcopy; ``scp`` as the flashed kernel.
+- ``PI5_EXPECT_C_PROBE=1`` — serial pass looks for ``it works`` (minimal C probe); implies dual-baud default like other probes.
+- ``PI5_EXPECT_FERRUM_BANG=1`` — serial pass looks for early-wire ``012!34`` after relocate (meeting ``pi-c``).
 - ``PI5_DUAL_BAUD`` — same as ``pi5-smoke`` (115200 + 9600); default on for probe builds / ``PI5_EXPECT_PROBE``.
 - ``PI5_MIRROR_STANDARD_KERNELS=1`` — after the primary copy, also write the **same** image to
   ``kernel_2712.img`` and ``kernel8.img`` with sha256 checks (Ferrum: remove filename-arbitration doubt).
@@ -56,6 +60,8 @@ from qemu_common import kernel_elf, repo_root
 from pi5_common import (
     capture_pi5_serial,
     check_pi5_banner,
+    check_pi5_c_probe,
+    check_pi5_ferrum_bang,
     check_pi5_probe,
     dual_baud_wanted,
     find_objcopy,
@@ -86,6 +92,19 @@ def main() -> int:
         )
 
     root = repo_root()
+    custom_img: Path | None = None
+    raw_img = os.environ.get("PI5_IMG", "").strip()
+    if raw_img:
+        p = Path(raw_img)
+        if not p.is_absolute():
+            p = root / p
+        p = p.resolve()
+        if not p.is_file():
+            print(f"pi5-full-rite: PI5_IMG is not a file: {p}", file=sys.stderr)
+            return 1
+        custom_img = p
+        print(f"pi5-full-rite: PI5_IMG={custom_img} (skip cargo/objcopy)", file=sys.stderr)
+
     boot_part = os.environ.get("PI5_BOOT_PART", "/dev/sda1")
     serial_path = os.environ.get("PI5_SERIAL", "/dev/ttyUSB0")
     timeout = float(os.environ.get("PI5_SMOKE_TIMEOUT", "45"))
@@ -118,6 +137,8 @@ def main() -> int:
         probe_phase = (
             os.environ.get("PI5_PROBE_BUILD") == "1"
             or os.environ.get("PI5_EXPECT_PROBE") == "1"
+            or os.environ.get("PI5_EXPECT_C_PROBE") == "1"
+            or os.environ.get("PI5_EXPECT_FERRUM_BANG") == "1"
         )
         try:
             text = capture_pi5_serial(
@@ -134,8 +155,9 @@ def main() -> int:
             print(f"pi5-full-rite: serial: {e}", file=sys.stderr)
             return 1
     else:
-        maybe_build_rpi5(root)
-        if not elf.is_file():
+        if custom_img is None:
+            maybe_build_rpi5(root)
+        if custom_img is None and not elf.is_file():
             print(f"pi5-full-rite: missing ELF: {elf}", file=sys.stderr)
             return 1
 
@@ -145,7 +167,26 @@ def main() -> int:
 
         expected_sha: str | None = None
         try:
-            if remote_objcopy:
+            if custom_img is not None:
+                expected_sha = sha256_hex_file(custom_img)
+                print(
+                    f"pi5-full-rite: sha256(PI5_IMG before scp)={expected_sha}",
+                    file=sys.stderr,
+                )
+                subprocess.run(
+                    ["scp", *ssh_extra, str(custom_img), f"{host}:{remote_img}"],
+                    check=True,
+                )
+                remote_h = remote_sha256_hex(host, remote_img, ssh_extra)
+                if remote_h != expected_sha:
+                    print(
+                        f"pi5-full-rite: sha256 mismatch after scp "
+                        f"(local {expected_sha} vs remote {remote_h})",
+                        file=sys.stderr,
+                    )
+                    return 1
+                print("pi5-full-rite: staging sha256 matches after scp", file=sys.stderr)
+            elif remote_objcopy:
                 print(
                     f"pi5-full-rite: PI5_REMOTE_OBJCOPY=1 ELF={elf} -> {host}:{remote_elf} "
                     f"via {oc_remote_bin}",
@@ -397,7 +438,11 @@ rmdir "$MP" 2>/dev/null || true
         t_cap = max(1, int(timeout + 0.999))
         q_serial = shlex.quote(serial_path)
         dual = dual_baud_wanted()
-        probe_phase = os.environ.get("PI5_PROBE_BUILD") == "1"
+        probe_phase = (
+            os.environ.get("PI5_PROBE_BUILD") == "1"
+            or os.environ.get("PI5_EXPECT_C_PROBE") == "1"
+            or os.environ.get("PI5_EXPECT_FERRUM_BANG") == "1"
+        )
         if dual:
             if probe_phase:
                 remote_script += f"""
@@ -468,21 +513,33 @@ set -euo pipefail
             print(out)
         text = out
 
-    probe = os.environ.get("PI5_PROBE_BUILD") == "1" or os.environ.get(
+    c_probe = os.environ.get("PI5_EXPECT_C_PROBE") == "1"
+    ferrum = os.environ.get("PI5_EXPECT_FERRUM_BANG") == "1"
+    rust_probe = os.environ.get("PI5_PROBE_BUILD") == "1" or os.environ.get(
         "PI5_EXPECT_PROBE"
     ) == "1"
-    err = check_pi5_probe(text) if probe else check_pi5_banner(text)
+    if c_probe:
+        err = check_pi5_c_probe(text)
+    elif ferrum:
+        err = check_pi5_ferrum_bang(text)
+    elif rust_probe:
+        err = check_pi5_probe(text)
+    else:
+        err = check_pi5_banner(text)
     if err is not None:
         print(f"pi5-full-rite: {err}", file=sys.stderr)
         print(text[-4000:], file=sys.stderr)
         return 1
 
     phase = "flash + " if not skip_flash else ""
-    ok_tail = (
-        "pi5 probe line on serial"
-        if probe
-        else "boot banner + EL1 + Board: rpi5"
-    )
+    if c_probe:
+        ok_tail = "C probe `it works` on serial"
+    elif ferrum:
+        ok_tail = "Ferrum `!` on serial (pi-c)"
+    elif rust_probe:
+        ok_tail = "pi5 probe line on serial"
+    else:
+        ok_tail = "boot banner + EL1 + Board: rpi5"
     print(f"pi5-full-rite: ok ({phase}{ok_tail})")
     print(
         "pi5-full-rite: Ferrum — next meeting entry is **raw serial** (+ boot evidence lines) "

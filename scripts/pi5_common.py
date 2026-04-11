@@ -37,6 +37,31 @@ def check_pi5_probe(text: str) -> str | None:
     return None
 
 
+def check_pi5_c_probe(text: str) -> str | None:
+    """Archived minimal C probe (`experiments/pi-c-probe/probe.img`) — meeting ``pi-c``."""
+    if "it works" not in text:
+        return "missing C probe text `it works` (PI5_IMG + PI5_EXPECT_C_PROBE=1)"
+    return None
+
+
+def check_pi5_early_wire(text: str) -> str | None:
+    """Asm boot markers ``012!34`` after relocate — guards GPIO mux / legacy fanout regression (pi-c)."""
+    marker = "Kernel relocated to 0x80000"
+    seq = "012!34"
+    if marker in text:
+        tail = text.split(marker, 1)[-1][:12000]
+    else:
+        tail = text[:16000]
+    if seq not in tail:
+        return f"missing early-wire sequence {seq!r} (meeting pi-c / Logis regression gate)"
+    return None
+
+
+def check_pi5_ferrum_bang(text: str) -> str | None:
+    """Delegates to ``check_pi5_early_wire`` (``PI5_EXPECT_FERRUM_BANG`` env name unchanged)."""
+    return check_pi5_early_wire(text)
+
+
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -94,9 +119,12 @@ def dual_baud_wanted() -> bool:
         return True
     if explicit == "0":
         return False
-    return os.environ.get("PI5_EXPECT_PROBE") == "1" or os.environ.get(
-        "PI5_PROBE_BUILD"
-    ) == "1"
+    return (
+        os.environ.get("PI5_EXPECT_PROBE") == "1"
+        or os.environ.get("PI5_PROBE_BUILD") == "1"
+        or os.environ.get("PI5_EXPECT_C_PROBE") == "1"
+        or os.environ.get("PI5_EXPECT_FERRUM_BANG") == "1"
+    )
 
 
 def read_serial_local(path: str, total_timeout: float, baud: int = 115200) -> str:

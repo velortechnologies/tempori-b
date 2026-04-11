@@ -24,6 +24,9 @@ use kernel::{
 #[cfg(rtos_board = "qemu_virt")]
 use kernel::{GICD_BASE, GICR_BASE, GICR_SGI_OFFSET};
 
+#[cfg(rtos_board = "rpi5")]
+use kernel::{GICC_BASE, GICD_BASE};
+
 /// Figlet `-f speed` "Nucleus paratus" from the forge scroll (`rtos/meetings/params` — Tabularium path; project **Temporis**), baked in at compile time.
 const NUCLEUS_PARATUS_ASCII: &str = include_str!("../res/nucleus_banner.txt");
 
@@ -84,6 +87,25 @@ fn mmio_write32(addr: u64, v: u32) {
 mod uart {
     use super::{PL011_BASE, UART_FBRD, UART_IBRD, mmio_read32, mmio_write32};
 
+    #[cfg(rtos_board = "rpi5")]
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    #[cfg(rtos_board = "rpi5")]
+    static PL011_MMIO_BASE: AtomicU64 = AtomicU64::new(0);
+
+    #[cfg(rtos_board = "rpi5")]
+    #[inline]
+    fn pl011_base() -> u64 {
+        let v = PL011_MMIO_BASE.load(Ordering::Relaxed);
+        if v == 0 { PL011_BASE } else { v }
+    }
+
+    #[cfg(rtos_board = "qemu_virt")]
+    #[inline]
+    fn pl011_base() -> u64 {
+        PL011_BASE
+    }
+
     const UARTDR: u64 = 0x000;
     const UARTFR: u64 = 0x018;
     const UARTCR: u64 = 0x030;
@@ -96,10 +118,16 @@ mod uart {
         reinit_baud_divisors(UART_IBRD, UART_FBRD);
     }
 
-    /// Pi 5 firmware already demonstrates a working boot UART path on the lab wire.
-    /// Reprogramming PL011 at entry can break that inherited console before first proof.
+    /// Pi 5: pick PL011 MMIO base from DT (`stdout-path` / aliases); **BSP fallback** if parse yields nothing.
     #[cfg(rtos_board = "rpi5")]
-    pub fn init() {}
+    pub fn init_from_dtb(dtb: *const u8) {
+        use kernel::{UartCandidate, enumerate_uart_probe_targets_dtb};
+
+        let mut cands: [UartCandidate; 16] = core::array::from_fn(|_| UartCandidate::default());
+        let n = unsafe { enumerate_uart_probe_targets_dtb(dtb, &mut cands) }.unwrap_or(0);
+        let base = if n > 0 { cands[0].base() } else { PL011_BASE };
+        PL011_MMIO_BASE.store(base, Ordering::Relaxed);
+    }
 
     /// Wait until TX FIFO is empty and the shift register is idle (PL011 `UARTFR`: TXFE=1, BUSY=0).
     /// Required before `UARTCR=0` in [`reinit_baud_divisors`]: `puts` only drains to the FIFO.
@@ -108,7 +136,7 @@ mod uart {
     /// asserts) does not hang the probe loop. At 1 GHz that is ~500 µs — well over a full 16-byte
     /// FIFO drain at 115 200 baud (~1.4 ms worst-case when actually clocked).
     fn drain_tx() {
-        let b = PL011_BASE;
+        let b = pl011_base();
         let mut iters: u32 = 0;
         loop {
             let fr = mmio_read32(b + UARTFR);
@@ -126,7 +154,7 @@ mod uart {
     /// Read the divisors currently programmed by firmware (snapshot before any reinit).
     #[cfg(rtos_board = "rpi5")]
     pub fn read_divisors() -> (u32, u32) {
-        let b = PL011_BASE;
+        let b = pl011_base();
         (mmio_read32(b + UARTIBRD), mmio_read32(b + UARTFBRD))
     }
 
@@ -144,7 +172,7 @@ mod uart {
 
     /// Reprogram PL011 baud divisors (UART disabled briefly). Same line length / 8N1 as [`init`].
     pub(super) fn reinit_baud_divisors(ibrd: u32, fbrd: u32) {
-        let b = PL011_BASE;
+        let b = pl011_base();
         drain_tx();
         mmio_write32(b + UARTCR, 0);
         mmio_write32(b + UARTIBRD, ibrd);
@@ -173,7 +201,7 @@ mod uart {
     }
 
     pub fn putb(byte: u8) {
-        let b = PL011_BASE;
+        let b = pl011_base();
         while !tx_ready(b) {
             core::hint::spin_loop();
         }
@@ -211,7 +239,7 @@ mod uart {
     /// PL011 `UARTFR` / `UARTIBRD` at `peek_base`, line emitted on the BSP UART (GPIO14/15 wire).
     #[cfg(rtos_board = "rpi5")]
     pub(super) fn puts_mmio_peek_pl011_line(peek_base: u64) {
-        let wire = PL011_BASE;
+        let wire = pl011_base();
         let fr = mmio_read32(peek_base + UARTFR);
         let ibrd = mmio_read32(peek_base + UARTIBRD);
         puts("temporis pi5 probe: mmiopeek base=");
@@ -387,18 +415,47 @@ mod gic {
     }
 }
 
-/// Pi 5 ships **GIC-400** (see `docs/pi5.md`). Stage 0 still runs the QEMU **GICv3** path only; IRQs stay masked.
+/// Pi 5 **GIC-400** MMIO (distributor + legacy CPU interface), not GICv3 `ICC_*` sysregs.
 #[cfg(rtos_board = "rpi5")]
 mod gic {
-    pub fn init() {}
+    use super::{GICC_BASE, GICD_BASE, PPI_ARCH_TIMER, mmio_read32, mmio_write32};
 
-    #[inline]
-    pub fn iar1() -> u32 {
-        1023
+    const GICD_CTLR: u64 = GICD_BASE;
+    const GICD_IGROUPR0: u64 = GICD_BASE + 0x080;
+    const GICD_ISENABLER0: u64 = GICD_BASE + 0x100;
+    const GICD_ICENABLER0: u64 = GICD_BASE + 0x180;
+    const GICD_IPRIORITYR: u64 = GICD_BASE + 0x400;
+
+    const GICC_CTLR: u64 = GICC_BASE;
+    const GICC_PMR: u64 = GICC_BASE + 0x04;
+    const GICC_BPR: u64 = GICC_BASE + 0x08;
+    const GICC_IAR: u64 = GICC_BASE + 0x0C;
+    const GICC_EOIR: u64 = GICC_BASE + 0x10;
+
+    pub fn init() {
+        mmio_write32(GICD_CTLR, 0);
+        mmio_write32(GICD_ICENABLER0, 0xffff_ffff);
+        mmio_write32(GICD_IGROUPR0, 0xffff_ffff);
+        for i in 0..8u64 {
+            mmio_write32(GICD_IPRIORITYR + i * 4, 0xa0a0_a0a0);
+        }
+        mmio_write32(GICD_ISENABLER0, 1u32 << PPI_ARCH_TIMER);
+        mmio_write32(GICD_CTLR, 3);
+
+        mmio_write32(GICC_PMR, 0xff);
+        mmio_write32(GICC_BPR, 0);
+        mmio_write32(GICC_CTLR, 3);
     }
 
     #[inline]
-    pub fn eoir1(_id: u32) {}
+    pub fn iar1() -> u32 {
+        mmio_read32(GICC_IAR)
+    }
+
+    #[inline]
+    pub fn eoir1(id: u32) {
+        mmio_write32(GICC_EOIR, id);
+    }
 
     #[inline]
     pub fn dir(_id: u32) {}
@@ -470,7 +527,12 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
     pi5_serial_probe_loop(dtb);
 
     #[cfg(not(all(feature = "pi5-probe", rtos_board = "rpi5")))]
-    uart::init();
+    {
+        #[cfg(rtos_board = "rpi5")]
+        uart::init_from_dtb(dtb);
+        #[cfg(rtos_board = "qemu_virt")]
+        uart::init();
+    }
 
     #[cfg(not(all(feature = "pi5-probe", rtos_board = "rpi5")))]
     {
@@ -519,7 +581,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
             asm!("msr SPSel, #1", options(nomem, nostack));
             asm!("isb", options(nomem, nostack));
         }
-        #[cfg(rtos_board = "qemu_virt")]
+        #[cfg(any(rtos_board = "qemu_virt", rtos_board = "rpi5"))]
         unsafe {
             /* Unmask IRQ + FIQ (see FIQ vector at VBAR+0x300). */
             asm!("msr DAIFClr, #3", options(nomem, nostack));
