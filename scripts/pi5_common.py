@@ -47,13 +47,13 @@ def check_pi5_c_probe(text: str) -> str | None:
 def check_pi5_early_wire(text: str) -> str | None:
     """Asm boot markers ``012!34`` after relocate — guards GPIO mux / legacy fanout regression (pi-c)."""
     marker = "Kernel relocated to 0x80000"
-    seq = "012!34"
     if marker in text:
         tail = text.split(marker, 1)[-1][:12000]
     else:
         tail = text[:16000]
-    if seq not in tail:
-        return f"missing early-wire sequence {seq!r} (meeting pi-c / Logis regression gate)"
+    # Lab UART may splice guest bytes into the firmware line (`…0x8000012!34…`); allow optional `0`.
+    if not re.search(r"0?12!34", tail):
+        return "missing early-wire sequence 012!34 (or 12!34 after relocate splice; meeting pi-c)"
     return None
 
 

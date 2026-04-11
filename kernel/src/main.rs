@@ -17,12 +17,12 @@ use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use kernel::{
-    BootMode, PL011_BASE, PPI_ARCH_TIMER, UART_FBRD, UART_IBRD, copy_chosen_bootargs,
-    parse_boot_mode_from_bootargs, set_kernel_boot_mode,
+    BootMode, PL011_BASE, PPI_ARCH_TIMER, copy_chosen_bootargs, parse_boot_mode_from_bootargs,
+    set_kernel_boot_mode,
 };
 
 #[cfg(rtos_board = "qemu_virt")]
-use kernel::{GICD_BASE, GICR_BASE, GICR_SGI_OFFSET};
+use kernel::{GICD_BASE, GICR_BASE, GICR_SGI_OFFSET, UART_FBRD, UART_IBRD};
 
 #[cfg(rtos_board = "rpi5")]
 use kernel::{GICC_BASE, GICD_BASE};
@@ -122,16 +122,10 @@ mod uart {
         reinit_baud_divisors(UART_IBRD, UART_FBRD);
     }
 
-    /// Pi 5: pick PL011 MMIO base from DT (`stdout-path` / aliases); **BSP fallback** if parse yields nothing.
+    /// Pi 5: reserved hook for DT-derived PL011 base. **BSP `PL011_BASE` only** at boot — full FDT
+    /// UART enumeration from the live firmware blob wedged the lab wire after `012!34` (2026-04).
     #[cfg(rtos_board = "rpi5")]
-    pub fn init_from_dtb(dtb: *const u8) {
-        use kernel::{UartCandidate, enumerate_uart_probe_targets_dtb};
-
-        let mut cands: [UartCandidate; 16] = core::array::from_fn(|_| UartCandidate::default());
-        let n = unsafe { enumerate_uart_probe_targets_dtb(dtb, &mut cands) }.unwrap_or(0);
-        let base = if n > 0 { cands[0].base() } else { PL011_BASE };
-        PL011_MMIO_BASE.store(base, Ordering::Relaxed);
-    }
+    pub fn init_from_dtb(_dtb: *const u8) {}
 
     /// Wait until TX FIFO is empty and the shift register is idle (PL011 `UARTFR`: TXFE=1, BUSY=0).
     /// Required before `UARTCR=0` in [`reinit_baud_divisors`]: `puts` only drains to the FIFO.
