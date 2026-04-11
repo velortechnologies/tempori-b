@@ -1,6 +1,6 @@
 //! Raspberry Pi 5 / BCM2712 — bring-up constants.
 //!
-//! `gicv2` / GIC-400 MMIO is **not** driven by the current kernel IRQ path (GICv3 + `ICC_*` on QEMU only).
+//! GIC-400 (`arm,gic-400`) MMIO: distributor at [`GICD_BASE`], CPU interface at [`GICC_BASE`].
 //! See `docs/pi5.md`.
 
 /// Board-wire console observed on the lab setup: RP1 `serial@30000`.
@@ -16,8 +16,8 @@ pub const RP1_IO_BANK0_BASE: u64 = 0x1c000d0000;
 pub const RP1_GPIO_FUNCSEL_UART: u32 = 4;
 /// GIC distributor (`gicv2` first `reg` bank in `bcm2712.dtsi`). Present for documentation / future GIC-400 work.
 pub const GICD_BASE: u64 = 0x107fff9000;
-/// GIC-400 CPU interface (MMIO), second `reg` bank in `bcm2712` DT (`arm,gic-400`).
-pub const GICC_BASE: u64 = 0x107fff7000;
+/// GIC-400 CPU interface (MMIO), second `reg` bank in `bcm2712` DT (`arm,gic-400` `reg[1]`).
+pub const GICC_BASE: u64 = 0x107fffa000;
 /// Not GICv3; placeholder so shared `kernel` lib symbols exist for tests / docs.
 pub const GICR_BASE: u64 = 0x107fffa000;
 pub const GICR_SGI_OFFSET: u64 = 0x1_0000;

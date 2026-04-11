@@ -1,4 +1,10 @@
 #![allow(unsafe_op_in_unsafe_fn)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_ptr_alignment,
+    clippy::needless_range_loop,
+    clippy::ptr_as_ptr
+)]
 
 //! Stage-0 kernel threading: single CPU, EL1 only, timer preemption, plain round-robin.
 //! `weight` in [`Thread`] is reserved for future weighted RR — not used for policy yet.
@@ -32,7 +38,7 @@ pub static mut sched_irq_switch: SchedIrqSwitch = SchedIrqSwitch {
 
 pub const MAX_THREADS: usize = 4;
 const _: () = assert!(MAX_THREADS == 4);
-const _: () = assert!((8192 - size_of::<El1IrqFrame>()) % 16 == 0);
+const _: () = assert!((8192 - size_of::<El1IrqFrame>()).is_multiple_of(16));
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ThreadState {
@@ -96,7 +102,7 @@ unsafe fn push_synthetic_frame(stack_base: *const u8, stack_size: usize, entry: 
     let frame_base = top - size_of::<El1IrqFrame>();
     let p = frame_base as *mut u8;
     write_bytes(p, 0, size_of::<El1IrqFrame>());
-    let f = p as *mut El1IrqFrame;
+    let f = p.cast::<El1IrqFrame>();
     (*f).elr_el1 = entry as u64;
     /* EL1h AArch64: M[4:0]=0b00101. */
     (*f).spsr_el1 = 0x0000_0005;

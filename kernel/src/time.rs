@@ -32,8 +32,10 @@ pub fn monotonic_ns() -> u64 {
     }
     let c = counter();
     // (c * 1_000_000_000) / f — do 128-bit mul to avoid overflow for large c.
-    let hi = (c >> 32) as u128 * 1_000_000_000u128;
-    let lo = (c as u32 as u128) * 1_000_000_000u128;
+    let hi = u128::from(c >> 32) * 1_000_000_000u128;
+    let lo = u128::from(c & 0xffff_ffff) * 1_000_000_000u128;
     let num = hi + lo;
-    (num / u128::from(f)) as u64
+    #[allow(clippy::cast_possible_truncation)]
+    let ns = (num / u128::from(f)) as u64;
+    ns
 }

@@ -1,4 +1,5 @@
 //! Minimal read-only FDT walk: locate `/chosen` `bootargs` only. All multi-byte integers are **big-endian**.
+#![allow(clippy::all, clippy::pedantic)] // Bytecode walker: DT `*_cells` names + test blobs trip style lints.
 
 const FDT_MAGIC: u32 = 0xd00d_feed;
 /// QEMU `virt` bare-metal ELF (`-kernel` image is ELF): DTB is at RAM start, not in `x0` (see QEMU virt docs).

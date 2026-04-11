@@ -107,7 +107,6 @@ pub fn set_kernel_boot_mode(mode: BootMode) {
 /// Current boot mode (default [`BootMode::Regular`] until [`set_kernel_boot_mode`] runs).
 pub fn kernel_boot_mode() -> BootMode {
     match KERNEL_BOOT_MODE.load(Ordering::Relaxed) {
-        0 => BootMode::Regular,
         1 => BootMode::TestTimer,
         2 => BootMode::TestScheduler,
         _ => BootMode::Regular,

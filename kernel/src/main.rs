@@ -84,8 +84,12 @@ fn mmio_write32(addr: u64, v: u32) {
     unsafe { write_volatile(addr as *mut u32, v) }
 }
 
+#[allow(dead_code)] // PL011 helpers shared with `pi5-probe`; unused in default `rpi5` image.
 mod uart {
-    use super::{PL011_BASE, UART_FBRD, UART_IBRD, mmio_read32, mmio_write32};
+    use super::{PL011_BASE, mmio_read32, mmio_write32};
+
+    #[cfg(rtos_board = "qemu_virt")]
+    use super::{UART_FBRD, UART_IBRD};
 
     #[cfg(rtos_board = "rpi5")]
     use core::sync::atomic::{AtomicU64, Ordering};
@@ -363,7 +367,7 @@ mod gic {
         /* GICR IPRIORITYR words @ +0x400: four 8-bit priorities per aligned u32 (ARM IHI0069). */
         let slot = u64::from(PPI_ARCH_TIMER);
         let pri_reg = sgi + 0x400 + (slot / 4) * 4;
-        let shift = ((slot % 4) * 8) as u32;
+        let shift = u32::try_from((slot % 4) * 8).unwrap_or(0);
         let mut w = mmio_read32(pri_reg);
         w &= !(0xff << shift);
         /* Low numeric priority = high urgency; 0x10 leaves headroom below PMR 0xff. */
@@ -482,6 +486,7 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
 const ESR_EC_SVC_A64: u64 = 0x15;
 
 /// EL1 SVC demux: `svc #0` yield, `svc #1` sleep-until (`x0` = deadline ns), `svc #2` TCG timer poll (rearm + tick).
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
     unsafe { sched::clear_irq_switch_request() };
@@ -515,6 +520,7 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
     }
 }
 
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
     let vbar = addr_of!(vectors) as u64;
@@ -537,12 +543,11 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
     #[cfg(not(all(feature = "pi5-probe", rtos_board = "rpi5")))]
     {
         let mut boot_buf = [0u8; 512];
-        let bootargs = match unsafe { copy_chosen_bootargs(dtb, &mut boot_buf) } {
-            Some(n) => &boot_buf[..n],
-            None => {
-                uart::puts("bootargs: FDT read failed\n");
-                &[]
-            }
+        let bootargs = if let Some(n) = unsafe { copy_chosen_bootargs(dtb, &mut boot_buf) } {
+            &boot_buf[..n]
+        } else {
+            uart::puts("bootargs: FDT read failed\n");
+            &[]
         };
         let parsed = parse_boot_mode_from_bootargs(bootargs);
         if let Some(d) = parsed.diagnostic() {
@@ -711,7 +716,7 @@ fn idle_thread_main() -> ! {
         }
         /* Throttle: full `svc` every tick would melt the emulator; `rearm_periodic` keeps IRQs sane when they do fire. */
         n = n.wrapping_add(1);
-        if n % 64 == 0 {
+        if n.is_multiple_of(64) {
             unsafe {
                 asm!("svc #2", options(nomem));
             }
