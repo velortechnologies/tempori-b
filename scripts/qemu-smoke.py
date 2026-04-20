@@ -58,6 +58,11 @@ def run_capture(
     return data.decode("utf-8", errors="replace")
 
 
+def _ab_line_count(text: str, letter: str) -> int:
+    """Scheduler demo prints `A`/`B` as their own line; UART uses CRLF on LF."""
+    return len(re.findall(rf"^{letter}\r?\n", text, flags=re.MULTILINE))
+
+
 def check_common(text: str) -> str | None:
     if "temporis stage0: boot OK" not in text:
         return "missing boot banner"
@@ -75,7 +80,7 @@ def check_regular(text: str) -> str | None:
         return err
     if REGULAR_BANNER_MARK not in text:
         return "regular mode: missing ASCII banner (first figlet line)"
-    if text.count("A\n") != 0 or text.count("B\n") != 0:
+    if _ab_line_count(text, "A") != 0 or _ab_line_count(text, "B") != 0:
         return "regular mode: unexpected A/B scheduler lines"
     return None
 
@@ -85,7 +90,7 @@ def check_test_scheduler(text: str) -> str | None:
         return err
     if REGULAR_BANNER_MARK in text:
         return "test-scheduler: unexpected regular-mode ASCII banner (wrong mode?)"
-    if text.count("A\n") < 2 or text.count("B\n") < 2:
+    if _ab_line_count(text, "A") < 2 or _ab_line_count(text, "B") < 2:
         return "test-scheduler: expected multiple A/B lines"
     t_ms = [int(m.group(1)) for m in re.finditer(r"T=(\d+)ms", text)]
     if len(t_ms) < 2:

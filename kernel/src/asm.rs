@@ -3,7 +3,7 @@
 core::arch::global_asm!(include_str!("boot.s"));
 
 // pi-c (Ferrum): hardcoded `!` on RP1 PL011 before any `BOOT_ASM_*`-gated UART — see `rtos/meetings/pi-c`.
-#[cfg(rtos_board = "rpi5")]
+#[cfg(board = "rpi5")]
 core::arch::global_asm!(
     r#"
 .section .text.boot, "ax"
@@ -23,7 +23,7 @@ boot_ferrum_bang:
 "#
 );
 
-#[cfg(rtos_board = "qemu_virt")]
+#[cfg(board = "qemu_virt")]
 core::arch::global_asm!(
     r#"
 .section .text.boot, "ax"

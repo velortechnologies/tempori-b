@@ -40,7 +40,7 @@ fn target_cpu_from_rustflags() -> String {
 }
 
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(rtos_board, values(\"qemu_virt\", \"rpi5\"))");
+    println!("cargo::rustc-check-cfg=cfg(board, values(\"qemu_virt\", \"rpi5\"))");
 
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target = std::env::var("TARGET").expect("TARGET must be set by Cargo");
@@ -49,11 +49,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed=RTOS_BOARD");
 
     let board_raw = std::env::var("RTOS_BOARD").unwrap_or_else(|_| "qemu-virt".into());
-    let (rtos_board, linker_name) = match board_raw.as_str() {
+    let (board_cfg, linker_name) = match board_raw.as_str() {
         "rpi5" => ("rpi5", "linker-rpi5.ld"),
         _ => ("qemu_virt", "linker.ld"),
     };
-    println!("cargo:rustc-cfg=rtos_board=\"{rtos_board}\"");
+    println!("cargo:rustc-cfg=board=\"{board_cfg}\"");
     println!("cargo:rustc-env=RTOS_BOARD={board_raw}");
 
     println!(

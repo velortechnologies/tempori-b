@@ -1,5 +1,8 @@
 //! Minimal read-only FDT walk: locate `/chosen` `bootargs` only. All multi-byte integers are **big-endian**.
-#![allow(clippy::all, clippy::pedantic)] // Bytecode walker: DT `*_cells` names + test blobs trip style lints.
+#![allow(clippy::all, clippy::pedantic)]
+// Bytecode walker: DT `*_cells` names + test blobs trip style lints.
+// UART probe stack is exported only with `pi5-probe` (`lib.rs`); default `kernel` lib does not reference it.
+#![cfg_attr(not(any(test, feature = "pi5-probe")), allow(dead_code))]
 
 const FDT_MAGIC: u32 = 0xd00d_feed;
 /// QEMU `virt` bare-metal ELF (`-kernel` image is ELF): DTB is at RAM start, not in `x0` (see QEMU virt docs).
@@ -566,6 +569,7 @@ impl UartCandidate {
     }
 
     /// When DT enumeration yields no MMIO UART (parse quirks / `reg` decode), Pi bring-up still needs a mouthpiece.
+    #[allow(dead_code)] // `pi5-probe` binary only; not exercised by this module's unit tests.
     pub fn probe_fallback_pl011(mmio_base: u64) -> Self {
         const L: &[u8] = b"fallback-pl011";
         let mut u = Self::default();
@@ -711,6 +715,7 @@ pub fn enumerate_uart_probe_targets(blob: &[u8], out: &mut [UartCandidate]) -> O
 
 /// # Safety
 /// `dtb` must be null or point to a valid FDT blob for the duration of the call.
+#[allow(dead_code)] // `pi5-probe` binary only; tests use [`enumerate_uart_probe_targets`] on slices.
 pub unsafe fn enumerate_uart_probe_targets_dtb(
     dtb: *const u8,
     out: &mut [UartCandidate],
@@ -774,7 +779,7 @@ pub unsafe fn dtb_effective_pointer(primary: *const u8) -> *const u8 {
     if unsafe { fdt_magic_valid(primary) } {
         return primary;
     }
-    #[cfg(rtos_board = "qemu_virt")]
+    #[cfg(board = "qemu_virt")]
     {
         let fallback = QEMU_VIRT_DTB_RAM_BASE as *const u8;
         if unsafe { fdt_magic_valid(fallback) } {

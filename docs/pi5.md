@@ -19,7 +19,7 @@ Everything on the card (e.g. under **`/dev/sda`**) may be wiped during bring-up 
 
 ## Build (`RTOS_BOARD=rpi5`)
 
-The kernel `build.rs` selects `kernel/linker-rpi5.ld` (image linked at **`0x0008_0000`**, typical AArch64 `kernel8.img` entry used by Pi firmware flows) and enables `cfg(rtos_board = "rpi5")`.
+The kernel `build.rs` selects `kernel/linker-rpi5.ld` (image linked at **`0x0008_0000`**, typical AArch64 `kernel8.img` entry used by Pi firmware flows) and enables `cfg(board = "rpi5")`.
 
 BSP constants for MMIO and UART divisors are aligned with Linux **`bcm2712.dtsi`** (e.g. PL011 **`uart0`** @ **`0x107d001000`**, **`clk_uart` = 9.216 MHz** → **IBRD=5**, **FBRD=0** for **115200** baud).
 
@@ -27,7 +27,7 @@ BSP constants for MMIO and UART divisors are aligned with Linux **`bcm2712.dtsi`
 RTOS_BOARD=rpi5 cargo build -p kernel --target aarch64-unknown-none-softfloat
 ```
 
-Default remains **`RTOS_BOARD=qemu-virt`** (normalized to `rtos_board="qemu_virt"`); CI and `just test` use that path.
+Default remains **`RTOS_BOARD=qemu-virt`** (normalized to `board="qemu_virt"`); CI and `just test` use that path.
 
 ## FDT / `bootargs`
 

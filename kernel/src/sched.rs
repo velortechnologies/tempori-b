@@ -20,6 +20,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::El1IrqFrame;
 use crate::time;
 use kernel::BootMode;
+use kernel::bsp::uart;
 
 /// Exported for `switch.s` — layout must match assembly loads at offsets 0, 8, 16.
 #[repr(C)]
@@ -219,7 +220,7 @@ pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn thread_a_main() -> ! {
     loop {
-        crate::uart_puts("A\n");
+        uart::puts("A\n");
         sleep_for_ns(1_000_000_000);
     }
 }
@@ -227,7 +228,7 @@ pub extern "C" fn thread_a_main() -> ! {
 #[unsafe(no_mangle)]
 pub extern "C" fn thread_b_main() -> ! {
     loop {
-        crate::uart_puts("B\n");
+        uart::puts("B\n");
         sleep_for_ns(1_000_000_000);
     }
 }
@@ -237,9 +238,9 @@ pub extern "C" fn thread_b_main() -> ! {
 pub extern "C" fn thread_time_main() -> ! {
     loop {
         let ms = time::monotonic_ns() / 1_000_000;
-        crate::uart_puts("T=");
-        crate::uart_put_u64(ms);
-        crate::uart_puts("ms\n");
+        uart::puts("T=");
+        uart::put_u64_decimal(ms);
+        uart::puts("ms\n");
         sleep_for_ns(1_000_000_000);
     }
 }

@@ -17,7 +17,7 @@ pub const RP1_GPIO_FUNCSEL_UART: u32 = 4;
 /// GIC distributor (`gicv2` first `reg` bank in `bcm2712.dtsi`). Present for documentation / future GIC-400 work.
 pub const GICD_BASE: u64 = 0x107fff9000;
 /// GIC-400 CPU interface (MMIO), second `reg` bank in `bcm2712` DT (`arm,gic-400` `reg[1]`).
-pub const GICC_BASE: u64 = 0x107fffa000;
+pub const GICC_BASE: u64 = 0x107fff7000;
 /// Not GICv3; placeholder so shared `kernel` lib symbols exist for tests / docs.
 pub const GICR_BASE: u64 = 0x107fffa000;
 pub const GICR_SGI_OFFSET: u64 = 0x1_0000;
@@ -34,3 +34,6 @@ pub const UART_FBRD_CLOCK48: u32 = 3;
 /// `50000000 / (16 * 115200) ≈ 27.1267` → `IBRD=27`, `FBRD=round(0.1267×64)=8`.
 pub const UART_IBRD_CLOCK50: u32 = 27;
 pub const UART_FBRD_CLOCK50: u32 = 8;
+
+pub mod gic;
+pub mod uart;

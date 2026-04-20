@@ -1,13 +1,16 @@
-//! Board-specific constants: MMIO bases, UART divisors, link anchor.
+//! Board-specific constants and drivers: MMIO bases, PL011, GIC.
 //!
-//! `build.rs` sets exactly one `cfg(rtos_board = "...")` from `RTOS_BOARD` (default `qemu-virt`).
+//! `build.rs` sets exactly one `cfg(board = "...")` from `RTOS_BOARD` (default `qemu-virt`).
 
-#[cfg(rtos_board = "qemu_virt")]
+#[cfg(any(board = "qemu_virt", board = "rpi5"))]
+mod pl011;
+
+#[cfg(board = "qemu_virt")]
 mod qemu_virt;
-#[cfg(rtos_board = "qemu_virt")]
+#[cfg(board = "qemu_virt")]
 pub use qemu_virt::*;
 
-#[cfg(rtos_board = "rpi5")]
+#[cfg(board = "rpi5")]
 mod rpi5;
-#[cfg(rtos_board = "rpi5")]
+#[cfg(board = "rpi5")]
 pub use rpi5::*;
