@@ -6,6 +6,7 @@
 compile_error!("pi5-probe requires RTOS_BOARD=rpi5 (bare-metal PL011 probe, not QEMU virt).");
 
 mod asm;
+mod logging;
 mod sched;
 mod time;
 
@@ -136,6 +137,25 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
                 timer::rearm_periodic();
                 sched::on_timer_tick();
             }
+            3 => {
+                let ptr = (*frame).gpr[0] as *const kernel::ipc::Message;
+                let cur = sched::ipc_current_task();
+                (*frame).gpr[0] = kernel::ipc::syscall_send(cur, ptr);
+            }
+            4 => {
+                let ptr = (*frame).gpr[0] as *mut kernel::ipc::Message;
+                let from_raw64 = (*frame).gpr[1];
+                let Ok(from_raw) = u16::try_from(from_raw64) else {
+                    (*frame).gpr[0] = kernel::ipc::IpcError::NoSuchTask.to_syscall_u64();
+                    return;
+                };
+                let Some(from) = kernel::ipc::TaskId::new(from_raw) else {
+                    (*frame).gpr[0] = kernel::ipc::IpcError::NoSuchTask.to_syscall_u64();
+                    return;
+                };
+                let cur = sched::ipc_current_task();
+                (*frame).gpr[0] = kernel::ipc::syscall_recv(cur, from, ptr);
+            }
             _ => {}
         }
     }
@@ -196,6 +216,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         kernel::bsp::gic::init();
         timer::rearm_periodic();
         unsafe { sched::init(boot_mode) };
+        logging::task_puts(kernel::ipc::TaskId::new(0).unwrap(), "ready\n");
         unsafe {
             /* Kernel stack must use SP_EL1 for IRQ SPx vectors (offset 0x280). */
             asm!("msr SPSel, #1", options(nomem, nostack));

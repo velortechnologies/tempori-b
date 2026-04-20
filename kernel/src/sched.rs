@@ -12,15 +12,18 @@
 //! Invariants (meeting `threading`): kernel-only threads, no FP/SIMD save, preempt only via arch
 //! timer PPI 30, one saved-context shape (`El1IrqFrame`).
 
-use core::arch::asm;
 use core::mem::size_of;
 use core::ptr::{addr_of_mut, null_mut, write_bytes};
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use core::arch::asm;
+
 use crate::El1IrqFrame;
+use crate::logging;
 use crate::time;
 use kernel::BootMode;
 use kernel::bsp::uart;
+use kernel::ipc::{self, IpcError, Message, TaskId};
 
 /// Exported for `switch.s` — layout must match assembly loads at offsets 0, 8, 16.
 #[repr(C)]
@@ -111,6 +114,7 @@ unsafe fn push_synthetic_frame(stack_base: *const u8, stack_size: usize, entry: 
 }
 
 pub unsafe fn init(boot_mode: BootMode) {
+    ipc::reset_broker_for_boot();
     THREADS[0] = Thread::new(0);
     if boot_mode == BootMode::TestScheduler {
         let stack_a = addr_of_mut!(STACK_A) as *const u8;
@@ -125,6 +129,18 @@ pub unsafe fn init(boot_mode: BootMode) {
         THREADS[1].state = ThreadState::Runnable;
         THREADS[2].state = ThreadState::Runnable;
         THREADS[3].state = ThreadState::Runnable;
+    } else if boot_mode == BootMode::TestIpc {
+        let stack_a = addr_of_mut!(STACK_A) as *const u8;
+        let stack_b = addr_of_mut!(STACK_B) as *const u8;
+        let ep_a = thread_ipc_a_main as usize;
+        let ep_b = thread_ipc_b_main as usize;
+        THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
+        THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
+        THREADS[1].state = ThreadState::Runnable;
+        THREADS[2].state = ThreadState::Runnable;
+        THREADS[3].saved_sp = 0;
+        THREADS[3].state = ThreadState::Sleeping;
+        THREADS[3].wake_at = u64::MAX;
     } else {
         for i in 1..MAX_THREADS {
             THREADS[i] = Thread::new(i as u8);
@@ -257,5 +273,92 @@ pub fn sleep_for_ns(ns: u64) {
 pub fn yield_cpu() {
     unsafe {
         asm!("svc #0", options(nomem));
+    }
+}
+
+#[must_use]
+pub fn ipc_current_task() -> TaskId {
+    // SAFETY: `CURRENT` is always a valid thread index < `MAX_THREADS`.
+    unsafe { TaskId::new(CURRENT as u16).unwrap() }
+}
+
+fn ipc_user_send(msg: &Message) -> Result<(), IpcError> {
+    let mut x0 = core::ptr::from_ref(msg) as usize as u64;
+    unsafe {
+        /* No `nomem`: the kernel reads `*msg` — release wrongly elided stores if we lied to LLVM. */
+        asm!("svc #3", inlateout("x0") x0);
+    }
+    IpcError::from_syscall_u64(x0)
+}
+
+fn ipc_user_recv(out: &mut Message, from: TaskId) -> Result<(), IpcError> {
+    let mut x0 = core::ptr::from_mut(out) as usize as u64;
+    let x1 = u64::from(from.raw());
+    unsafe {
+        /* No `nomem`: the kernel writes `*out` after recv. */
+        asm!("svc #4", inlateout("x0") x0, in("x1") x1);
+    }
+    IpcError::from_syscall_u64(x0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn thread_ipc_a_main() -> ! {
+    let tid_a = TaskId::new(1).unwrap();
+    let tid_b = TaskId::new(2).unwrap();
+    logging::task_puts(tid_a, "ipc: A start\n");
+    let mut seq: u64 = 0;
+    loop {
+        let msg = Message::try_build_direct(tid_a, tid_b, &seq.to_le_bytes()).unwrap();
+        loop {
+            match ipc_user_send(&msg) {
+                Ok(()) => break,
+                Err(IpcError::SlotBusy) => yield_cpu(),
+                Err(_) => yield_cpu(),
+            }
+        }
+        let mut got = Message::new_zeroed();
+        loop {
+            match ipc_user_recv(&mut got, tid_b) {
+                Ok(()) => break,
+                Err(IpcError::Empty) => yield_cpu(),
+                Err(_) => yield_cpu(),
+            }
+        }
+        let n = usize::min(got.payload_len as usize, 8);
+        let mut le = [0u8; 8];
+        le[..n].copy_from_slice(&got.payload[..n]);
+        seq = u64::from_le_bytes(le);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn thread_ipc_b_main() -> ! {
+    let tid_a = TaskId::new(1).unwrap();
+    let tid_b = TaskId::new(2).unwrap();
+    logging::task_puts(tid_b, "ipc: B start\n");
+    loop {
+        let mut m = Message::new_zeroed();
+        loop {
+            match ipc_user_recv(&mut m, tid_a) {
+                Ok(()) => break,
+                Err(IpcError::Empty) => yield_cpu(),
+                Err(_) => yield_cpu(),
+            }
+        }
+        logging::task_puts_ipc_delivered(tid_b, &m);
+        let n = usize::min(m.payload_len as usize, 8);
+        let mut le = [0u8; 8];
+        le[..n].copy_from_slice(&m.payload[..n]);
+        let v = u64::from_le_bytes(le);
+        let reply = v.wrapping_add(1);
+        sleep_for_ns(1_000_000_000);
+        let out = Message::try_build_direct(tid_b, tid_a, &reply.to_le_bytes()).unwrap();
+        loop {
+            match ipc_user_send(&out) {
+                Ok(()) => break,
+                Err(IpcError::SlotBusy) => yield_cpu(),
+                Err(_) => yield_cpu(),
+            }
+        }
     }
 }

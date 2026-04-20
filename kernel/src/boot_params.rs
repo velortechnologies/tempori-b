@@ -7,6 +7,7 @@ pub enum BootMode {
     Regular = 0,
     TestTimer = 1,
     TestScheduler = 2,
+    TestIpc = 3,
 }
 
 /// Outcome of parsing bootargs (for UART diagnostics + tests).
@@ -120,6 +121,7 @@ pub fn parse_boot_mode_from_bootargs(input: &[u8]) -> BootArgsParse {
                 b"regular" => BootMode::Regular,
                 b"test-timer" => BootMode::TestTimer,
                 b"test-scheduler" => BootMode::TestScheduler,
+                b"test-ipc" => BootMode::TestIpc,
                 _ => {
                     diag = Some("bootargs: unknown mode value\n");
                     BootMode::Regular
@@ -161,6 +163,12 @@ mod tests {
     fn mode_test_scheduler() {
         let p = parse_boot_mode_from_bootargs(b"mode=test-scheduler");
         assert_eq!(p.mode(), BootMode::TestScheduler);
+    }
+
+    #[test]
+    fn mode_test_ipc() {
+        let p = parse_boot_mode_from_bootargs(b"mode=test-ipc");
+        assert_eq!(p.mode(), BootMode::TestIpc);
     }
 
     #[test]

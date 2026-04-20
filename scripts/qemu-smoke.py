@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Boot `kernel` under QEMU `virt`, capture serial: three `-append` modes per forge consensus.
+"""Boot `kernel` under QEMU `virt`, capture serial: four `-append` modes per forge consensus.
 
 - **regular** (no `-append`): static figlet-speed ASCII banner (see `kernel/res/nucleus_banner.txt`), no A/B scheduler demo lines.
 - **test-scheduler**: boot + A/B threads + monotonic `T=<ms>ms` (strictly increasing ms).
 - **test-timer**: multiple `.` from non-IRQ idle path.
+- **test-ipc**: kernel-brokered IPC demo (infinite A↔B ping-pong; timestamped route lines).
 
 Without `qemu-system-aarch64` on PATH (or `QEMU_AARCH64`), exits 0 with a warning so host-only
 workflows still pass; set `STRICT_QEMU=1` to fail hard if QEMU is missing.
+
+By default this script builds the **release** kernel (same class of bugs as `just boot` / production).
+Set `QEMU_SMOKE_DEBUG_KERNEL=1` to use the debug ELF for faster local iteration.
 """
 
 from __future__ import annotations
@@ -68,6 +72,8 @@ def check_common(text: str) -> str | None:
         return "missing boot banner"
     if not re.search(r"CurrentEL=1\b", text):
         return "missing EL1 CurrentEL line"
+    if "] 0: ready" not in text:
+        return "missing kernel ready line (] 0: ready from task_puts)"
     return None
 
 
@@ -115,9 +121,34 @@ def check_test_timer(text: str) -> str | None:
     return None
 
 
+def _ipc_route_line_count(text: str) -> int:
+    # Timestamped: `[secs.micros] TASK: sender -> receiver: seq`
+    return len(
+        re.findall(
+            r"^\[[^\]]+\] \d+: \d+ -> \d+: \d+\r?\n",
+            text,
+            flags=re.MULTILINE,
+        )
+    )
+
+
+def check_test_ipc(text: str) -> str | None:
+    if err := check_common(text):
+        return err
+    if REGULAR_BANNER_MARK in text:
+        return "test-ipc: unexpected regular-mode ASCII banner"
+    if "ipc: A start" not in text or "ipc: B start" not in text:
+        return "test-ipc: missing ipc thread banners"
+    n = _ipc_route_line_count(text)
+    if n < 3:
+        return f"test-ipc: expected at least three 'sender -> receiver: n' lines, got {n}"
+    return None
+
+
 def main() -> int:
     root = repo_root()
-    kernel = kernel_elf(root)
+    use_release = os.environ.get("QEMU_SMOKE_DEBUG_KERNEL", "").strip() != "1"
+    kernel = kernel_elf(root, release=use_release)
     qemu = find_qemu()
     if qemu is None:
         msg = "qemu-smoke: QEMU missing; set QEMU_AARCH64 or install qemu-system-aarch64"
@@ -127,11 +158,17 @@ def main() -> int:
         print(f"{msg} (STRICT_QEMU=1 to fail)")
         return 0
 
-    subprocess.run(
-        ["cargo", "build", "-p", "kernel", "--target", "aarch64-unknown-none-softfloat"],
-        cwd=root,
-        check=True,
-    )
+    cargo_cmd = [
+        "cargo",
+        "build",
+        "-p",
+        "kernel",
+        "--target",
+        "aarch64-unknown-none-softfloat",
+    ]
+    if use_release:
+        cargo_cmd.append("--release")
+    subprocess.run(cargo_cmd, cwd=root, check=True)
     if not kernel.is_file():
         print(f"qemu-smoke: kernel binary missing: {kernel}", file=sys.stderr)
         return 1
@@ -143,6 +180,7 @@ def main() -> int:
         ("regular", None, check_regular),
         ("test-scheduler", "mode=test-scheduler", check_test_scheduler),
         ("test-timer", "mode=test-timer", check_test_timer),
+        ("test-ipc", "mode=test-ipc", check_test_ipc),
     ]
 
     for name, append, check in scenarios:
@@ -153,7 +191,7 @@ def main() -> int:
             print(text[-4000:], file=sys.stderr)
             return 1
 
-    print("qemu-smoke: ok (regular + test-scheduler + test-timer)")
+    print("qemu-smoke: ok (regular + test-scheduler + test-timer + test-ipc)")
     return 0
 
 

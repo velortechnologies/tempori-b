@@ -6,6 +6,7 @@
 mod boot_params;
 pub mod bsp;
 mod fdt;
+pub mod ipc;
 mod mmio;
 
 use core::sync::atomic::{AtomicU8, Ordering};
@@ -114,6 +115,7 @@ pub fn kernel_boot_mode() -> BootMode {
     match KERNEL_BOOT_MODE.load(Ordering::Relaxed) {
         1 => BootMode::TestTimer,
         2 => BootMode::TestScheduler,
+        3 => BootMode::TestIpc,
         _ => BootMode::Regular,
     }
 }
