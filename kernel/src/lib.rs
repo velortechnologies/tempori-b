@@ -38,14 +38,6 @@ pub use fdt::{
 
 static KERNEL_BOOT_MODE: AtomicU8 = AtomicU8::new(0);
 
-/// Boot-assembly early-byte gate: enabled only for Pi 5 bring-up so QEMU does not poke an uninitialized UART.
-#[unsafe(no_mangle)]
-#[cfg(board = "qemu_virt")]
-pub static BOOT_ASM_EARLY_UART_ENABLE: u64 = 0;
-#[unsafe(no_mangle)]
-#[cfg(board = "rpi5")]
-pub static BOOT_ASM_EARLY_UART_ENABLE: u64 = 1;
-
 /// EL2 GICv3 system-register enable is valid on QEMU `virt`, not on Pi 5's GIC-400 path.
 #[unsafe(no_mangle)]
 #[cfg(board = "qemu_virt")]
@@ -62,34 +54,6 @@ pub static BOOT_ASM_DCACHE_OFF_FOR_MMIO: u64 = 0;
 #[unsafe(no_mangle)]
 #[cfg(board = "rpi5")]
 pub static BOOT_ASM_DCACHE_OFF_FOR_MMIO: u64 = 1;
-
-/// MMIO base used by the early boot-assembly byte on boards where it is enabled.
-#[unsafe(no_mangle)]
-pub static BOOT_ASM_EARLY_UART_BASE: u64 = PL011_BASE;
-
-/// Temporary Pi 5-only diagnostic (`pi-3` / Ferrum): fan-out one byte each at RP1 PL011 and legacy
-/// SoC PL011 (`0xfe201000`) before EL drop — delete once the silence zone is mapped.
-#[unsafe(no_mangle)]
-#[cfg(board = "qemu_virt")]
-pub static BOOT_ASM_EARLY_FANOUT_ENABLE: u64 = 0;
-#[unsafe(no_mangle)]
-/// Legacy SoC half of fanout can trap before `!` (lab: `01R` then halt).
-#[cfg(board = "rpi5")]
-pub static BOOT_ASM_EARLY_FANOUT_ENABLE: u64 = 0;
-
-#[unsafe(no_mangle)]
-#[cfg(board = "qemu_virt")]
-pub static BOOT_ASM_FANOUT0_BASE: u64 = 0;
-#[unsafe(no_mangle)]
-#[cfg(board = "rpi5")]
-pub static BOOT_ASM_FANOUT0_BASE: u64 = 0x1c00030000;
-
-#[unsafe(no_mangle)]
-#[cfg(board = "qemu_virt")]
-pub static BOOT_ASM_FANOUT1_BASE: u64 = 0;
-#[unsafe(no_mangle)]
-#[cfg(board = "rpi5")]
-pub static BOOT_ASM_FANOUT1_BASE: u64 = 0xfe201000;
 
 /// RP1 `io_bank0` FUNCSEL for GPIO14/15 → UART before first PL011 byte (`boot.s`). QEMU: off.
 #[unsafe(no_mangle)]

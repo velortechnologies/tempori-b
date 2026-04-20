@@ -107,6 +107,39 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
 
 const ESR_EC_SVC_A64: u64 = 0x15;
 
+fn uart_hex_u64(label: &'static str, v: u64) {
+    kernel::bsp::uart::puts(label);
+    kernel::bsp::uart::putb(b'0');
+    kernel::bsp::uart::putb(b'x');
+    for s in (0..16).rev() {
+        let n = ((v >> (s * 4)) & 0xf) as u8;
+        kernel::bsp::uart::hex_nibble(n);
+    }
+}
+
+/// Log then park: non-SVC EL1 sync used to spin on `wfi` with **zero** UART — Pi5 looked “hung after ready”.
+fn report_el1_sync_abort(esr: u64, ec: u64) {
+    let elr: u64;
+    let far: u64;
+    unsafe {
+        asm!("mrs {0}, ELR_EL1", out(reg) elr, options(nomem, nostack));
+        asm!("mrs {0}, FAR_EL1", out(reg) far, options(nomem, nostack));
+    }
+    kernel::bsp::uart::puts("temporis stage0: EL1 sync fault (see ipc-pi5 / Ferrum)\n");
+    kernel::bsp::uart::puts(" ec=0x");
+    kernel::bsp::uart::hex_nibble((ec >> 4) as u8);
+    kernel::bsp::uart::hex_nibble((ec & 0xf) as u8);
+    uart_hex_u64(" esr=", esr);
+    uart_hex_u64(" elr=", elr);
+    uart_hex_u64(" far=", far);
+    kernel::bsp::uart::puts("\n");
+    loop {
+        unsafe {
+            asm!("wfi", options(nomem, nostack));
+        }
+    }
+}
+
 /// EL1 SVC demux: `svc #0` yield, `svc #1` sleep-until (`x0` = deadline ns), `svc #2` TCG timer poll (rearm + tick).
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
@@ -118,11 +151,7 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
     }
     let ec = (esr >> 26) & 0x3f;
     if ec != ESR_EC_SVC_A64 {
-        loop {
-            unsafe {
-                asm!("wfi", options(nomem, nostack));
-            }
-        }
+        report_el1_sync_abort(esr, ec);
     }
     let imm = esr & 0xffff;
     unsafe {
@@ -339,6 +368,10 @@ fn pi5_serial_probe_loop(dtb: *const u8) -> ! {
 
 /// Thread 0 body: drive scheduler ticks via `svc #2` so we always have a real EL1 sync frame for `switch_context` (TCG may not deliver timer IRQ/ISTATUS reliably).
 fn idle_thread_main() -> ! {
+    /* One cooperative tick before the idle throttle so thread 1/2 start without waiting for `n % stride`. */
+    unsafe {
+        asm!("svc #2", options(nomem));
+    }
     let mut n: u64 = 0;
     let mut printed_ticks: u64 = 0;
     loop {

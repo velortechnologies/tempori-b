@@ -14,7 +14,7 @@ fn pl011_base() -> u64 {
 }
 
 /// Early UART hook: **BSP [`PL011_BASE`] only** at boot — full FDT UART enumeration from the live
-/// firmware blob wedged the lab wire after `012!34` (2026-04).
+/// firmware blob wedged the lab wire during bring-up (2026-04).
 pub fn boot_init(_dtb: *const u8) {}
 
 #[allow(dead_code)]

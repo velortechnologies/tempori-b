@@ -33,13 +33,21 @@ Env:
 - ``PI5_PROBE_BUILD=1`` — build with ``--features pi5-probe`` (UART-only spam); serial pass uses probe line, not full banner.
 - ``PI5_IMG`` — path to a **raw** AArch64 image (e.g. ``experiments/pi-c-probe/probe.img``); skips cargo/objcopy; ``scp`` as the flashed kernel.
 - ``PI5_EXPECT_C_PROBE=1`` — serial pass looks for ``it works`` (minimal C probe); implies dual-baud default like other probes.
-- ``PI5_EXPECT_FERRUM_BANG=1`` — serial pass looks for early-wire ``012!34`` after relocate (meeting ``pi-c``).
+- ``PI5_EXPECT_FERRUM_BANG=1`` — dual-baud serial capture rite; pass = full stage0 banner (asm ``012!34`` markers removed).
 - ``PI5_DUAL_BAUD`` — same as ``pi5-smoke`` (115200 + 9600); default on for probe builds / ``PI5_EXPECT_PROBE``.
 - ``PI5_MIRROR_STANDARD_KERNELS=1`` — after the primary copy, also write the **same** image to
   ``kernel_2712.img`` and ``kernel8.img`` with sha256 checks (Ferrum: remove filename-arbitration doubt).
 - ``PI5_FORCE_KERNEL8=1`` — rewrite ``config.txt`` so firmware loads ``kernel=kernel8.img`` (bare-metal
   bring-up: Pi firmware treats ``kernel_2712.img`` differently from a raw ``kernel8.img`` even when both
   files are identical — see ``rtos/meetings/pi-2``).
+- ``PI5_CMDLINE_MODE=<token>`` — while the boot FAT is mounted, merge ``mode=<token>`` into
+  ``cmdline.txt`` (strip prior ``mode=`` words, preserve other tokens). Pi firmware passes this into
+  FDT ``/chosen/bootargs`` (meeting ``ipc-pi5``). Example: ``PI5_CMDLINE_MODE=test-ipc``.
+- ``PI5_STRIP_CMDLINE_MODE=1`` — remove every ``mode=*`` token from ``cmdline.txt`` and do **not** add
+  a replacement (default kernel bootargs / no ``mode=``). Ignored when ``PI5_CMDLINE_MODE`` is set.
+- ``PI5_EXPECT_TEST_IPC=1`` — serial pass requires IPC demo lines (not the figlet banner); default
+  ``PI5_TEST_IPC_MIN_LINES=20``. Implies single baud unless ``PI5_DUAL_BAUD=1``. Suggest
+  ``PI5_SMOKE_TIMEOUT=35`` or higher so ~25 s of IPC fits the capture window.
 - When **not** mirroring: if the **other** standard slot (``kernel_2712.img`` / ``kernel8.img``) still exists
   with a **different** sha256 than the flashed image, the rite prints a **WARNING** (e.g. Linux left in sibling
   slot while firmware loads the primary target).
@@ -49,6 +57,7 @@ from __future__ import annotations
 
 
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -63,6 +72,7 @@ from pi5_common import (
     check_pi5_c_probe,
     check_pi5_ferrum_bang,
     check_pi5_probe,
+    check_pi5_test_ipc,
     dual_baud_wanted,
     find_objcopy,
     maybe_build_rpi5,
@@ -107,9 +117,25 @@ def main() -> int:
 
     boot_part = os.environ.get("PI5_BOOT_PART", "/dev/sda1")
     serial_path = os.environ.get("PI5_SERIAL", "/dev/ttyUSB0")
-    timeout = float(os.environ.get("PI5_SMOKE_TIMEOUT", "45"))
     ssh_extra = parse_ssh_opts(os.environ.get("PI5_SSH_OPTS", ""))
     skip_flash = os.environ.get("PI5_SKIP_FLASH") == "1"
+    expect_ipc = os.environ.get("PI5_EXPECT_TEST_IPC") == "1"
+    cmdline_mode = os.environ.get("PI5_CMDLINE_MODE", "").strip()
+    strip_cmdline_mode = os.environ.get("PI5_STRIP_CMDLINE_MODE", "").strip() == "1"
+    timeout = float(os.environ.get("PI5_SMOKE_TIMEOUT", "45"))
+    if expect_ipc and timeout < 35.0:
+        print(
+            f"pi5-full-rite: PI5_EXPECT_TEST_IPC: raising capture timeout from {timeout}s to 35s",
+            file=sys.stderr,
+        )
+        timeout = 35.0
+    if cmdline_mode and not re.fullmatch(r"[a-z0-9-]{1,48}", cmdline_mode):
+        print(
+            "pi5-full-rite: PI5_CMDLINE_MODE must be 1..48 chars [a-z0-9-] "
+            f"(unsafe or invalid: {cmdline_mode!r})",
+            file=sys.stderr,
+        )
+        return 1
 
     if not skip_flash and not flash_acknowledged():
         print(
@@ -274,9 +300,18 @@ def main() -> int:
                 file=sys.stderr,
             )
 
+        if expect_ipc and not cmdline_mode:
+            print(
+                "pi5-full-rite: PI5_EXPECT_TEST_IPC without PI5_CMDLINE_MODE — "
+                "ensure FAT cmdline.txt already delivers mode=test-ipc (or set PI5_CMDLINE_MODE)",
+                file=sys.stderr,
+            )
+
         q_boot = shlex.quote(boot_part)
         q_img = shlex.quote(remote_img)
         q_exp = shlex.quote(expected_sha)
+        q_cmdline = shlex.quote(cmdline_mode)
+        strip_flag = "1" if strip_cmdline_mode else "0"
         mir_flag = "1" if mirror_std else "0"
         force_k8 = os.environ.get("PI5_FORCE_KERNEL8") == "1"
         fk8_flag = "1" if force_k8 else "0"
@@ -287,7 +322,9 @@ REMOTE_IMG={q_img}
 EXPECTED_SHA256={q_exp}
 MIRROR_PI5={mir_flag}
 PI5_FORCE_KERNEL8={fk8_flag}
-echo "pi5-full-rite[remote]: BOOT_DEV=$BOOT_DEV REMOTE_IMG=$REMOTE_IMG MIRROR_PI5=$MIRROR_PI5 PI5_FORCE_KERNEL8=$PI5_FORCE_KERNEL8"
+PI5_CMDLINE_MODE_VAL={q_cmdline}
+PI5_STRIP_CMDLINE_MODE_FLAG={strip_flag}
+echo "pi5-full-rite[remote]: BOOT_DEV=$BOOT_DEV REMOTE_IMG=$REMOTE_IMG MIRROR_PI5=$MIRROR_PI5 PI5_FORCE_KERNEL8=$PI5_FORCE_KERNEL8 PI5_CMDLINE_MODE_VAL_len=${{#PI5_CMDLINE_MODE_VAL}} strip_mode=${{PI5_STRIP_CMDLINE_MODE_FLAG}}"
 """
         remote_script += """
 command -v devboard >/dev/null
@@ -338,6 +375,64 @@ if [[ "$PI5_FORCE_KERNEL8" == "1" ]]; then
   echo "kernel=kernel8.img" >> "$tmpc"
   mv "$tmpc" "$CFG"
   echo "pi5-full-rite[remote]: PI5_FORCE_KERNEL8 — config.txt now forces kernel=kernel8.img (pi-2 bare-metal)"
+fi
+
+if [[ -n "$PI5_CMDLINE_MODE_VAL" ]]; then
+  CL="$MP/cmdline.txt"
+  old=""
+  if [[ -f "$CL" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      old+="$line "
+    done < "$CL"
+  fi
+  cleaned=""
+  for token in $old; do
+    if [[ "$token" == mode=* ]]; then
+      continue
+    fi
+    cleaned+="$token "
+  done
+  trimmed="${cleaned#"${cleaned%%[![:space:]]*}"}"
+  trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+  if [[ -n "$trimmed" ]]; then
+    printf '%s mode=%s' "$trimmed" "$PI5_CMDLINE_MODE_VAL" > "$CL"
+  else
+    printf 'mode=%s' "$PI5_CMDLINE_MODE_VAL" > "$CL"
+  fi
+  echo >> "$CL"
+  sync
+  echo "pi5-full-rite[remote]: cmdline.txt merged (mode= from PI5_CMDLINE_MODE)"
+  prev=""
+  while IFS= read -r line || [[ -n "$line" ]]; do prev+="$line "; done < "$CL"
+  echo "${prev:0:320}"
+elif [[ "$PI5_STRIP_CMDLINE_MODE_FLAG" == "1" ]]; then
+  CL="$MP/cmdline.txt"
+  old=""
+  if [[ -f "$CL" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      old+="$line "
+    done < "$CL"
+  fi
+  cleaned=""
+  for token in $old; do
+    if [[ "$token" == mode=* ]]; then
+      continue
+    fi
+    cleaned+="$token "
+  done
+  trimmed="${cleaned#"${cleaned%%[![:space:]]*}"}"
+  trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+  if [[ -n "$trimmed" ]]; then
+    printf '%s' "$trimmed" > "$CL"
+  else
+    : > "$CL"
+  fi
+  echo >> "$CL"
+  sync
+  echo "pi5-full-rite[remote]: cmdline.txt stripped all mode= tokens (PI5_STRIP_CMDLINE_MODE)"
+  prev=""
+  while IFS= read -r line || [[ -n "$line" ]]; do prev+="$line "; done < "$CL"
+  echo "${prev:0:320}"
 fi
 
 KCFG_RAW=""
@@ -414,7 +509,7 @@ if [[ "$MIRROR_PI5" != "1" ]]; then
   done
 fi
 
-echo "pi5-full-rite[scroll-evidence]: paste with serial capture into Tabularium rtos/meetings/pi-2"
+echo "pi5-full-rite[scroll-evidence]: paste with serial capture into Tabularium (pi-2 / ipc-pi5)"
 echo "pi5-full-rite[scroll-evidence]: KERNEL_ON_FAT=$KNAME"
 echo "pi5-full-rite[scroll-evidence]: CONFIG_KERNEL_BASENAME=${KCFG:-none}"
 echo "pi5-full-rite[scroll-evidence]: MIRROR_STANDARD_KERNELS=$MIRROR_PI5"
@@ -431,6 +526,8 @@ done
 shopt -u nullglob
 echo "pi5-full-rite[scroll-evidence]: config.txt (enable_uart / arm_64bit / kernel):"
 grep -iE '^[[:space:]]*(enable_uart|arm_64bit|kernel)[[:space:]]*=' "$CFG" 2>/dev/null || true
+echo "pi5-full-rite[scroll-evidence]: cmdline.txt (FAT → firmware bootargs; first 400 bytes):"
+if [[ -f "$MP/cmdline.txt" ]]; then head -c 400 "$MP/cmdline.txt"; echo; else echo "(no cmdline.txt)"; fi
 echo "pi5-full-rite[scroll-evidence]: compare sha256_each_kernel_img — mismatched sibling + WARNING above means two different kernels on FAT (meeting pi-2 / Ferrum)"
 umount "$MP"
 rmdir "$MP" 2>/dev/null || true
@@ -524,6 +621,8 @@ set -euo pipefail
         err = check_pi5_ferrum_bang(text)
     elif rust_probe:
         err = check_pi5_probe(text)
+    elif expect_ipc:
+        err = check_pi5_test_ipc(text)
     else:
         err = check_pi5_banner(text)
     if err is not None:
@@ -538,12 +637,14 @@ set -euo pipefail
         ok_tail = "Ferrum `!` on serial (pi-c)"
     elif rust_probe:
         ok_tail = "pi5 probe line on serial"
+    elif expect_ipc:
+        ok_tail = "test-ipc IPC route lines on serial (Pi 5)"
     else:
         ok_tail = "boot banner + EL1 + Board: rpi5"
     print(f"pi5-full-rite: ok ({phase}{ok_tail})")
+    meeting = "rtos/meetings/ipc-pi5" if expect_ipc else "rtos/meetings/pi-2"
     print(
-        "pi5-full-rite: Ferrum — next meeting entry is **raw serial** (+ boot evidence lines) "
-        "in Tabularium rtos/meetings/pi-2",
+        f"pi5-full-rite: Ferrum — paste **raw serial** (+ scroll-evidence) into Tabularium {meeting}",
         file=sys.stderr,
     )
     return 0

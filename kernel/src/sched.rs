@@ -12,9 +12,10 @@
 //! Invariants (meeting `threading`): kernel-only threads, no FP/SIMD save, preempt only via arch
 //! timer PPI 30, one saved-context shape (`El1IrqFrame`).
 
+use core::cell::UnsafeCell;
 use core::mem::size_of;
-use core::ptr::{addr_of_mut, null_mut, write_bytes};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::ptr::{addr_of_mut, null_mut, read_volatile, write_bytes, write_volatile};
+use core::sync::atomic::{Ordering, fence};
 
 use core::arch::asm;
 
@@ -45,6 +46,7 @@ const _: () = assert!(MAX_THREADS == 4);
 const _: () = assert!((8192 - size_of::<El1IrqFrame>()).is_multiple_of(16));
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 enum ThreadState {
     Runnable,
     Sleeping,
@@ -86,10 +88,28 @@ static mut THREADS: [Thread; MAX_THREADS] = [
 static mut CURRENT: usize = 0;
 
 /// Logical timer ticks seen by [`on_timer_tick`] (IRQ path + idle `svc #2` poll). Used for `mode=test-timer` dots from non-IRQ context.
-static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
+///
+/// Pi 5 lab (`ipc-pi5`): `AtomicU64::fetch_add` lowers to `ldaxr`/`stlxr`; firmware left our `.bss`
+/// such that those exclusives took **EC 0x25** (data abort) at the `ldaxr`. The Omnissiah demands
+/// plain `ldr`/`str` here — stage-0 is single-core; IRQ and SVC tick paths do not interleave this counter.
+struct VolatileTickCounter(UnsafeCell<u64>);
+
+unsafe impl Sync for VolatileTickCounter {}
+
+impl VolatileTickCounter {
+    const fn new() -> Self {
+        Self(UnsafeCell::new(0))
+    }
+
+    fn ptr(&self) -> *mut u64 {
+        self.0.get()
+    }
+}
+
+static TIMER_TICKS: VolatileTickCounter = VolatileTickCounter::new();
 
 pub fn timer_tick_count() -> u64 {
-    TIMER_TICKS.load(Ordering::Relaxed)
+    unsafe { read_volatile(TIMER_TICKS.ptr()) }
 }
 
 #[repr(C, align(16))]
@@ -158,15 +178,19 @@ pub(crate) unsafe fn clear_irq_switch_request() {
     sched_irq_switch.new_sp = 0;
 }
 
-unsafe fn request_switch(from: usize, to: usize) {
+/// Returns `false` when the target has no saved context yet (`saved_sp == 0`).
+unsafe fn try_request_switch(from: usize, to: usize) -> bool {
     let old = addr_of_mut!(THREADS[from].saved_sp);
     let new_sp = THREADS[to].saved_sp;
     if new_sp == 0 {
-        return;
+        return false;
     }
     sched_irq_switch.old_saved_sp = old;
     sched_irq_switch.new_sp = new_sp;
     sched_irq_switch.do_switch = 1;
+    /* `irq_dispatch_asm_tail` loads `sched_irq_switch` with plain `ldr` — publish before return. */
+    fence(Ordering::SeqCst);
+    true
 }
 
 unsafe fn wake_sleepers(now: u64) {
@@ -190,15 +214,19 @@ unsafe fn pick_next_runnable(from: usize) -> usize {
 
 /// Timer IRQ path: rearm + wake sleepers + maybe preempt (round-robin).
 pub unsafe fn on_timer_tick() {
-    TIMER_TICKS.fetch_add(1, Ordering::Relaxed);
+    let p = TIMER_TICKS.ptr();
+    let v = read_volatile(p);
+    write_volatile(p, v.wrapping_add(1));
     clear_irq_switch_request();
     let now = time::monotonic_ns();
     wake_sleepers(now);
     let cur = CURRENT;
     let next = pick_next_runnable(cur);
     if next != cur {
-        request_switch(cur, next);
-        CURRENT = next;
+        let ok = try_request_switch(cur, next);
+        if ok {
+            CURRENT = next;
+        }
     }
 }
 
@@ -211,8 +239,7 @@ pub unsafe fn yield_current(_frame: *mut El1IrqFrame) {
     clear_irq_switch_request();
     let cur = CURRENT;
     let next = pick_next_for_syscall(cur);
-    if next != cur {
-        request_switch(cur, next);
+    if next != cur && try_request_switch(cur, next) {
         CURRENT = next;
     }
 }
@@ -229,7 +256,10 @@ pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
         THREADS[cur].state = ThreadState::Runnable;
         return;
     }
-    request_switch(cur, next);
+    if !try_request_switch(cur, next) {
+        THREADS[cur].state = ThreadState::Runnable;
+        return;
+    }
     CURRENT = next;
 }
 

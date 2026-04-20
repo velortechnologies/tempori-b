@@ -27,7 +27,8 @@ Env:
 - ``PI5_PROBE_BUILD`` — if ``1``, ``cargo build`` uses ``--features pi5-probe`` (UART spam only).
 - ``PI5_EXPECT_PROBE`` — if ``1``, pass criteria use the probe line instead of the full stage0 banner.
 - ``PI5_EXPECT_C_PROBE`` — if ``1``, pass criteria look for ``it works`` (archived ``experiments/pi-c-probe/probe.img`` on wire).
-- ``PI5_SKIP_EARLY_WIRE`` — if ``1``, do not require asm sequence ``012!34`` after relocate (default **off** for normal ``rpi5`` banner pass).
+- ``PI5_REQUIRE_EARLY_WIRE`` — if ``1``, require legacy asm ``012!34`` after relocate (off by default; kernel no longer prints it).
+- ``PI5_SKIP_EARLY_WIRE`` — if ``1``, never require early-wire (default); kept for older scripts.
 - ``PI5_DUAL_BAUD`` — if ``1``, capture at **115200 and 9600** (Ferrum UART-clock gate). Default **on**
   when probe is expected (``PI5_EXPECT_PROBE`` / ``PI5_PROBE_BUILD``); set ``PI5_DUAL_BAUD=0`` to force single baud.
 """
@@ -84,7 +85,8 @@ def main() -> int:
     expect_probe = os.environ.get("PI5_EXPECT_PROBE") == "1"
     probe_spam = expect_probe or os.environ.get("PI5_PROBE_BUILD") == "1" or expect_c
     require_early_wire = (
-        os.environ.get("PI5_SKIP_EARLY_WIRE", "").strip() != "1"
+        os.environ.get("PI5_REQUIRE_EARLY_WIRE", "").strip() == "1"
+        and os.environ.get("PI5_SKIP_EARLY_WIRE", "").strip() != "1"
         and not expect_c
         and not expect_probe
     )
@@ -129,7 +131,7 @@ def main() -> int:
         else "probe line"
         if expect_probe
         else (
-            "boot banner + EL1 + Board: rpi5 + early-wire 012!34"
+            "boot banner + EL1 + Board: rpi5 + legacy early-wire 012!34"
             if require_early_wire
             else "boot banner + EL1 + Board: rpi5"
         )

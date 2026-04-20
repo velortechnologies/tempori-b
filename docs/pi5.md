@@ -95,6 +95,29 @@ The full rite logs **SHA-256** of the raw kernel image **before** mount, verifie
 
 Bare metal only pokes PL011 MMIO; it does **not** set GPIO pinmux. If **`enable_uart=1`** is missing, firmware may leave UART TX disconnected and serial shows **zero bytes**. The flash rite logs relevant `config.txt` lines and **appends `enable_uart=1`** when no `enable_uart=` key exists (or creates `config.txt` if absent). Warnings are printed for `enable_uart=0` or `arm_64bit=0`.
 
+### `cmdline.txt` / `mode=` (meeting `ipc-pi5`)
+
+On Pi 5, firmware builds FDT `/chosen/bootargs` from the FAT **`cmdline.txt`** (unlike QEMU, where `-append` injects `bootargs`). The full rite can merge a kernel **`mode=`** token while the boot partition is mounted:
+
+- **`PI5_CMDLINE_MODE=test-ipc`** — strip any existing `mode=*` words from `cmdline.txt`, append `mode=test-ipc`, then flash the kernel as usual. Value must match `[a-z0-9-]{1,48}` (same shape as `kernel/src/boot_params.rs` modes).
+
+Serial gate for the IPC demo on real iron:
+
+- **`PI5_EXPECT_TEST_IPC=1`** — require `ipc: A start` / `ipc: B start`, no figlet regular banner, and at least **`PI5_TEST_IPC_MIN_LINES`** timestamped `sender -> receiver: n` lines (default **20**, ~20 s of B’s 1 s sleep). Use with **`PI5_SMOKE_TIMEOUT`** ≥ **35** if you rely on the script’s auto bump, or set it explicitly. **`PI5_DUAL_BAUD`** defaults **off** for this pass so the full capture window stays at 115200.
+
+Example (destructive flash ack required — see above):
+
+```bash
+export PI5_HOST=root@10.90.1.120
+export PI5_I_WILL_FLASH_SDA=1
+export PI5_CMDLINE_MODE=test-ipc
+export PI5_EXPECT_TEST_IPC=1
+# optional: export PI5_TEST_IPC_MIN_LINES=20
+just pi5-full-rite
+```
+
+Paste **`pi5-full-rite[scroll-evidence]`** plus **raw serial** into Tabularium **`rtos/meetings/ipc-pi5`** for the Inquisition record.
+
 ### UART-only probe (`pi5-probe`)
 
 For “first byte on wire” without FDT/scheduler noise:

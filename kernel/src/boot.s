@@ -113,49 +113,6 @@ boot_rp1_mux_uart_gpio14_15:
 .Lmux_done:
     ret
 
-/*
- * PL011 TX one char: `x0` = MMIO base, `w1` = ASCII (no global enable — caller gates fan-out).
- * Clobbers x0, x1, x2. Skips if base == 0.
- */
-boot_asm_putc_at:
-    cbz     x0, .Lputc_at_done
-.Lputc_at_wait:
-    ldr     w2, [x0, #0x18]      /* UARTFR */
-    tbnz    w2, #5, .Lputc_at_wait /* TXFF */
-    str     w1, [x0]             /* UARTDR */
-    dsb     sy
-.Lputc_at_done:
-    ret
-
-/*
- * Pi 5 diagnostic only (`BOOT_ASM_EARLY_FANOUT_ENABLE`): 'R' @ RP1, '4' @ legacy SoC UART
- * (wrong chip — proves the wire if firmware identity is confused).
- */
-boot_asm_diag_uart_fanout:
-    ldr     x0, =BOOT_ASM_EARLY_FANOUT_ENABLE
-    ldr     x0, [x0]
-    cbz     x0, .Lfan_done
-    ldr     x0, =BOOT_ASM_FANOUT0_BASE
-    ldr     x0, [x0]
-    mov     w1, #'R'
-    bl      boot_asm_putc_at
-    ldr     x0, =BOOT_ASM_FANOUT1_BASE
-    ldr     x0, [x0]
-    mov     w1, #'4'
-    bl      boot_asm_putc_at
-.Lfan_done:
-    ret
-
-boot_asm_uart_putc:
-    ldr     x0, =BOOT_ASM_EARLY_UART_ENABLE
-    ldr     x0, [x0]
-    cbz     x0, .Lupc_done
-    ldr     x0, =BOOT_ASM_EARLY_UART_BASE
-    ldr     x0, [x0]
-    b       boot_asm_putc_at
-.Lupc_done:
-    ret
-
 el2_drop:
     /*
      * HCR_EL2: RW (AArch64 EL1), API/APK (let EL1 use some system regs cleanly).
@@ -214,25 +171,10 @@ el2_drop:
 el1_boot:
     ldr     x30, =__stack_top
     mov     sp, x30
-    /* RP1 mux + early PL011 markers (moved from `_start` — must run at EL1 on Pi 5). */
+    /* RP1 mux (must run at EL1 on Pi 5); then Rust entry after BSS. */
     bl      boot_maybe_disable_dcache_for_mmio
     bl      boot_rp1_mux_uart_gpio14_15
-    mov     w1, #'0'
-    bl      boot_asm_uart_putc
-    mov     w1, #'1'
-    bl      boot_asm_uart_putc
-    bl      boot_asm_diag_uart_fanout
-    mov     w1, #'2'
-    bl      boot_asm_uart_putc
-    bl      boot_ferrum_bang
-
-    /* Stage 3: EL1 stack valid. */
-    mov     w1, #'3'
-    bl      boot_asm_uart_putc
     bl      boot_zero_bss
-    /* Stage 4: before Rust — last asm breadcrumb. */
-    mov     w1, #'4'
-    bl      boot_asm_uart_putc
 
     mov     x0, x19
     bl      kernel_rust_entry

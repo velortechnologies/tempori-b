@@ -31,6 +31,52 @@ def check_pi5_banner(text: str) -> str | None:
     return None
 
 
+# First line of `figlet -f speed Nucleus paratus` — must stay aligned with
+# ``kernel/res/nucleus_banner.txt`` / ``qemu-smoke.check_regular``.
+_REGULAR_BANNER_MARK = "_____   __            ______"
+
+
+def _ipc_route_line_count(text: str) -> int:
+    # Timestamped: `[secs.micros] TASK: sender -> receiver: seq`
+    return len(
+        re.findall(
+            r"^\[[^\]]+\] \d+: \d+ -> \d+: \d+\r?\n",
+            text,
+            flags=re.MULTILINE,
+        )
+    )
+
+
+def check_pi5_test_ipc(text: str) -> str | None:
+    """Lab gate for ``mode=test-ipc`` on Pi 5 serial (meeting ``ipc-pi5`` / Ferrum).
+
+    Minimum route-line count defaults to **20** (~20 s of B's 1 s sleep); override with
+    ``PI5_TEST_IPC_MIN_LINES`` for shorter smoke.
+    """
+    if err := check_common(text):
+        return err
+    if "Board: rpi5" not in text:
+        return "test-ipc: expected 'Board: rpi5' (kernel not built with RTOS_BOARD=rpi5?)"
+    if _REGULAR_BANNER_MARK in text:
+        return "test-ipc: unexpected regular-mode ASCII banner (wrong mode?)"
+    if "ipc: A start" not in text or "ipc: B start" not in text:
+        return "test-ipc: missing ipc thread banners"
+    raw = os.environ.get("PI5_TEST_IPC_MIN_LINES", "20").strip()
+    try:
+        min_lines = int(raw, 10)
+    except ValueError:
+        return f"test-ipc: invalid PI5_TEST_IPC_MIN_LINES={raw!r}"
+    if min_lines < 1:
+        return "test-ipc: PI5_TEST_IPC_MIN_LINES must be >= 1"
+    n = _ipc_route_line_count(text)
+    if n < min_lines:
+        return (
+            f"test-ipc: expected at least {min_lines} "
+            f"'sender -> receiver: n' lines, got {n}"
+        )
+    return None
+
+
 def check_pi5_probe(text: str) -> str | None:
     if "temporis pi5 probe: alive" not in text:
         return "missing probe line (image must be built with --features pi5-probe / PI5_PROBE_BUILD=1)"
@@ -45,7 +91,7 @@ def check_pi5_c_probe(text: str) -> str | None:
 
 
 def check_pi5_early_wire(text: str) -> str | None:
-    """Asm boot markers ``012!34`` after relocate — guards GPIO mux / legacy fanout regression (pi-c)."""
+    """Legacy: asm used to print ``012!34`` after relocate (pi-c). Removed from kernel; use only with old images."""
     marker = "Kernel relocated to 0x80000"
     if marker in text:
         tail = text.split(marker, 1)[-1][:12000]
@@ -58,8 +104,8 @@ def check_pi5_early_wire(text: str) -> str | None:
 
 
 def check_pi5_ferrum_bang(text: str) -> str | None:
-    """Delegates to ``check_pi5_early_wire`` (``PI5_EXPECT_FERRUM_BANG`` env name unchanged)."""
-    return check_pi5_early_wire(text)
+    """``PI5_EXPECT_FERRUM_BANG``: dual-baud capture rite; pass = same banner check as normal boot."""
+    return check_pi5_banner(text)
 
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -118,6 +164,9 @@ def dual_baud_wanted() -> bool:
     if explicit == "1":
         return True
     if explicit == "0":
+        return False
+    # Long single-boot IPC capture: dual baud halves the listen window per rate.
+    if os.environ.get("PI5_EXPECT_TEST_IPC") == "1":
         return False
     return (
         os.environ.get("PI5_EXPECT_PROBE") == "1"
