@@ -118,6 +118,32 @@ fn uart_hex_u64(label: &'static str, v: u64) {
 }
 
 /// Log then park: non-SVC EL1 sync used to spin on `wfi` with **zero** UART — Pi5 looked “hung after ready”.
+const ESR_EC_IABORT_CUR: u64 = 0x21;
+const ESR_EC_DABORT_CUR: u64 = 0x24;
+/// QEMU `virt` + cortex-a72 sometimes presents this EC for the same EL1 load abort path.
+const ESR_EC_DABORT_LOWER: u64 = 0x25;
+
+fn sync_abort_ec_name(ec: u64) -> &'static str {
+    match ec {
+        ESR_EC_SVC_A64 => "SVC AArch64",
+        ESR_EC_IABORT_CUR => "Instruction Abort (current EL)",
+        ESR_EC_DABORT_CUR => "Data Abort (current EL)",
+        ESR_EC_DABORT_LOWER => "Data Abort (lower EL / EC variant)",
+        _ => "EL1 sync (see ESR.EC)",
+    }
+}
+
+fn dfsc_name(dfsc: u64) -> &'static str {
+    match dfsc {
+        0x00 | 0x01 | 0x03 => "Address size fault",
+        0x04..=0x07 => "Translation fault",
+        0x09 | 0x0b | 0x0d | 0x0f => "Access flag fault",
+        0x0c => "Alignment fault",
+        0x10..=0x13 | 0x14..=0x17 | 0x18..=0x1b | 0x1c..=0x1f => "Permission fault",
+        _ => "DFSC (ARM DDI0487)",
+    }
+}
+
 fn report_el1_sync_abort(esr: u64, ec: u64) {
     let elr: u64;
     let far: u64;
@@ -129,10 +155,26 @@ fn report_el1_sync_abort(esr: u64, ec: u64) {
     kernel::bsp::uart::puts(" ec=0x");
     kernel::bsp::uart::hex_nibble((ec >> 4) as u8);
     kernel::bsp::uart::hex_nibble((ec & 0xf) as u8);
+    kernel::bsp::uart::puts(" (");
+    kernel::bsp::uart::puts(sync_abort_ec_name(ec));
+    kernel::bsp::uart::puts(")\n");
     uart_hex_u64(" esr=", esr);
     uart_hex_u64(" elr=", elr);
     uart_hex_u64(" far=", far);
-    kernel::bsp::uart::puts("\n");
+    if ec == ESR_EC_DABORT_CUR || ec == ESR_EC_DABORT_LOWER || ec == ESR_EC_IABORT_CUR {
+        let iss = esr & 0x01ff_ffff;
+        let dfsc = iss & 0x3f;
+        kernel::bsp::uart::puts(" iss=");
+        uart_hex_u64("", iss);
+        kernel::bsp::uart::puts(" dfsc=");
+        kernel::bsp::uart::hex_nibble((dfsc >> 4) as u8);
+        kernel::bsp::uart::hex_nibble((dfsc & 0xf) as u8);
+        kernel::bsp::uart::puts(" (");
+        kernel::bsp::uart::puts(dfsc_name(dfsc));
+        kernel::bsp::uart::puts(")\n");
+    } else {
+        kernel::bsp::uart::puts("\n");
+    }
     loop {
         unsafe {
             asm!("wfi", options(nomem, nostack));
@@ -204,7 +246,17 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
 
     #[cfg(not(feature = "pi5-probe"))]
     {
+        unsafe {
+            /*
+             * `bsp::init_mmu_el1_identity` → `bsp::qemu_virt::mmu`: `dsb sy`/`isb`, `TCR_EL1.EPD1`, `TTBR0`→L1, `tlbi vmalle1`,
+             * then `SCTLR_EL1.M` (PC stays identity-mapped). PL011 is mapped as device memory before
+             * `boot_init` touches DR/FR (`mmu-a` region table).
+             */
+            kernel::bsp::init_mmu_el1_identity();
+        }
         kernel::bsp::uart::boot_init(dtb);
+        #[cfg(board = "qemu_virt")]
+        kernel::bsp::uart::puts("temporis stage0: mmu-a: EL1 stage-1 MMU on (identity PA==VA)\n");
 
         let mut boot_buf = [0u8; 512];
         let bootargs = if let Some(n) = unsafe { copy_chosen_bootargs(dtb, &mut boot_buf) } {
@@ -237,6 +289,20 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         kernel::bsp::uart::puts("temporis stage0: CurrentEL=");
         kernel::bsp::uart::hex_nibble(el as u8);
         kernel::bsp::uart::puts(" (expect 1 == EL1)\n");
+
+        if boot_mode == BootMode::TestMmuFault {
+            kernel::bsp::uart::puts(
+                "mmu-a: deliberate unmapped VA read (expect translation fault + DFSC)\n",
+            );
+            unsafe {
+                core::ptr::read_volatile(0x5000_0000u64 as *const u64);
+            }
+            loop {
+                unsafe {
+                    asm!("wfi", options(nomem, nostack));
+                }
+            }
+        }
 
         if boot_mode == BootMode::Regular {
             kernel::bsp::uart::puts(NUCLEUS_PARATUS_ASCII);

@@ -15,7 +15,7 @@
 
 - **Bare-metal ELF** on `virt`: QEMU places the generated DTB at **RAM start `0x4000_0000`** (see [QEMU virt — bare-metal](https://www.qemu.org/docs/master/system/arm/virt.html#hardware-configuration-information-for-bare-metal-programming)); `x0` is **not** relied on. `boot.s` still saves `x0` into `x19` for Linux-style boot if a future loader passes a pointer.
 - Rust reads `/chosen/bootargs` via a **small big-endian FDT walker** (`kernel/src/fdt.rs`), then parses **`mode=`** in `kernel/src/boot_params.rs` (host unit tests cover the parser).
-- **Modes:** `mode=regular` (default if missing/invalid) — static **ASCII figlet** banner (`figlet -f speed Nucleus paratus`, source `kernel/res/nucleus_banner.txt`); `mode=test-timer` — **``.`** per logical timer tick from **idle** (not IRQ); `mode=test-scheduler` — A/B/`T=<ms>ms` demo threads.
+- **Modes:** `mode=regular` (default if missing/invalid) — static **ASCII figlet** banner (`figlet -f speed Nucleus paratus`, source `kernel/res/nucleus_banner.txt`); `mode=test-timer` — **``.`** per logical timer tick from **idle** (not IRQ); `mode=test-scheduler` — A/B/`T=<ms>ms` demo threads; `mode=test-mmu-fault` — MMU abort diagnostic path (QEMU `virt`, stage 1A).
 - QEMU: pass e.g. **`-append 'mode=test-scheduler'`** (merged into DTB `bootargs`; other tokens such as `console=…` are ignored except for optional diagnostics).
 
 ## Boot (EL2 → EL1)
@@ -60,8 +60,12 @@ PPI **30** is the **non-secure physical timer**. **FIQ + SP_ELx** (`0x300`) uses
 
 ## Proof of work
 
-Serial boot lines use the **`temporis stage0:`** prefix (see `kernel/src/main.rs`). `scripts/qemu-smoke.py` runs **three** QEMU captures:
+Serial boot lines use the **`temporis stage0:`** prefix (see `kernel/src/main.rs`). On **QEMU `virt`**, the kernel also prints **`mmu-a: EL1 stage-1 MMU on (identity PA==VA)`** after the PL011 is live (stage 1A — see `docs/stage-1a-mmu.md`).
+
+`scripts/qemu-smoke.py` runs **five** QEMU captures:
 
 1. **No `-append`:** ASCII **Nucleus paratus** banner (first figlet line `_____   __            ______`), **no** `A\n`/`B\n`.
 2. **`-append 'mode=test-scheduler'`:** boot banner, **no** regular ASCII banner, **multiple `A\n`/`B\n`**, **≥2** `T=<ms>ms` with **strictly increasing** `ms`.
 3. **`-append 'mode=test-timer'`:** **no** regular ASCII banner, **several `.`** on serial, **no** A/B scheduler lines.
+4. **`-append 'mode=test-ipc'`:** IPC demo lines (unchanged contract).
+5. **`-append 'mode=test-mmu-fault'`:** boot banner + `CurrentEL=1` + deliberate unmapped read; serial must show **Data Abort** diagnostics (`dfsc=` / translation fault text) — **no** `] 0: ready` (scheduler not started).

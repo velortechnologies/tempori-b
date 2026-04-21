@@ -8,6 +8,8 @@ pub enum BootMode {
     TestTimer = 1,
     TestScheduler = 2,
     TestIpc = 3,
+    /// Deliberate unmapped VA load after boot — validates EL1 abort diagnostics (`mmu-a` smoke).
+    TestMmuFault = 4,
 }
 
 /// Outcome of parsing bootargs (for UART diagnostics + tests).
@@ -122,6 +124,7 @@ pub fn parse_boot_mode_from_bootargs(input: &[u8]) -> BootArgsParse {
                 b"test-timer" => BootMode::TestTimer,
                 b"test-scheduler" => BootMode::TestScheduler,
                 b"test-ipc" => BootMode::TestIpc,
+                b"test-mmu-fault" => BootMode::TestMmuFault,
                 _ => {
                     diag = Some("bootargs: unknown mode value\n");
                     BootMode::Regular
@@ -169,6 +172,12 @@ mod tests {
     fn mode_test_ipc() {
         let p = parse_boot_mode_from_bootargs(b"mode=test-ipc");
         assert_eq!(p.mode(), BootMode::TestIpc);
+    }
+
+    #[test]
+    fn mode_test_mmu_fault() {
+        let p = parse_boot_mode_from_bootargs(b"mode=test-mmu-fault");
+        assert_eq!(p.mode(), BootMode::TestMmuFault);
     }
 
     #[test]

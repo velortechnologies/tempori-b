@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Boot `kernel` under QEMU `virt`, capture serial: four `-append` modes per forge consensus.
+"""Boot `kernel` under QEMU `virt`, capture serial: five `-append` modes per forge consensus.
 
 - **regular** (no `-append`): static figlet-speed ASCII banner (see `kernel/res/nucleus_banner.txt`), no A/B scheduler demo lines.
 - **test-scheduler**: boot + A/B threads + monotonic `T=<ms>ms` (strictly increasing ms).
 - **test-timer**: multiple `.` from non-IRQ idle path.
 - **test-ipc**: kernel-brokered IPC demo (infinite A↔B ping-pong; timestamped route lines).
+- **test-mmu-fault**: deliberate unmapped read after MMU enable; expect Data Abort + DFSC on serial.
 
 Without `qemu-system-aarch64` on PATH (or `QEMU_AARCH64`), exits 0 with a warning so host-only
 workflows still pass; set `STRICT_QEMU=1` to fail hard if QEMU is missing.
@@ -145,6 +146,24 @@ def check_test_ipc(text: str) -> str | None:
     return None
 
 
+def check_test_mmu_fault(text: str) -> str | None:
+    if "temporis stage0: boot OK" not in text:
+        return "test-mmu-fault: missing boot banner"
+    if not re.search(r"CurrentEL=1\b", text):
+        return "test-mmu-fault: missing EL1 CurrentEL line"
+    if "] 0: ready" in text:
+        return "test-mmu-fault: scheduler should not start in this mode"
+    if "mmu-a: deliberate unmapped VA read" not in text:
+        return "test-mmu-fault: missing deliberate-fault banner"
+    if "Data Abort" not in text:
+        return "test-mmu-fault: missing Data Abort classification"
+    if "dfsc=" not in text:
+        return "test-mmu-fault: missing DFSC field"
+    if "Translation fault" not in text:
+        return "test-mmu-fault: expected translation fault DFSC decode"
+    return None
+
+
 def main() -> int:
     root = repo_root()
     use_release = os.environ.get("QEMU_SMOKE_DEBUG_KERNEL", "").strip() != "1"
@@ -181,6 +200,7 @@ def main() -> int:
         ("test-scheduler", "mode=test-scheduler", check_test_scheduler),
         ("test-timer", "mode=test-timer", check_test_timer),
         ("test-ipc", "mode=test-ipc", check_test_ipc),
+        ("test-mmu-fault", "mode=test-mmu-fault", check_test_mmu_fault),
     ]
 
     for name, append, check in scenarios:
@@ -191,7 +211,9 @@ def main() -> int:
             print(text[-4000:], file=sys.stderr)
             return 1
 
-    print("qemu-smoke: ok (regular + test-scheduler + test-timer + test-ipc)")
+    print(
+        "qemu-smoke: ok (regular + test-scheduler + test-timer + test-ipc + test-mmu-fault)"
+    )
     return 0
 
 

@@ -18,7 +18,7 @@ tithe is **small modules, explicit invariants, verified output** — not cargo-c
 - IRQ path saves/restores **GPRs `x0–x30`**, **`ELR_EL1`**, **`SPSR_EL1`** (see `kernel/src/vectors.s`).
 - **FP/SIMD are explicitly out of scope** — document before widening exception frames.
 - GIC: **EOImode split** — handler does **`ICC_EOIR1_EL1`** then **`ICC_DIR_EL1`** for the ACKed INTID.
-- No MMU, SMP, user mode, or allocator. **Kernel-only** round-robin scheduler + `svc` sleep/yield (see `docs/stage-0.md`).
+- **MMU (QEMU `virt` only, stage 1A):** identity EL1 stage-1 map before UART/DTB (`kernel/src/bsp/qemu_virt/mmu.rs`, `bsp::init_mmu_el1_identity`); see `docs/stage-1a-mmu.md`. No per-task VM, SMP, user mode, or allocator. **Kernel-only** round-robin scheduler + `svc` sleep/yield (see `docs/stage-0.md`).
 
 ## Build / test
 

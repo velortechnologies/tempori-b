@@ -80,6 +80,7 @@ pub fn kernel_boot_mode() -> BootMode {
         1 => BootMode::TestTimer,
         2 => BootMode::TestScheduler,
         3 => BootMode::TestIpc,
+        4 => BootMode::TestMmuFault,
         _ => BootMode::Regular,
     }
 }
@@ -98,6 +99,7 @@ mod tests {
         assert_eq!(KERNEL_LINK_ADDR, 0x4010_0000);
         assert_eq!(UART_IBRD, 1);
         assert_eq!(UART_FBRD, 0);
+        assert_eq!(crate::bsp::DTB_RAM_BASE, crate::QEMU_VIRT_DTB_RAM_BASE);
     }
 
     #[test]
