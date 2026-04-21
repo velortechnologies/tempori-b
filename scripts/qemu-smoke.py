@@ -27,6 +27,13 @@ from pathlib import Path
 from qemu_common import find_qemu, kernel_elf, qemu_machine, repo_root
 
 
+def scenario_timeout(default: float, scenario_name: str) -> float:
+    """Hard-realtime harnesses need more wall-clock under TCG than the default smoke budget."""
+    if "hard-realtime" in scenario_name:
+        return max(default, 90.0)
+    return default
+
+
 def run_capture(
     qemu: str,
     kernel: Path,
@@ -146,6 +153,34 @@ def check_test_ipc(text: str) -> str | None:
     return None
 
 
+def check_test_hard_realtime_smoke(text: str) -> str | None:
+    if err := check_common(text):
+        return err
+    if REGULAR_BANNER_MARK in text:
+        return "test-hard-realtime-smoke: unexpected regular-mode ASCII banner"
+    if "rt: sleeper suites complete" not in text:
+        return "test-hard-realtime-smoke: missing completion banner"
+    if text.count("rt: summary phase=") < 2:
+        return "test-hard-realtime-smoke: expected idle + yield-storm summaries"
+    if "VERDICT: SMOKE_OK" not in text:
+        return "test-hard-realtime-smoke: missing QEMU smoke verdict"
+    return None
+
+
+def check_test_hard_realtime_ipc(text: str) -> str | None:
+    if err := check_common(text):
+        return err
+    if REGULAR_BANNER_MARK in text:
+        return "test-hard-realtime-ipc: unexpected regular-mode ASCII banner"
+    if "rt: summary phase=ipc-handoff" not in text:
+        return "test-hard-realtime-ipc: missing ipc-handoff summary"
+    if "VERDICT: SMOKE_OK" not in text:
+        return "test-hard-realtime-ipc: missing QEMU smoke verdict"
+    if "rt: ipc receiver finished" not in text:
+        return "test-hard-realtime-ipc: missing receiver completion line"
+    return None
+
+
 def check_test_mmu_fault(text: str) -> str | None:
     if "temporis stage0: boot OK" not in text:
         return "test-mmu-fault: missing boot banner"
@@ -192,7 +227,7 @@ def main() -> int:
         print(f"qemu-smoke: kernel binary missing: {kernel}", file=sys.stderr)
         return 1
 
-    timeout = float(os.environ.get("QEMU_SMOKE_TIMEOUT", "12"))
+    default_timeout = float(os.environ.get("QEMU_SMOKE_TIMEOUT", "12"))
     machine = qemu_machine()
 
     scenarios: list[tuple[str, str | None, Callable[[str], str | None]]] = [
@@ -200,10 +235,13 @@ def main() -> int:
         ("test-scheduler", "mode=test-scheduler", check_test_scheduler),
         ("test-timer", "mode=test-timer", check_test_timer),
         ("test-ipc", "mode=test-ipc", check_test_ipc),
+        ("test-hard-realtime-smoke", "mode=test-hard-realtime-smoke", check_test_hard_realtime_smoke),
+        ("test-hard-realtime-ipc", "mode=test-hard-realtime-ipc", check_test_hard_realtime_ipc),
         ("test-mmu-fault", "mode=test-mmu-fault", check_test_mmu_fault),
     ]
 
     for name, append, check in scenarios:
+        timeout = scenario_timeout(default_timeout, name)
         text = run_capture(qemu, kernel, machine, timeout, append)
         err = check(text)
         if err is not None:
@@ -212,7 +250,8 @@ def main() -> int:
             return 1
 
     print(
-        "qemu-smoke: ok (regular + test-scheduler + test-timer + test-ipc + test-mmu-fault)"
+        "qemu-smoke: ok (regular + test-scheduler + test-timer + test-ipc + "
+        "test-hard-realtime-smoke + test-hard-realtime-ipc + test-mmu-fault)"
     )
     return 0
 

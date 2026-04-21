@@ -47,6 +47,42 @@ def _ipc_route_line_count(text: str) -> int:
     )
 
 
+def check_pi5_test_hard_realtime_smoke(text: str) -> str | None:
+    """Lab gate for ``mode=test-hard-realtime-smoke`` (`rt-1-metrics-and-claims` harness)."""
+    if err := check_pi5_banner(text):
+        return err
+    if _REGULAR_BANNER_MARK in text:
+        return "test-hard-realtime-smoke: unexpected regular-mode ASCII banner"
+    if "] 0: ready" not in text:
+        return "test-hard-realtime-smoke: missing scheduler ready line (] 0: ready)"
+    if "rt: sleeper suites complete" not in text:
+        return "test-hard-realtime-smoke: missing harness completion line"
+    if "rt: summary phase=idle" not in text:
+        return "test-hard-realtime-smoke: missing idle summary"
+    if "rt: summary phase=yield-storm" not in text:
+        return "test-hard-realtime-smoke: missing yield-storm summary"
+    if "VERDICT:" not in text:
+        return "test-hard-realtime-smoke: missing VERDICT line"
+    return None
+
+
+def check_pi5_test_hard_realtime_ipc(text: str) -> str | None:
+    """Lab gate for ``mode=test-hard-realtime-ipc`` (IPC handoff latency harness)."""
+    if err := check_pi5_banner(text):
+        return err
+    if _REGULAR_BANNER_MARK in text:
+        return "test-hard-realtime-ipc: unexpected regular-mode ASCII banner"
+    if "] 0: ready" not in text:
+        return "test-hard-realtime-ipc: missing scheduler ready line (] 0: ready)"
+    if "rt: summary phase=ipc-handoff" not in text:
+        return "test-hard-realtime-ipc: missing ipc-handoff summary"
+    if "rt: ipc receiver finished" not in text:
+        return "test-hard-realtime-ipc: missing receiver completion line"
+    if "VERDICT:" not in text:
+        return "test-hard-realtime-ipc: missing VERDICT line"
+    return None
+
+
 def check_pi5_test_ipc(text: str) -> str | None:
     """Lab gate for ``mode=test-ipc`` on Pi 5 serial (meeting ``ipc-pi5`` / Ferrum).
 
@@ -167,6 +203,10 @@ def dual_baud_wanted() -> bool:
         return False
     # Long single-boot IPC capture: dual baud halves the listen window per rate.
     if os.environ.get("PI5_EXPECT_TEST_IPC") == "1":
+        return False
+    if os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_SMOKE") == "1":
+        return False
+    if os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_IPC") == "1":
         return False
     return (
         os.environ.get("PI5_EXPECT_PROBE") == "1"

@@ -5,7 +5,9 @@
 #[cfg(all(feature = "pi5-probe", board = "qemu_virt"))]
 compile_error!("pi5-probe requires RTOS_BOARD=rpi5 (bare-metal PL011 probe, not QEMU virt).");
 
+mod arch_timer;
 mod asm;
+mod hard_realtime;
 mod logging;
 mod sched;
 mod time;
@@ -66,27 +68,6 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     }
 }
 
-mod timer {
-    use core::arch::asm;
-
-    const TICKS: u32 = 0x10_000;
-
-    /// Single periodic rearms (`CNTP_TVAL_EL0`); used from init and from the IRQ path.
-    pub fn rearm_periodic() {
-        let ticks = u64::from(TICKS);
-        unsafe {
-            asm!(
-                "msr CNTP_CTL_EL0, xzr",
-                "msr CNTP_TVAL_EL0, {ticks}",
-                "mov w0, #1",
-                "msr CNTP_CTL_EL0, x0",
-                ticks = in(reg) ticks,
-                options(nostack),
-            );
-        }
-    }
-}
-
 /// GIC ACK/EOI + arch-timer rearm + scheduler tick (no UART in the IRQ path).
 #[unsafe(no_mangle)]
 pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
@@ -98,8 +79,8 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
         return;
     }
     if id == PPI_ARCH_TIMER {
-        timer::rearm_periodic();
         unsafe { sched::on_timer_tick() };
+        arch_timer::rearm();
     }
     kernel::bsp::gic::eoir1(id);
     kernel::bsp::gic::dir(id);
@@ -205,8 +186,8 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
             }
             2 => {
                 /* QEMU TCG: ISTATUS may assert without IRQ/FIQ; idle mirrors the old CNTP poll path. */
-                timer::rearm_periodic();
                 sched::on_timer_tick();
+                arch_timer::rearm();
             }
             3 => {
                 let ptr = (*frame).gpr[0] as *const kernel::ipc::Message;
@@ -309,8 +290,8 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         }
 
         kernel::bsp::gic::init();
-        timer::rearm_periodic();
         unsafe { sched::init(boot_mode) };
+        arch_timer::rearm();
         logging::task_puts(kernel::ipc::TaskId::new(0).unwrap(), "ready\n");
         unsafe {
             /* Kernel stack must use SP_EL1 for IRQ SPx vectors (offset 0x280). */
@@ -448,7 +429,7 @@ fn idle_thread_main() -> ! {
                 printed_ticks += 1;
             }
         }
-        /* Throttle: full `svc` every tick would melt the emulator; `rearm_periodic` keeps IRQs sane when they do fire. */
+        /* Throttle: full `svc` every tick would melt the emulator; `arch_timer::rearm` keeps IRQs sane when they do fire. */
         n = n.wrapping_add(1);
         if n.is_multiple_of(64) {
             unsafe {

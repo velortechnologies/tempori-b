@@ -27,6 +27,9 @@ Env:
 - ``PI5_PROBE_BUILD`` — if ``1``, ``cargo build`` uses ``--features pi5-probe`` (UART spam only).
 - ``PI5_EXPECT_PROBE`` — if ``1``, pass criteria use the probe line instead of the full stage0 banner.
 - ``PI5_EXPECT_C_PROBE`` — if ``1``, pass criteria look for ``it works`` (archived ``experiments/pi-c-probe/probe.img`` on wire).
+- ``PI5_EXPECT_TEST_HARD_REALTIME_SMOKE`` / ``PI5_EXPECT_TEST_HARD_REALTIME_IPC`` — if ``1``, require
+  the corresponding ``mode=`` harness output on serial (raise ``PI5_SMOKE_TIMEOUT`` if needed; flash
+  with ``PI5_CMDLINE_MODE=…`` via ``pi5-full-rite``).
 - ``PI5_REQUIRE_EARLY_WIRE`` — if ``1``, require legacy asm ``012!34`` after relocate (off by default; kernel no longer prints it).
 - ``PI5_SKIP_EARLY_WIRE`` — if ``1``, never require early-wire (default); kept for older scripts.
 - ``PI5_DUAL_BAUD`` — if ``1``, capture at **115200 and 9600** (Ferrum UART-clock gate). Default **on**
@@ -48,6 +51,8 @@ from pi5_common import (
     check_pi5_c_probe,
     check_pi5_early_wire,
     check_pi5_probe,
+    check_pi5_test_hard_realtime_ipc,
+    check_pi5_test_hard_realtime_smoke,
     dual_baud_wanted,
     maybe_build_rpi5,
     parse_ssh_opts,
@@ -59,6 +64,10 @@ def main() -> int:
     serial_path = os.environ.get("PI5_SERIAL", "/dev/ttyUSB0")
     strict = os.environ.get("STRICT_PI5") == "1"
     timeout = float(os.environ.get("PI5_SMOKE_TIMEOUT", "20"))
+    expect_rt_smoke = os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_SMOKE") == "1"
+    expect_rt_ipc = os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_IPC") == "1"
+    if expect_rt_smoke or expect_rt_ipc:
+        timeout = max(timeout, 120.0)
     host = os.environ.get("PI5_HOST", "").strip()
     ssh_extra = parse_ssh_opts(os.environ.get("PI5_SSH_OPTS", ""))
 
@@ -89,6 +98,8 @@ def main() -> int:
         and os.environ.get("PI5_SKIP_EARLY_WIRE", "").strip() != "1"
         and not expect_c
         and not expect_probe
+        and not expect_rt_smoke
+        and not expect_rt_ipc
     )
     dual = dual_baud_wanted()
     devboard_reset = os.environ.get("PI5_DEVBOARD_RESET") == "1"
@@ -115,6 +126,10 @@ def main() -> int:
         err = check_pi5_c_probe(text)
     elif expect_probe:
         err = check_pi5_probe(text)
+    elif expect_rt_smoke:
+        err = check_pi5_test_hard_realtime_smoke(text)
+    elif expect_rt_ipc:
+        err = check_pi5_test_hard_realtime_ipc(text)
     else:
         err = check_pi5_banner(text)
         if err is None and require_early_wire:
@@ -131,9 +146,15 @@ def main() -> int:
         else "probe line"
         if expect_probe
         else (
-            "boot banner + EL1 + Board: rpi5 + legacy early-wire 012!34"
-            if require_early_wire
-            else "boot banner + EL1 + Board: rpi5"
+            "test-hard-realtime-smoke harness"
+            if expect_rt_smoke
+            else "test-hard-realtime-ipc harness"
+            if expect_rt_ipc
+            else (
+                "boot banner + EL1 + Board: rpi5 + legacy early-wire 012!34"
+                if require_early_wire
+                else "boot banner + EL1 + Board: rpi5"
+            )
         )
     )
     print(f"pi5-smoke: ok ({mode}; {tail})")

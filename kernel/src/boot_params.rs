@@ -10,6 +10,12 @@ pub enum BootMode {
     TestIpc = 3,
     /// Deliberate unmapped VA load after boot — validates EL1 abort diagnostics (`mmu-a` smoke).
     TestMmuFault = 4,
+    /// `rt-1-metrics-and-claims`: 10k idle + 10k yield-storm microsleep harness (summary + histogram).
+    TestHardRealtimeSmoke = 5,
+    /// Pi 5 acceptance ladder: 100k idle + 100k yield-storm (verdict on `rpi5` only).
+    TestHardRealtime = 6,
+    /// IPC handoff latency (100k on Pi, 2k on QEMU smoke).
+    TestHardRealtimeIpc = 7,
 }
 
 /// Outcome of parsing bootargs (for UART diagnostics + tests).
@@ -125,6 +131,9 @@ pub fn parse_boot_mode_from_bootargs(input: &[u8]) -> BootArgsParse {
                 b"test-scheduler" => BootMode::TestScheduler,
                 b"test-ipc" => BootMode::TestIpc,
                 b"test-mmu-fault" => BootMode::TestMmuFault,
+                b"test-hard-realtime-smoke" => BootMode::TestHardRealtimeSmoke,
+                b"test-hard-realtime" => BootMode::TestHardRealtime,
+                b"test-hard-realtime-ipc" => BootMode::TestHardRealtimeIpc,
                 _ => {
                     diag = Some("bootargs: unknown mode value\n");
                     BootMode::Regular
@@ -178,6 +187,24 @@ mod tests {
     fn mode_test_mmu_fault() {
         let p = parse_boot_mode_from_bootargs(b"mode=test-mmu-fault");
         assert_eq!(p.mode(), BootMode::TestMmuFault);
+    }
+
+    #[test]
+    fn mode_test_hard_realtime_smoke() {
+        let p = parse_boot_mode_from_bootargs(b"mode=test-hard-realtime-smoke");
+        assert_eq!(p.mode(), BootMode::TestHardRealtimeSmoke);
+    }
+
+    #[test]
+    fn mode_test_hard_realtime() {
+        let p = parse_boot_mode_from_bootargs(b"mode=test-hard-realtime");
+        assert_eq!(p.mode(), BootMode::TestHardRealtime);
+    }
+
+    #[test]
+    fn mode_test_hard_realtime_ipc() {
+        let p = parse_boot_mode_from_bootargs(b"mode=test-hard-realtime-ipc");
+        assert_eq!(p.mode(), BootMode::TestHardRealtimeIpc);
     }
 
     #[test]

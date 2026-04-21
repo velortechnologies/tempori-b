@@ -23,6 +23,18 @@ pi5-full-rite:
 pi5-full-rite-ipc:
     PI5_CMDLINE_MODE=test-ipc PI5_EXPECT_TEST_IPC=1 python3 scripts/pi5-full-rite.py
 
+# Pi 5 + `rt-1-metrics-and-claims`: flash + cmdline + serial gate for microsleep harness (destructive on mgmt host).
+pi5-full-rite-rt-smoke:
+    PI5_CMDLINE_MODE=test-hard-realtime-smoke PI5_EXPECT_TEST_HARD_REALTIME_SMOKE=1 python3 scripts/pi5-full-rite.py
+
+# Same, IPC handoff latency harness only (`mode=test-hard-realtime-ipc`).
+pi5-full-rite-rt-ipc:
+    PI5_CMDLINE_MODE=test-hard-realtime-ipc PI5_EXPECT_TEST_HARD_REALTIME_IPC=1 python3 scripts/pi5-full-rite.py
+
+# Serial-only: expect harness output (board must already boot that `mode=`; long capture).
+test-pi5-rt-smoke:
+    PI5_EXPECT_TEST_HARD_REALTIME_SMOKE=1 python3 scripts/pi5-smoke.py
+
 # Same flash rite as `pi5-full-rite`, but always rebuilds the rpi5 kernel first (`PI5_NO_BUILD=1` for the script). `PI5_RELEASE=1` or `RTOS_KERNEL_RELEASE=1` → `cargo build --release` (matches script ELF path). For `PI5_PROBE_BUILD` / `PI5_IMG`, use `pi5-full-rite` so the script runs `cargo` with the right flags.
 flash-devboard:
     #!/usr/bin/env bash

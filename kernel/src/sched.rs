@@ -20,6 +20,8 @@ use core::sync::atomic::{Ordering, fence};
 use core::arch::asm;
 
 use crate::El1IrqFrame;
+use crate::arch_timer;
+use crate::hard_realtime;
 use crate::logging;
 use crate::time;
 use kernel::BootMode;
@@ -112,6 +114,48 @@ pub fn timer_tick_count() -> u64 {
     unsafe { read_volatile(TIMER_TICKS.ptr()) }
 }
 
+/// Earliest `wake_at` among sleeping threads (`None` if no finite sleepers).
+#[must_use]
+pub fn earliest_sleep_deadline_ns() -> Option<u64> {
+    unsafe {
+        let mut best: Option<u64> = None;
+        for i in 0..MAX_THREADS {
+            let t = &raw mut THREADS[i];
+            if (*t).state != ThreadState::Sleeping {
+                continue;
+            }
+            let w = (*t).wake_at;
+            if w == u64::MAX {
+                continue;
+            }
+            best = Some(match best {
+                None => w,
+                Some(b) => b.min(w),
+            });
+        }
+        best
+    }
+}
+
+/// Enable or park yield-storm helper threads (2 and 3) for hard-realtime harness phases.
+///
+/// # Safety
+/// Call from the benchmark driver (thread 1) between phases, not while threads 2/3 are executing
+/// this driver's stack assumptions — stage-0 is cooperative enough if the driver runs alone after
+/// parking (idle phase: storm threads are parked before they were ever run).
+pub unsafe fn rt_set_yield_storm_active(active: bool) {
+    if active {
+        THREADS[2].state = ThreadState::Runnable;
+        THREADS[3].state = ThreadState::Runnable;
+    } else {
+        THREADS[2].state = ThreadState::Sleeping;
+        THREADS[2].wake_at = u64::MAX;
+        THREADS[3].state = ThreadState::Sleeping;
+        THREADS[3].wake_at = u64::MAX;
+    }
+    arch_timer::rearm();
+}
+
 #[repr(C, align(16))]
 struct Stack8k([u8; 8192]);
 
@@ -154,6 +198,35 @@ pub unsafe fn init(boot_mode: BootMode) {
         let stack_b = addr_of_mut!(STACK_B) as *const u8;
         let ep_a = thread_ipc_a_main as usize;
         let ep_b = thread_ipc_b_main as usize;
+        THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
+        THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
+        THREADS[1].state = ThreadState::Runnable;
+        THREADS[2].state = ThreadState::Runnable;
+        THREADS[3].saved_sp = 0;
+        THREADS[3].state = ThreadState::Sleeping;
+        THREADS[3].wake_at = u64::MAX;
+    } else if matches!(
+        boot_mode,
+        BootMode::TestHardRealtimeSmoke | BootMode::TestHardRealtime
+    ) {
+        let stack_a = addr_of_mut!(STACK_A) as *const u8;
+        let stack_b = addr_of_mut!(STACK_B) as *const u8;
+        let stack_c = addr_of_mut!(STACK_C) as *const u8;
+        let ep_rt = hard_realtime::thread_rt_main as usize;
+        let ep_storm = hard_realtime::thread_yield_storm as usize;
+        THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_rt);
+        THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_storm);
+        THREADS[3].saved_sp = push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_storm);
+        THREADS[1].state = ThreadState::Runnable;
+        THREADS[2].state = ThreadState::Sleeping;
+        THREADS[2].wake_at = u64::MAX;
+        THREADS[3].state = ThreadState::Sleeping;
+        THREADS[3].wake_at = u64::MAX;
+    } else if boot_mode == BootMode::TestHardRealtimeIpc {
+        let stack_a = addr_of_mut!(STACK_A) as *const u8;
+        let stack_b = addr_of_mut!(STACK_B) as *const u8;
+        let ep_a = hard_realtime::thread_rt_ipc_a_main as usize;
+        let ep_b = hard_realtime::thread_rt_ipc_b_main as usize;
         THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
         THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
         THREADS[1].state = ThreadState::Runnable;
@@ -254,13 +327,16 @@ pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
     if next == cur {
         /* Only self runnable — should not happen while idle exists; spin until timer wakes others. */
         THREADS[cur].state = ThreadState::Runnable;
+        arch_timer::rearm();
         return;
     }
     if !try_request_switch(cur, next) {
         THREADS[cur].state = ThreadState::Runnable;
+        arch_timer::rearm();
         return;
     }
     CURRENT = next;
+    arch_timer::rearm();
 }
 
 #[unsafe(no_mangle)]

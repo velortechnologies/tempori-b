@@ -48,6 +48,9 @@ Env:
 - ``PI5_EXPECT_TEST_IPC=1`` — serial pass requires IPC demo lines (not the figlet banner); default
   ``PI5_TEST_IPC_MIN_LINES=20``. Implies single baud unless ``PI5_DUAL_BAUD=1``. Suggest
   ``PI5_SMOKE_TIMEOUT=35`` or higher so ~25 s of IPC fits the capture window.
+- ``PI5_EXPECT_TEST_HARD_REALTIME_SMOKE=1`` / ``PI5_EXPECT_TEST_HARD_REALTIME_IPC=1`` — serial pass
+  requires the ``rt-1`` harness markers; use with ``PI5_CMDLINE_MODE=test-hard-realtime-smoke`` or
+  ``…-ipc``. Suggest ``PI5_SMOKE_TIMEOUT=120`` (script raises toward 120s when unset lower).
 - When **not** mirroring: if the **other** standard slot (``kernel_2712.img`` / ``kernel8.img``) still exists
   with a **different** sha256 than the flashed image, the rite prints a **WARNING** (e.g. Linux left in sibling
   slot while firmware loads the primary target).
@@ -72,6 +75,8 @@ from pi5_common import (
     check_pi5_c_probe,
     check_pi5_ferrum_bang,
     check_pi5_probe,
+    check_pi5_test_hard_realtime_ipc,
+    check_pi5_test_hard_realtime_smoke,
     check_pi5_test_ipc,
     dual_baud_wanted,
     find_objcopy,
@@ -120,6 +125,8 @@ def main() -> int:
     ssh_extra = parse_ssh_opts(os.environ.get("PI5_SSH_OPTS", ""))
     skip_flash = os.environ.get("PI5_SKIP_FLASH") == "1"
     expect_ipc = os.environ.get("PI5_EXPECT_TEST_IPC") == "1"
+    expect_rt_smoke = os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_SMOKE") == "1"
+    expect_rt_ipc = os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_IPC") == "1"
     cmdline_mode = os.environ.get("PI5_CMDLINE_MODE", "").strip()
     strip_cmdline_mode = os.environ.get("PI5_STRIP_CMDLINE_MODE", "").strip() == "1"
     timeout = float(os.environ.get("PI5_SMOKE_TIMEOUT", "45"))
@@ -129,6 +136,12 @@ def main() -> int:
             file=sys.stderr,
         )
         timeout = 35.0
+    if (expect_rt_smoke or expect_rt_ipc) and timeout < 120.0:
+        print(
+            f"pi5-full-rite: hard-realtime expect: raising capture timeout from {timeout}s to 120s",
+            file=sys.stderr,
+        )
+        timeout = 120.0
     if cmdline_mode and not re.fullmatch(r"[a-z0-9-]{1,48}", cmdline_mode):
         print(
             "pi5-full-rite: PI5_CMDLINE_MODE must be 1..48 chars [a-z0-9-] "
@@ -304,6 +317,18 @@ def main() -> int:
             print(
                 "pi5-full-rite: PI5_EXPECT_TEST_IPC without PI5_CMDLINE_MODE — "
                 "ensure FAT cmdline.txt already delivers mode=test-ipc (or set PI5_CMDLINE_MODE)",
+                file=sys.stderr,
+            )
+        if expect_rt_smoke and not cmdline_mode:
+            print(
+                "pi5-full-rite: PI5_EXPECT_TEST_HARD_REALTIME_SMOKE without PI5_CMDLINE_MODE — "
+                "ensure cmdline.txt delivers mode=test-hard-realtime-smoke (or set PI5_CMDLINE_MODE)",
+                file=sys.stderr,
+            )
+        if expect_rt_ipc and not cmdline_mode:
+            print(
+                "pi5-full-rite: PI5_EXPECT_TEST_HARD_REALTIME_IPC without PI5_CMDLINE_MODE — "
+                "ensure cmdline.txt delivers mode=test-hard-realtime-ipc (or set PI5_CMDLINE_MODE)",
                 file=sys.stderr,
             )
 
@@ -621,6 +646,10 @@ set -euo pipefail
         err = check_pi5_ferrum_bang(text)
     elif rust_probe:
         err = check_pi5_probe(text)
+    elif expect_rt_smoke:
+        err = check_pi5_test_hard_realtime_smoke(text)
+    elif expect_rt_ipc:
+        err = check_pi5_test_hard_realtime_ipc(text)
     elif expect_ipc:
         err = check_pi5_test_ipc(text)
     else:
@@ -637,12 +666,20 @@ set -euo pipefail
         ok_tail = "Ferrum `!` on serial (pi-c)"
     elif rust_probe:
         ok_tail = "pi5 probe line on serial"
+    elif expect_rt_smoke:
+        ok_tail = "test-hard-realtime-smoke harness on serial (Pi 5)"
+    elif expect_rt_ipc:
+        ok_tail = "test-hard-realtime-ipc harness on serial (Pi 5)"
     elif expect_ipc:
         ok_tail = "test-ipc IPC route lines on serial (Pi 5)"
     else:
         ok_tail = "boot banner + EL1 + Board: rpi5"
     print(f"pi5-full-rite: ok ({phase}{ok_tail})")
-    meeting = "rtos/meetings/ipc-pi5" if expect_ipc else "rtos/meetings/pi-2"
+    meeting = (
+        "rtos/meetings/rt-1-metrics-and-claims"
+        if (expect_rt_smoke or expect_rt_ipc)
+        else ("rtos/meetings/ipc-pi5" if expect_ipc else "rtos/meetings/pi-2")
+    )
     print(
         f"pi5-full-rite: Ferrum — paste **raw serial** (+ scroll-evidence) into Tabularium {meeting}",
         file=sys.stderr,

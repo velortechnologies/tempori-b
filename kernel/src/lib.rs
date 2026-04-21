@@ -81,6 +81,9 @@ pub fn kernel_boot_mode() -> BootMode {
         2 => BootMode::TestScheduler,
         3 => BootMode::TestIpc,
         4 => BootMode::TestMmuFault,
+        5 => BootMode::TestHardRealtimeSmoke,
+        6 => BootMode::TestHardRealtime,
+        7 => BootMode::TestHardRealtimeIpc,
         _ => BootMode::Regular,
     }
 }
