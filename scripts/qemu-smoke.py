@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot `kernel` under QEMU `virt`, capture serial: five `-append` modes per forge consensus.
+"""Boot `kernel` under QEMU `virt`, capture serial: multiple `-append` modes per forge consensus.
 
 - **regular** (no `-append`): static figlet-speed ASCII banner (see `kernel/res/nucleus_banner.txt`), no A/B scheduler demo lines.
 - **test-scheduler**: boot + A/B threads + monotonic `T=<ms>ms` (strictly increasing ms).
@@ -31,6 +31,8 @@ def scenario_timeout(default: float, scenario_name: str) -> float:
     """Hard-realtime harnesses need more wall-clock under TCG than the default smoke budget."""
     if "hard-realtime" in scenario_name:
         return max(default, 90.0)
+    if scenario_name == "test-irq-latency":
+        return max(default, 45.0)
     return default
 
 
@@ -185,6 +187,22 @@ def check_test_hard_realtime_ipc(text: str) -> str | None:
     return None
 
 
+def check_test_irq_latency(text: str) -> str | None:
+    if err := check_common(text):
+        return err
+    if REGULAR_BANNER_MARK in text:
+        return "test-irq-latency: unexpected regular-mode ASCII banner"
+    if "irq-latency: VERDICT=COMPLETE" not in text:
+        return "test-irq-latency: missing VERDICT=COMPLETE"
+    if "irq-latency: samples=" not in text:
+        return "test-irq-latency: missing samples line"
+    if "irq-latency: delivery_ticks" not in text:
+        return "test-irq-latency: missing delivery_ticks summary"
+    if "irq-latency: wake_to_thread_ticks" not in text:
+        return "test-irq-latency: missing wake_to_thread_ticks summary"
+    return None
+
+
 def check_test_mmu_fault(text: str) -> str | None:
     if "temporis stage0: boot OK" not in text:
         return "test-mmu-fault: missing boot banner"
@@ -242,6 +260,7 @@ def main() -> int:
         ("test-hard-realtime-smoke", "mode=test-hard-realtime-smoke", check_test_hard_realtime_smoke),
         ("test-hard-realtime-ipc", "mode=test-hard-realtime-ipc", check_test_hard_realtime_ipc),
         ("test-mmu-fault", "mode=test-mmu-fault", check_test_mmu_fault),
+        ("test-irq-latency", "mode=test-irq-latency", check_test_irq_latency),
     ]
 
     for name, append, check in scenarios:
@@ -255,7 +274,7 @@ def main() -> int:
 
     print(
         "qemu-smoke: ok (regular + test-scheduler + test-timer + test-ipc + "
-        "test-hard-realtime-smoke + test-hard-realtime-ipc + test-mmu-fault)"
+        "test-hard-realtime-smoke + test-hard-realtime-ipc + test-mmu-fault + test-irq-latency)"
     )
     return 0
 

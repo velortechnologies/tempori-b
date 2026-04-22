@@ -85,6 +85,7 @@ pub fn kernel_boot_mode() -> BootMode {
         5 => BootMode::TestHardRealtimeSmoke,
         6 => BootMode::TestHardRealtime,
         7 => BootMode::TestHardRealtimeIpc,
+        8 => BootMode::TestIrqLatency,
         _ => BootMode::Regular,
     }
 }

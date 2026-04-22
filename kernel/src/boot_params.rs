@@ -16,6 +16,8 @@ pub enum BootMode {
     TestHardRealtime = 6,
     /// IPC handoff latency (100k on Pi, 2k on QEMU smoke).
     TestHardRealtimeIpc = 7,
+    /// RT-3: timer IRQ delivery + wake-to-thread (`rtos/meetings/rt-3-irq-latency`).
+    TestIrqLatency = 8,
 }
 
 /// Outcome of parsing bootargs (for UART diagnostics + tests).
@@ -134,6 +136,7 @@ pub fn parse_boot_mode_from_bootargs(input: &[u8]) -> BootArgsParse {
                 b"test-hard-realtime-smoke" => BootMode::TestHardRealtimeSmoke,
                 b"test-hard-realtime" => BootMode::TestHardRealtime,
                 b"test-hard-realtime-ipc" => BootMode::TestHardRealtimeIpc,
+                b"test-irq-latency" => BootMode::TestIrqLatency,
                 _ => {
                     diag = Some("bootargs: unknown mode value\n");
                     BootMode::Regular
@@ -205,6 +208,13 @@ mod tests {
     fn mode_test_hard_realtime_ipc() {
         let p = parse_boot_mode_from_bootargs(b"mode=test-hard-realtime-ipc");
         assert_eq!(p.mode(), BootMode::TestHardRealtimeIpc);
+    }
+
+    #[test]
+    fn mode_test_irq_latency() {
+        let p = parse_boot_mode_from_bootargs(b"mode=test-irq-latency");
+        assert_eq!(p.mode(), BootMode::TestIrqLatency);
+        assert_eq!(BootMode::TestIrqLatency as u8, 8);
     }
 
     #[test]

@@ -89,7 +89,7 @@ static mut THREADS: [Thread; MAX_THREADS] = [
 
 static mut CURRENT: usize = 0;
 
-/// Logical timer ticks seen by [`on_timer_tick`] (IRQ path + idle `svc #2` poll). Used for `mode=test-timer` dots from non-IRQ context.
+/// Logical timer ticks seen by [`on_timer_tick_with_now`] (PPI IRQ path + idle `svc #2` poll). Used for `mode=test-timer` dots from non-IRQ context.
 ///
 /// Pi 5 lab (`ipc-pi5`): `AtomicU64::fetch_add` lowers to `ldaxr`/`stlxr`; firmware left our `.bss`
 /// such that those exclusives took **EC 0x25** (data abort) at the `ldaxr`. The Omnissiah demands
@@ -116,6 +116,17 @@ pub fn timer_tick_count() -> u64 {
 
 /// Earliest `wake_at` among sleeping threads (`None` if no finite sleepers).
 #[must_use]
+/// RT-3: measurement thread is in `svc #1` sleep (caller must already be in `mode=test-irq-latency`).
+#[inline]
+pub fn irq_latency_thread1_sleeping() -> bool {
+    unsafe { THREADS[1].state == ThreadState::Sleeping }
+}
+
+#[inline]
+pub fn irq_latency_thread1_wake_at() -> u64 {
+    unsafe { THREADS[1].wake_at }
+}
+
 pub fn earliest_sleep_deadline_ns() -> Option<u64> {
     unsafe {
         let mut best: Option<u64> = None;
@@ -234,6 +245,17 @@ pub unsafe fn init(boot_mode: BootMode) {
         THREADS[3].saved_sp = 0;
         THREADS[3].state = ThreadState::Sleeping;
         THREADS[3].wake_at = u64::MAX;
+    } else if boot_mode == BootMode::TestIrqLatency {
+        let stack_a = addr_of_mut!(STACK_A) as *const u8;
+        let ep = crate::irq_latency::thread_irq_latency_main as usize;
+        THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep);
+        THREADS[1].state = ThreadState::Runnable;
+        THREADS[2].saved_sp = 0;
+        THREADS[2].state = ThreadState::Sleeping;
+        THREADS[2].wake_at = u64::MAX;
+        THREADS[3].saved_sp = 0;
+        THREADS[3].state = ThreadState::Sleeping;
+        THREADS[3].wake_at = u64::MAX;
     } else {
         for i in 1..MAX_THREADS {
             THREADS[i] = Thread::new(i as u8);
@@ -290,13 +312,12 @@ unsafe fn pick_next_runnable(from: usize) -> usize {
     from
 }
 
-/// Timer IRQ path: rearm + wake sleepers + maybe preempt (round-robin).
-pub unsafe fn on_timer_tick() {
+/// Timer tick: rearm + wake sleepers + maybe preempt (round-robin). `now` must match any RT-3 gate in the caller.
+pub unsafe fn on_timer_tick_with_now(now: u64) {
     let p = TIMER_TICKS.ptr();
     let v = read_volatile(p);
     write_volatile(p, v.wrapping_add(1));
     clear_irq_switch_request();
-    let now = time::monotonic_ns();
     let woken = wake_sleepers(now);
     let cur = CURRENT;
     let next = woken.unwrap_or_else(|| pick_next_runnable(cur));
@@ -326,15 +347,14 @@ pub unsafe fn yield_current(_frame: *mut El1IrqFrame) {
 pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
     clear_irq_switch_request();
     let cur = CURRENT;
-    THREADS[cur].state = ThreadState::Sleeping;
-    THREADS[cur].wake_at = deadline;
+    /* Pick while `cur` is still runnable — otherwise [`pick_next_runnable`] skips `cur` and may return `cur` when only the idle slot is runnable, making `svc #1` a no-op spin. */
     let next = pick_next_for_syscall(cur);
     if next == cur {
-        /* Only self runnable — should not happen while idle exists; spin until timer wakes others. */
-        THREADS[cur].state = ThreadState::Runnable;
         arch_timer::rearm();
         return;
     }
+    THREADS[cur].state = ThreadState::Sleeping;
+    THREADS[cur].wake_at = deadline;
     if !try_request_switch(cur, next) {
         THREADS[cur].state = ThreadState::Runnable;
         arch_timer::rearm();

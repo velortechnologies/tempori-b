@@ -9,6 +9,7 @@ mod arch_timer;
 mod asm;
 mod hard_realtime;
 mod intr_count;
+mod irq_latency;
 mod logging;
 mod sched;
 mod time;
@@ -81,8 +82,34 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
     }
     if id == PPI_ARCH_TIMER {
         intr_count::note_arch_timer_interrupt();
-        unsafe { sched::on_timer_tick() };
+        let mut irq_lat_active = false;
+        let now_ns = if kernel::kernel_boot_mode() == BootMode::TestIrqLatency {
+            let cval: u64;
+            let pct: u64;
+            unsafe {
+                asm!(
+                    "mrs {cv}, CNTP_CVAL_EL0",
+                    "mrs {pt}, CNTPCT_EL0",
+                    cv = out(reg) cval,
+                    pt = out(reg) pct,
+                    options(nomem, nostack),
+                );
+            }
+            let n = crate::time::monotonic_ns();
+            irq_lat_active = irq_latency::irq_begin_record(cval, pct, n);
+            n
+        } else {
+            crate::time::monotonic_ns()
+        };
+        unsafe { sched::on_timer_tick_with_now(now_ns) };
         arch_timer::rearm();
+        if kernel::kernel_boot_mode() == BootMode::TestIrqLatency && irq_lat_active {
+            let exit_pct: u64;
+            unsafe {
+                asm!("mrs {0}, CNTPCT_EL0", out(reg) exit_pct, options(nomem, nostack));
+            }
+            irq_latency::irq_finish_record(exit_pct);
+        }
     }
     kernel::bsp::gic::eoir1(id);
     kernel::bsp::gic::dir(id);
@@ -187,9 +214,31 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
                 sched::sleep_until_current(frame, deadline);
             }
             2 => {
-                /* QEMU TCG: ISTATUS may assert without IRQ/FIQ; idle mirrors the old CNTP poll path. */
-                sched::on_timer_tick();
+                /* QEMU TCG: ISTATUS may assert without IRQ/FIQ; idle mirrors the old CNTP poll path.
+                 * RT-3: `mode=test-irq-latency` mirrors the IRQ stamp sequence here when that mode is active
+                 * (QEMU `virt` keeps idle `svc #2`; Pi 5 omits idle `svc #2` for that mode — PPI-only there).
+                 */
+                let now_ns = crate::time::monotonic_ns();
+                let mut irq_lat_active = false;
+                if kernel::kernel_boot_mode() == BootMode::TestIrqLatency {
+                    let cval: u64;
+                    let pct: u64;
+                    asm!(
+                        "mrs {cv}, CNTP_CVAL_EL0",
+                        "mrs {pt}, CNTPCT_EL0",
+                        cv = out(reg) cval,
+                        pt = out(reg) pct,
+                        options(nomem, nostack),
+                    );
+                    irq_lat_active = irq_latency::irq_begin_record(cval, pct, now_ns);
+                }
+                sched::on_timer_tick_with_now(now_ns);
                 arch_timer::rearm();
+                if kernel::kernel_boot_mode() == BootMode::TestIrqLatency && irq_lat_active {
+                    let exit_pct: u64;
+                    asm!("mrs {0}, CNTPCT_EL0", out(reg) exit_pct, options(nomem, nostack));
+                    irq_latency::irq_finish_record(exit_pct);
+                }
             }
             3 => {
                 let ptr = (*frame).gpr[0] as *const kernel::ipc::Message;
@@ -420,11 +469,26 @@ fn pi5_serial_probe_loop(dtb: *const u8) -> ! {
     }
 }
 
+#[inline]
+fn omit_idle_svc2_poll_for_rt3_pi() -> bool {
+    #[cfg(board = "rpi5")]
+    {
+        kernel::kernel_boot_mode() == BootMode::TestIrqLatency
+    }
+    #[cfg(not(board = "rpi5"))]
+    {
+        false
+    }
+}
+
 /// Thread 0 body: drive scheduler ticks via `svc #2` so we always have a real EL1 sync frame for `switch_context` (TCG may not deliver timer IRQ/ISTATUS reliably).
+/// `mode=test-irq-latency` omits these polls on **Pi 5** so timer work runs only through the PPI IRQ path; QEMU `virt` keeps them for TCG liveness.
 fn idle_thread_main() -> ! {
     /* One cooperative tick before the idle throttle so thread 1/2 start without waiting for `n % stride`. */
-    unsafe {
-        asm!("svc #2", options(nomem));
+    if !omit_idle_svc2_poll_for_rt3_pi() {
+        unsafe {
+            asm!("svc #2", options(nomem));
+        }
     }
     let mut n: u64 = 0;
     let mut printed_ticks: u64 = 0;
@@ -443,7 +507,7 @@ fn idle_thread_main() -> ! {
         }
         /* Throttle: full `svc` every tick would melt the emulator; `arch_timer::rearm` keeps IRQs sane when they do fire. */
         n = n.wrapping_add(1);
-        if n.is_multiple_of(64) {
+        if !omit_idle_svc2_poll_for_rt3_pi() && n.is_multiple_of(64) {
             unsafe {
                 asm!("svc #2", options(nomem));
             }
@@ -452,7 +516,7 @@ fn idle_thread_main() -> ! {
         unsafe {
             asm!("mrs {0}, CNTP_CTL_EL0", out(reg) ctl, options(nomem, nostack));
         }
-        if (ctl & (1 << 2)) != 0 {
+        if !omit_idle_svc2_poll_for_rt3_pi() && (ctl & (1 << 2)) != 0 {
             unsafe {
                 asm!("svc #2", options(nomem));
             }
