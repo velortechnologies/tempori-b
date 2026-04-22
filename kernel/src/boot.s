@@ -75,6 +75,8 @@ boot_maybe_disable_dcache_for_mmio:
  */
 el3_drop:
     mrs     x0, SCR_EL3
+    /* Route physical IRQ/FIQ/EA to EL1/EL2, not trapped at EL3 (firmware may have set these). */
+    bic     x0, x0, #(1 << 1 | 1 << 2 | 1 << 3)
     mov     x1, #(1 << 0 | 1 << 8 | 1 << 10)
     orr     x0, x0, x1
     msr     SCR_EL3, x0
@@ -125,6 +127,8 @@ el2_drop:
     orr     x0, x0, #(1 << 10)
     /* TGE must be 0 so EL1 IRQ/FIQ routing behaves as a normal guest. */
     bic     x0, x0, #(1 << 27)
+    /* FMO/IMO/AMO: do not trap physical IRQ/FIQ/SError at EL2 (firmware may have set them). */
+    bic     x0, x0, #(1 << 3 | 1 << 4 | 1 << 5)
     msr     HCR_EL2, x0
     msr     CNTVOFF_EL2, xzr
 

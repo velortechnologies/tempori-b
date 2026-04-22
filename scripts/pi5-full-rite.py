@@ -82,6 +82,7 @@ from pi5_common import (
     find_objcopy,
     maybe_build_rpi5,
     parse_ssh_opts,
+    pi5_rt_diagnostic_excerpt,
     remote_sha256_hex,
     sha256_hex_file,
     ssh_bash,
@@ -656,7 +657,10 @@ set -euo pipefail
         err = check_pi5_banner(text)
     if err is not None:
         print(f"pi5-full-rite: {err}", file=sys.stderr)
-        print(text[-4000:], file=sys.stderr)
+        if expect_rt_smoke or expect_rt_ipc:
+            print(pi5_rt_diagnostic_excerpt(text), file=sys.stderr)
+        else:
+            print(text[-4000:], file=sys.stderr)
         return 1
 
     phase = "flash + " if not skip_flash else ""

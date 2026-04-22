@@ -33,19 +33,20 @@ Default remains **`RTOS_BOARD=qemu-virt`** (normalized to `board="qemu_virt"`); 
 
 On Pi 5, the boot loader normally passes a valid DTB pointer in **x0**. The FDT helper uses that pointer and **does not** fall back to QEMU’s fixed RAM-base DTB (`0x4000_0000`).
 
-## GIC / IRQs (honest limitation)
+## GIC / IRQs
 
 The **runnable** QEMU path programs **GICv3** and uses **ICC_*\*** system registers plus the `virt` distributor / redistributor map.
 
-The Pi 5 device tree describes **`arm,gic-400`** @ **`0x107fff9000`** — not the same programming model or layout as our `virt` bring-up.
+The Pi 5 device tree describes **`arm,gic-400`**: distributor **`0x107fff9000`**, legacy CPU interface **`0x107fffa000`** (`bcm2712.dtsi` `reg` banks), **not** the GICv3 `ICC_*` programming model used on `virt`.
 
 For **`RTOS_BOARD=rpi5`** today:
 
-- **`gic::init` is a no-op** (no distributor / redistributor pokes, no `ICC_*` setup).
-- **IRQ and FIQ stay masked** at EL1 (`DAIFClr` is **not** applied) so we do not rely on a timer IRQ that was never enabled.
-- The **idle** path still uses **`svc #2`** timer polling and **`CNTP_*_EL0`**, so logical timer ticks and the **`mode=test-scheduler`** / **`mode=test-timer`** demos may still move forward **without** external timer interrupts — subject to real-hardware verification.
+- **`gic::init`** programs **GIC-400** minimally for **PPI 30** (ARM arch timer): distributor + `GICC_*` PMR/BPR/CTLR, PPI unmasked, then EL1 **IRQ+FIQ** unmasked after init (`DAIFClr` path in `main.rs`). Immediately after init, **`gic::report_bringup_snapshot`** prints one line of **`GICD_*` / `GICC_*` / `CNTP_CTL_EL0`** readbacks on serial (`temporis stage0: gic:`) for lab diagnosis if timer IRQs stay at zero.
+- After **`arch_timer::rearm()`** in `main.rs`, **`arch_timer::uart_report_cntp_line`** prints **`temporis stage0: arch-timer-post-rearm`** with **`CNTP_CTL_EL0` / `CNTP_CVAL_EL0` / `CNTPCT_EL0`** (post-programming — complements the pre-rearm `CNTP_CTL` inside the GIC snapshot). Hard-realtime harnesses on Pi5 also emit **`temporis: rt-cntp phase=…`** at each measured phase start (idle, yield-storm, ipc-handoff).
+- **`irq_dispatch_rust`** ACK/EOIs via the `GICC_IAR` / `GICC_EOIR` path (Pi) or GICv3 split-EOI path (QEMU), then rearms the one-shot physical timer.
+- **Hard-realtime (`mode=test-hard-realtime*`)** tallies **real** arch-timer IRQ/FIQ handler entries (`real_timer_irq_fiq_count=` in each phase summary). On Pi 5, **zero** deliveries ⇒ **`VERDICT: NOT_AUTHORITATIVE_INTERRUPTS_DISABLED`** (no RT-1 PASS/FAIL against thresholds until interrupts are proven on serial — see `rtos/meetings/rt-1-a-gic-etc`).
 
-**Next rite** (future task): proper **GIC-400** (or firmware-visible interrupt controller) bring-up and only then unmask IRQ/FIQ and share code paths with QEMU where it is honest.
+Some bring-up paths may still use **`svc #2`** / **`CNTP_*_EL0`** polling where IRQs are intentionally not part of the story; do not confuse that with interrupt-driven hard-realtime evidence.
 
 ## Serial smoke (first proof on wire)
 

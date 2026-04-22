@@ -14,12 +14,12 @@ pub const RP1_IO_BANK0_BASE: u64 = 0x1c000d0000;
 /// `GPIO_CTRL.FUNCSEL` for UART on header GPIO14 (TX) / 15 (RX); see RP1 / `bcm2712-rpi-5-b` pinctrl.
 #[allow(dead_code)]
 pub const RP1_GPIO_FUNCSEL_UART: u32 = 4;
-/// GIC distributor (`gicv2` first `reg` bank in `bcm2712.dtsi`). Present for documentation / future GIC-400 work.
+/// GIC-400 distributor — `bcm2712.dtsi` `interrupt-controller@7fff9000` first `reg` bank.
 pub const GICD_BASE: u64 = 0x107fff9000;
-/// GIC-400 CPU interface (MMIO), second `reg` bank in `bcm2712` DT (`arm,gic-400` `reg[1]`).
-pub const GICC_BASE: u64 = 0x107fff7000;
-/// Not GICv3; placeholder so shared `kernel` lib symbols exist for tests / docs.
-pub const GICR_BASE: u64 = 0x107fffa000;
+/// Legacy CPU interface — second `reg` bank (`GICD_BASE + 0x1000`), not `0x107fff7000` (below distributor).
+pub const GICC_BASE: u64 = 0x107fffa000;
+/// GIC virtual CPU interface region (`0x107fffc000` per `bcm2712` GIC `reg`); unused by stage-0, kept for lib export parity.
+pub const GICR_BASE: u64 = 0x107fffc000;
 pub const GICR_SGI_OFFSET: u64 = 0x1_0000;
 pub const PPI_ARCH_TIMER: u32 = 30;
 pub const KERNEL_LINK_ADDR: u64 = 0x80000;

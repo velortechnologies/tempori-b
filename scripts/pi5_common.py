@@ -36,6 +36,33 @@ def check_pi5_banner(text: str) -> str | None:
 _REGULAR_BANNER_MARK = "_____   __            ______"
 
 
+def pi5_rt_diagnostic_excerpt(text: str, *, tail_bytes: int = 4000) -> str:
+    """Return the RT/GIC witness lines plus the serial tail for failed Pi5 rites."""
+    markers = (
+        "temporis stage0: boot OK",
+        "Board:",
+        "CurrentEL=",
+        "temporis stage0: gic:",
+        "temporis stage0: arch-timer-post-rearm",
+        "temporis: rt-cntp phase=",
+        "rt: phase=",
+        "rt: summary phase=",
+        "real_timer_irq_fiq_count=",
+        "VERDICT:",
+        "NOT_AUTHORITATIVE_INTERRUPTS_DISABLED",
+    )
+    lines = [line for line in text.splitlines() if any(m in line for m in markers)]
+    if len(lines) > 120:
+        lines = lines[:60] + ["..."] + lines[-60:]
+    excerpt = "\n".join(lines).strip()
+    tail = text[-tail_bytes:].strip()
+    if excerpt and tail:
+        return f"--- extracted Pi5 RT diagnostic lines ---\n{excerpt}\n--- serial tail ---\n{tail}"
+    if excerpt:
+        return f"--- extracted Pi5 RT diagnostic lines ---\n{excerpt}"
+    return tail
+
+
 def _ipc_route_line_count(text: str) -> int:
     # Timestamped: `[secs.micros] TASK: sender -> receiver: seq`
     return len(
@@ -51,6 +78,14 @@ def check_pi5_test_hard_realtime_smoke(text: str) -> str | None:
     """Lab gate for ``mode=test-hard-realtime-smoke`` (`rt-1-metrics-and-claims` harness)."""
     if err := check_pi5_banner(text):
         return err
+    if "temporis stage0: gic:" not in text:
+        return "test-hard-realtime-smoke: missing GIC diagnostic line"
+    if "temporis stage0: arch-timer-post-rearm" not in text:
+        return "test-hard-realtime-smoke: missing post-rearm CNTP diagnostic line"
+    if "temporis: rt-cntp phase=idle" not in text:
+        return "test-hard-realtime-smoke: missing idle phase CNTP diagnostic line"
+    if "temporis: rt-cntp phase=yield-storm" not in text:
+        return "test-hard-realtime-smoke: missing yield-storm phase CNTP diagnostic line"
     if _REGULAR_BANNER_MARK in text:
         return "test-hard-realtime-smoke: unexpected regular-mode ASCII banner"
     if "] 0: ready" not in text:
@@ -61,6 +96,10 @@ def check_pi5_test_hard_realtime_smoke(text: str) -> str | None:
         return "test-hard-realtime-smoke: missing idle summary"
     if "rt: summary phase=yield-storm" not in text:
         return "test-hard-realtime-smoke: missing yield-storm summary"
+    if "real_timer_irq_fiq_count=" not in text:
+        return "test-hard-realtime-smoke: missing real_timer_irq_fiq_count (rt-1 interrupt proof)"
+    if "NOT_AUTHORITATIVE_INTERRUPTS_DISABLED" in text:
+        return "test-hard-realtime-smoke: timer IRQ/FIQ not delivered (see real_timer_irq_fiq_count=0)"
     if "VERDICT:" not in text:
         return "test-hard-realtime-smoke: missing VERDICT line"
     return None
@@ -70,6 +109,12 @@ def check_pi5_test_hard_realtime_ipc(text: str) -> str | None:
     """Lab gate for ``mode=test-hard-realtime-ipc`` (IPC handoff latency harness)."""
     if err := check_pi5_banner(text):
         return err
+    if "temporis stage0: gic:" not in text:
+        return "test-hard-realtime-ipc: missing GIC diagnostic line"
+    if "temporis stage0: arch-timer-post-rearm" not in text:
+        return "test-hard-realtime-ipc: missing post-rearm CNTP diagnostic line"
+    if "temporis: rt-cntp phase=ipc-handoff" not in text:
+        return "test-hard-realtime-ipc: missing ipc phase CNTP diagnostic line"
     if _REGULAR_BANNER_MARK in text:
         return "test-hard-realtime-ipc: unexpected regular-mode ASCII banner"
     if "] 0: ready" not in text:
@@ -78,6 +123,10 @@ def check_pi5_test_hard_realtime_ipc(text: str) -> str | None:
         return "test-hard-realtime-ipc: missing ipc-handoff summary"
     if "rt: ipc receiver finished" not in text:
         return "test-hard-realtime-ipc: missing receiver completion line"
+    if "real_timer_irq_fiq_count=" not in text:
+        return "test-hard-realtime-ipc: missing real_timer_irq_fiq_count (rt-1 interrupt proof)"
+    if "NOT_AUTHORITATIVE_INTERRUPTS_DISABLED" in text:
+        return "test-hard-realtime-ipc: timer IRQ/FIQ not delivered (see real_timer_irq_fiq_count=0)"
     if "VERDICT:" not in text:
         return "test-hard-realtime-ipc: missing VERDICT line"
     return None

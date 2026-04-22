@@ -110,7 +110,8 @@ mod tests {
     fn memory_map_matches_bcm2712_dtsi() {
         assert_eq!(PL011_BASE, 0x1c00030000);
         assert_eq!(GICD_BASE, 0x107fff9000);
-        assert_eq!(GICC_BASE, 0x107fff7000);
+        assert_eq!(GICC_BASE, 0x107fffa000);
+        assert_eq!(GICR_BASE, 0x107fffc000);
         assert_eq!(KERNEL_LINK_ADDR, 0x80000);
         assert_eq!(UART_IBRD, 5);
         assert_eq!(UART_FBRD, 0);

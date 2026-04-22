@@ -8,6 +8,7 @@ compile_error!("pi5-probe requires RTOS_BOARD=rpi5 (bare-metal PL011 probe, not 
 mod arch_timer;
 mod asm;
 mod hard_realtime;
+mod intr_count;
 mod logging;
 mod sched;
 mod time;
@@ -79,6 +80,7 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
         return;
     }
     if id == PPI_ARCH_TIMER {
+        intr_count::note_arch_timer_interrupt();
         unsafe { sched::on_timer_tick() };
         arch_timer::rearm();
     }
@@ -290,8 +292,12 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         }
 
         kernel::bsp::gic::init();
+        #[cfg(board = "rpi5")]
+        kernel::bsp::gic::report_bringup_snapshot();
         unsafe { sched::init(boot_mode) };
         arch_timer::rearm();
+        #[cfg(board = "rpi5")]
+        arch_timer::uart_report_cntp_line(b"temporis stage0: arch-timer-post-rearm");
         logging::task_puts(kernel::ipc::TaskId::new(0).unwrap(), "ready\n");
         unsafe {
             /* Kernel stack must use SP_EL1 for IRQ SPx vectors (offset 0x280). */

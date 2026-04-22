@@ -266,13 +266,18 @@ unsafe fn try_request_switch(from: usize, to: usize) -> bool {
     true
 }
 
-unsafe fn wake_sleepers(now: u64) {
+unsafe fn wake_sleepers(now: u64) -> Option<usize> {
+    let mut first_woken = None;
     for i in 0..MAX_THREADS {
         let t = &raw mut THREADS[i];
         if (*t).state == ThreadState::Sleeping && now >= (*t).wake_at {
             (*t).state = ThreadState::Runnable;
+            if first_woken.is_none() {
+                first_woken = Some(i);
+            }
         }
     }
+    first_woken
 }
 
 unsafe fn pick_next_runnable(from: usize) -> usize {
@@ -292,9 +297,9 @@ pub unsafe fn on_timer_tick() {
     write_volatile(p, v.wrapping_add(1));
     clear_irq_switch_request();
     let now = time::monotonic_ns();
-    wake_sleepers(now);
+    let woken = wake_sleepers(now);
     let cur = CURRENT;
-    let next = pick_next_runnable(cur);
+    let next = woken.unwrap_or_else(|| pick_next_runnable(cur));
     if next != cur {
         let ok = try_request_switch(cur, next);
         if ok {

@@ -8,6 +8,9 @@ use kernel::BootMode;
 use kernel::bsp::uart;
 use kernel::ipc::{IpcError, Message, TaskId};
 
+#[cfg(board = "rpi5")]
+use crate::arch_timer;
+use crate::intr_count;
 use crate::sched::{self, yield_cpu};
 use crate::time;
 
@@ -83,10 +86,6 @@ fn threshold_ns(phase: &[u8]) -> (u64, u64) {
     }
 }
 
-fn verdict_authoritative() -> bool {
-    cfg!(board = "rpi5")
-}
-
 fn ipc_iterations() -> usize {
     if cfg!(board = "qemu_virt") {
         500
@@ -104,6 +103,15 @@ fn run_sleeper_phase(phase: &[u8], n: usize) {
     uart_print_bytes(b" samples=");
     uart_print_u64_dec(n as u64);
     uart_print_bytes(b"\n");
+
+    intr_count::reset_arch_timer_intr_count();
+
+    #[cfg(board = "rpi5")]
+    {
+        uart_print_bytes(b"temporis: rt-cntp phase=");
+        uart_print_bytes(phase);
+        arch_timer::uart_report_cntp_continuation();
+    }
 
     let t_wall0 = time::monotonic_ns();
     let mut early = 0u64;
@@ -149,6 +157,8 @@ fn run_sleeper_phase(phase: &[u8], n: usize) {
         }
     }
 
+    let irq_phase = intr_count::arch_timer_interrupt_count();
+
     let t_wall1 = time::monotonic_ns();
     let dur_ns = t_wall1.saturating_sub(t_wall0);
 
@@ -174,6 +184,8 @@ fn run_sleeper_phase(phase: &[u8], n: usize) {
     uart_print_u64_dec(f);
     uart_print_bytes(b" counter_quantum_ns=");
     uart_print_u64_dec(quantum_ns);
+    uart_print_bytes(b"\n  real_timer_irq_fiq_count=");
+    uart_print_u64_dec(irq_phase);
     uart_print_bytes(b"\n  early_or_before_deadline_count=");
     uart_print_u64_dec(early);
     uart_print_bytes(b"\n  min_mean_p99_p99.9_max_ns=");
@@ -227,15 +239,17 @@ fn run_sleeper_phase(phase: &[u8], n: usize) {
 
     let (lim_p99, lim_max) = threshold_ns(phase);
     let pass = p99_ns <= lim_p99 && max_ns <= lim_max;
-    if verdict_authoritative() {
+    if cfg!(board = "qemu_virt") {
+        uart_print_bytes(b"  VERDICT: SMOKE_OK (QEMU - timing non-authoritative)\n");
+    } else if irq_phase == 0 {
+        uart_print_bytes(b"  VERDICT: NOT_AUTHORITATIVE_INTERRUPTS_DISABLED\n");
+    } else {
         uart_print_bytes(b"  VERDICT: ");
         if pass {
             uart_print_bytes(b"PASS (Pi5 acceptance table)\n");
         } else {
             uart_print_bytes(b"FAIL (Pi5 acceptance table)\n");
         }
-    } else {
-        uart_print_bytes(b"  VERDICT: SMOKE_OK (QEMU - timing non-authoritative)\n");
     }
     uart_print_bytes(b"  UART: summary-only (no per-iteration serial in hot path)\n");
 }
@@ -345,6 +359,14 @@ pub extern "C" fn thread_rt_ipc_b_main() -> ! {
     uart_print_u64_dec(n as u64);
     uart_print_bytes(b"\n");
 
+    intr_count::reset_arch_timer_intr_count();
+
+    #[cfg(board = "rpi5")]
+    {
+        uart_print_bytes(b"temporis: rt-cntp phase=ipc-handoff");
+        arch_timer::uart_report_cntp_continuation();
+    }
+
     let t_wall0 = time::monotonic_ns();
     let mut early = 0u64;
     let mut hist = [0u64; 12];
@@ -408,6 +430,8 @@ pub extern "C" fn thread_rt_ipc_b_main() -> ! {
         }
     }
 
+    let irq_phase = intr_count::arch_timer_interrupt_count();
+
     let t_wall1 = time::monotonic_ns();
     let dur_ns = t_wall1.saturating_sub(t_wall0);
 
@@ -425,10 +449,14 @@ pub extern "C" fn thread_rt_ipc_b_main() -> ! {
     uart_print_u64_dec(n as u64);
     uart_print_bytes(b" duration_ns=");
     uart_print_u64_dec(dur_ns);
+    uart_print_bytes(b"\n  requested_sleep_ns=");
+    uart_print_u64_dec(REQ_SLEEP_NS);
     uart_print_bytes(b"\n  cntfrq_hz=");
     uart_print_u64_dec(f);
     uart_print_bytes(b" counter_quantum_ns=");
     uart_print_u64_dec(quantum_ns);
+    uart_print_bytes(b"\n  real_timer_irq_fiq_count=");
+    uart_print_u64_dec(irq_phase);
     uart_print_bytes(b"\n  early_count=");
     uart_print_u64_dec(early);
     uart_print_bytes(b"\n  min_mean_p99_p99.9_max_ns=");
@@ -481,15 +509,17 @@ pub extern "C" fn thread_rt_ipc_b_main() -> ! {
 
     let (lim_p99, lim_max) = threshold_ns(b"ipc-handoff");
     let pass = p99_ns <= lim_p99 && max_ns <= lim_max;
-    if verdict_authoritative() {
+    if cfg!(board = "qemu_virt") {
+        uart_print_bytes(b"  VERDICT: SMOKE_OK (QEMU - timing non-authoritative)\n");
+    } else if irq_phase == 0 {
+        uart_print_bytes(b"  VERDICT: NOT_AUTHORITATIVE_INTERRUPTS_DISABLED\n");
+    } else {
         uart_print_bytes(b"  VERDICT: ");
         if pass {
             uart_print_bytes(b"PASS (Pi5 acceptance table)\n");
         } else {
             uart_print_bytes(b"FAIL (Pi5 acceptance table)\n");
         }
-    } else {
-        uart_print_bytes(b"  VERDICT: SMOKE_OK (QEMU - timing non-authoritative)\n");
     }
     uart_print_bytes(b"  UART: summary-only\n");
     uart_print_bytes(b"rt: ipc receiver finished\n");

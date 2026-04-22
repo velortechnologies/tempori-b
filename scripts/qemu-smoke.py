@@ -162,6 +162,8 @@ def check_test_hard_realtime_smoke(text: str) -> str | None:
         return "test-hard-realtime-smoke: missing completion banner"
     if text.count("rt: summary phase=") < 2:
         return "test-hard-realtime-smoke: expected idle + yield-storm summaries"
+    if "real_timer_irq_fiq_count=" not in text:
+        return "test-hard-realtime-smoke: missing real_timer_irq_fiq_count line"
     if "VERDICT: SMOKE_OK" not in text:
         return "test-hard-realtime-smoke: missing QEMU smoke verdict"
     return None
@@ -174,6 +176,8 @@ def check_test_hard_realtime_ipc(text: str) -> str | None:
         return "test-hard-realtime-ipc: unexpected regular-mode ASCII banner"
     if "rt: summary phase=ipc-handoff" not in text:
         return "test-hard-realtime-ipc: missing ipc-handoff summary"
+    if "real_timer_irq_fiq_count=" not in text:
+        return "test-hard-realtime-ipc: missing real_timer_irq_fiq_count line"
     if "VERDICT: SMOKE_OK" not in text:
         return "test-hard-realtime-ipc: missing QEMU smoke verdict"
     if "rt: ipc receiver finished" not in text:
