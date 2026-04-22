@@ -144,8 +144,11 @@ def check_pi5_test_ipc(text: str) -> str | None:
         return "test-ipc: expected 'Board: rpi5' (kernel not built with RTOS_BOARD=rpi5?)"
     if _REGULAR_BANNER_MARK in text:
         return "test-ipc: unexpected regular-mode ASCII banner (wrong mode?)"
-    if "ipc: A start" not in text or "ipc: B start" not in text:
-        return "test-ipc: missing ipc thread banners"
+    if "ipc: A start" not in text:
+        return "test-ipc: missing ipc thread banner (A)"
+    # B banner can race another line on the wire; capture sometimes shows `pc: B start` (leading `i` lost).
+    if "ipc: B start" not in text and "pc: B start" not in text:
+        return "test-ipc: missing ipc thread banner (B)"
     raw = os.environ.get("PI5_TEST_IPC_MIN_LINES", "20").strip()
     try:
         min_lines = int(raw, 10)

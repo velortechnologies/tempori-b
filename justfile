@@ -19,17 +19,54 @@ test-pi5-dry:
 pi5-full-rite:
     python3 scripts/pi5-full-rite.py
 
-# Pi 5 IPC lab (meeting ipc-pi5): merge mode=test-ipc into FAT cmdline + serial gate (still needs PI5_HOST + flash ack).
+# Pi 5 one-shot flash rite: `PI5_REMOTE_OBJCOPY=1`, default `PI5_HOST` (docs lab), `PI5_I_WILL_FLASH_SDA=1`,
+# `PI5_CMDLINE_MODE=<first-arg>`, serial gate for known harness modes. Extra `just` args are ignored (mode = first word only).
+# Examples: `just flash test-ipc`  |  env: `PI5_HOST`, `PI5_SMOKE_TIMEOUT`, `PI5_RELEASE=1` / `RTOS_KERNEL_RELEASE=1`.
+flash *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ $# -lt 1 ]]; then
+        echo 'usage: just flash <mode>   e.g. just flash test-ipc' >&2
+        echo '  known gates: test-ipc, test-hard-realtime-smoke, test-hard-realtime-ipc' >&2
+        echo '  other modes: merge mode= into cmdline; serial = standard Pi5 banner check' >&2
+        exit 1
+    fi
+    MODE="$1"
+    export PI5_HOST="${PI5_HOST:-root@10.90.1.120}"
+    export PI5_REMOTE_OBJCOPY=1
+    export PI5_I_WILL_FLASH_SDA=1
+    export PI5_CMDLINE_MODE="$MODE"
+    unset PI5_EXPECT_TEST_IPC PI5_EXPECT_TEST_HARD_REALTIME_SMOKE PI5_EXPECT_TEST_HARD_REALTIME_IPC 2>/dev/null || true
+    case "$MODE" in
+        test-ipc)
+            export PI5_EXPECT_TEST_IPC=1
+            export PI5_SMOKE_TIMEOUT="${PI5_SMOKE_TIMEOUT:-60}"
+            ;;
+        test-hard-realtime-smoke)
+            export PI5_EXPECT_TEST_HARD_REALTIME_SMOKE=1
+            export PI5_SMOKE_TIMEOUT="${PI5_SMOKE_TIMEOUT:-120}"
+            ;;
+        test-hard-realtime-ipc)
+            export PI5_EXPECT_TEST_HARD_REALTIME_IPC=1
+            export PI5_SMOKE_TIMEOUT="${PI5_SMOKE_TIMEOUT:-120}"
+            ;;
+        *)
+            export PI5_SMOKE_TIMEOUT="${PI5_SMOKE_TIMEOUT:-60}"
+            ;;
+    esac
+    exec python3 scripts/pi5-full-rite.py
+
+# Pi 5 IPC lab (meeting ipc-pi5): same as `just flash test-ipc`.
 pi5-full-rite-ipc:
-    PI5_CMDLINE_MODE=test-ipc PI5_EXPECT_TEST_IPC=1 python3 scripts/pi5-full-rite.py
+    just flash test-ipc
 
-# Pi 5 + `rt-1-metrics-and-claims`: flash + cmdline + serial gate for microsleep harness (destructive on mgmt host).
+# Pi 5 + `rt-1-metrics-and-claims`: same as `just flash test-hard-realtime-smoke`.
 pi5-full-rite-rt-smoke:
-    PI5_CMDLINE_MODE=test-hard-realtime-smoke PI5_EXPECT_TEST_HARD_REALTIME_SMOKE=1 python3 scripts/pi5-full-rite.py
+    just flash test-hard-realtime-smoke
 
-# Same, IPC handoff latency harness only (`mode=test-hard-realtime-ipc`).
+# Same, IPC handoff latency harness: `just flash test-hard-realtime-ipc`.
 pi5-full-rite-rt-ipc:
-    PI5_CMDLINE_MODE=test-hard-realtime-ipc PI5_EXPECT_TEST_HARD_REALTIME_IPC=1 python3 scripts/pi5-full-rite.py
+    just flash test-hard-realtime-ipc
 
 # Serial-only: expect harness output (board must already boot that `mode=`; long capture).
 test-pi5-rt-smoke:

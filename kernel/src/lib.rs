@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod async_log;
 mod boot_params;
 pub mod bsp;
 mod fdt;

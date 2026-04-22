@@ -1,11 +1,38 @@
 //! Timestamped UART lines for tasks (`[secs.micros] TASK_ID:`) — stack-only, no heap.
+//!
+//! After [`enable_async_uart_queue`] (post-`sched::init`), producers only [`try_push`] into the
+//! kernel ring; [`drain_uart_step`] serializes to PL011 from idle — the Omnissiah’s decree against
+//! UART on the IPC hot path.
 
-use kernel::{bsp::uart, ipc::Message, ipc::TaskId};
+use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use kernel::{async_log, bsp::uart, ipc::Message, ipc::TaskId};
 
 use crate::time;
 
 const PREFIX_CAP: usize = 48;
 const MARK_TRUNC: &[u8] = b" [trunc]";
+
+static ASYNC_UART_DRAIN_LIVE: AtomicBool = AtomicBool::new(false);
+
+/// Arm async logging after the scheduler ring exists and [`crate::main::idle_thread_main`] will run.
+/// Pre-arm: [`task_puts`] uses synchronous PL011 (boot banner, `ready\n` transition contract).
+pub fn enable_async_uart_queue() {
+    ASYNC_UART_DRAIN_LIVE.store(true, Ordering::Release);
+}
+
+#[inline]
+fn async_queue_live() -> bool {
+    ASYNC_UART_DRAIN_LIVE.load(Ordering::Acquire)
+}
+
+/// Queue overflow counter (drop-newest policy) — reserved for benchmark / lab rites.
+#[must_use]
+#[allow(dead_code)]
+pub fn async_dropped_newest_count() -> u64 {
+    async_log::dropped_newest_count()
+}
 
 fn push_bytes(buf: &mut [u8], used: &mut usize, bytes: &[u8]) {
     for &b in bytes {
@@ -43,9 +70,8 @@ fn fmt_u16_into(n: u16, out: &mut [u8], used: &mut usize) {
     fmt_u64_into(u64::from(n), out, used);
 }
 
-/// Emit `[secs.micros] TASK_ID:` then `msg` on UART (CRLF via `uart::puts` path for suffix only —
-/// prefix is raw bytes then we call `uart::puts` for the string tail).
-pub fn task_puts(task: TaskId, msg: &str) {
+/// Synchronous PL011 path — **only** idle drain and pre-async boot may call this for task lines.
+fn sync_uart_timestamped_line(task: TaskId, msg: &str) {
     let ns = time::monotonic_ns();
     let secs = ns / 1_000_000_000;
     let micros = (ns / 1000) % 1_000_000;
@@ -72,21 +98,63 @@ pub fn task_puts(task: TaskId, msg: &str) {
     uart::puts(msg);
 }
 
-/// `task_puts(by, "S -> R: seq\\n")` for a delivered [`Message`] — no bare UART numerology.
-pub fn task_puts_ipc_delivered(by: TaskId, m: &Message) {
+/// Emit `[secs.micros] TASK_ID:` then `msg` — enqueues when async is live, else UART.
+pub fn task_puts(task: TaskId, msg: &str) {
+    if async_queue_live() {
+        let _queued = async_log::try_push(task.raw(), msg.as_bytes());
+        return;
+    }
+    sync_uart_timestamped_line(task, msg);
+}
+
+/// Formats `sender -> receiver: seq\\n` (ASCII) for a delivered [`Message`] — no UART, no queue.
+/// Used by test-ipc threads that must route lines through [`kernel::ipc::Message::try_build_uart_log`].
+pub(crate) fn ipc_delivered_line_buf<'a>(m: &Message, body: &'a mut [u8; 64]) -> Option<&'a [u8]> {
     let n = usize::min(m.payload_len as usize, 8);
     let mut le = [0u8; 8];
     le[..n].copy_from_slice(&m.payload[..n]);
     let seq = u64::from_le_bytes(le);
-    let mut body = [0u8; 64];
     let mut pos = 0usize;
-    fmt_u16_into(m.sender.raw(), &mut body, &mut pos);
-    push_bytes(&mut body, &mut pos, b" -> ");
-    fmt_u16_into(m.receiver.raw(), &mut body, &mut pos);
-    push_bytes(&mut body, &mut pos, b": ");
-    fmt_u64_into(seq, &mut body, &mut pos);
-    push_bytes(&mut body, &mut pos, b"\n");
-    if let Ok(s) = core::str::from_utf8(&body[..pos]) {
-        task_puts(by, s);
+    fmt_u16_into(m.sender.raw(), body, &mut pos);
+    push_bytes(body, &mut pos, b" -> ");
+    let recv_raw = m.recv_task().map(|t| t.raw()).unwrap_or(0);
+    fmt_u16_into(recv_raw, body, &mut pos);
+    push_bytes(body, &mut pos, b": ");
+    fmt_u64_into(seq, body, &mut pos);
+    push_bytes(body, &mut pos, b"\n");
+    if pos <= body.len() {
+        Some(&body[..pos])
+    } else {
+        None
     }
+}
+
+/// `task_puts(by, "S -> R: seq\\n")` for a delivered [`Message`] — no bare UART numerology.
+/// **test-ipc** routes only through [`kernel::ipc::Message::try_build_uart_log`]; this remains for
+/// other kernel paths that may log delivered frames without duplicating the formatter.
+#[allow(dead_code)]
+pub fn task_puts_ipc_delivered(by: TaskId, m: &Message) {
+    let mut body = [0u8; 64];
+    let Some(slice) = ipc_delivered_line_buf(m, &mut body) else {
+        return;
+    };
+    if async_queue_live() {
+        let _queued = async_log::try_push(by.raw(), slice);
+    } else if let Ok(s) = core::str::from_utf8(slice) {
+        sync_uart_timestamped_line(by, s);
+    }
+}
+
+/// Pop at most one queued line and write it to UART with a fresh timestamp.
+#[must_use]
+pub fn drain_uart_step() -> bool {
+    let mut slot = MaybeUninit::uninit();
+    if !async_log::pop_into(&mut slot) {
+        return false;
+    }
+    let rec = unsafe { slot.assume_init() };
+    let tid = TaskId::new(rec.task_raw()).unwrap_or_else(|| TaskId::new(0).unwrap());
+    let msg = core::str::from_utf8(rec.payload()).unwrap_or("");
+    sync_uart_timestamped_line(tid, msg);
+    true
 }

@@ -2,6 +2,7 @@
 //! Owned inline payload only — see `rtos/meetings/ipc-v1` (Tabularium). The Emperor’s broker
 //! admits no unsanctioned borrows across the veil.
 
+#[cfg(all(target_arch = "aarch64", not(test)))]
 use core::arch::asm;
 use core::mem::size_of;
 
@@ -46,6 +47,30 @@ impl TaskId {
     }
 }
 
+/// Reserved kernel IPC endpoint (`1_000_000..=10_000_000`) — **not** a [`TaskId`] slot index.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ServiceId(u32);
+
+impl ServiceId {
+    pub const KERNEL_SERVICE_MIN: u32 = 1_000_000;
+    pub const KERNEL_SERVICE_MAX: u32 = 10_000_000;
+    pub const UART_LOG: Self = Self(Self::KERNEL_SERVICE_MIN);
+
+    pub const fn new(raw: u32) -> Option<Self> {
+        if raw >= Self::KERNEL_SERVICE_MIN && raw <= Self::KERNEL_SERVICE_MAX {
+            Some(Self(raw))
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+}
+
 /// Fixed-size message stored in the broker slot (fully self-contained).
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -54,12 +79,13 @@ pub struct Message {
     pub op: u8,
     _pad: u8,
     pub sender: TaskId,
-    pub receiver: TaskId,
+    /// Task destination (`0..IPC_MAX_TASKS`) **or** [`ServiceId::raw()`] for kernel services.
+    pub recv_raw: u32,
     pub payload_len: u16,
     pub payload: [u8; 256],
 }
 
-const _: () = assert!(size_of::<Message>() == 272);
+const _: () = assert!(size_of::<Message>() == 280);
 
 impl Message {
     #[must_use]
@@ -69,10 +95,24 @@ impl Message {
             op: MSG_OP_DIRECT,
             _pad: 0,
             sender: TaskId(0),
-            receiver: TaskId(0),
+            recv_raw: 0,
             payload_len: 0,
             payload: [0; 256],
         }
+    }
+
+    #[must_use]
+    pub fn recv_task(self) -> Option<TaskId> {
+        if self.recv_raw < IPC_MAX_TASKS as u32 {
+            TaskId::new(self.recv_raw as u16)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub fn recv_service(self) -> Option<ServiceId> {
+        ServiceId::new(self.recv_raw)
     }
 
     /// Build a direct message with `flags == 0`, `op == MSG_OP_DIRECT`, and payload copied from `data`.
@@ -87,7 +127,21 @@ impl Message {
         let len = u16::try_from(data.len()).map_err(|_| IpcError::PayloadTooLarge)?;
         let mut m = Self::new_zeroed();
         m.sender = sender;
-        m.receiver = receiver;
+        m.recv_raw = u32::from(receiver.raw());
+        m.payload_len = len;
+        m.payload[..data.len()].copy_from_slice(data);
+        Ok(m)
+    }
+
+    /// Fire-and-forget log line to [`ServiceId::UART_LOG`] (bounded ring; drop-newest on overflow).
+    pub fn try_build_uart_log(sender: TaskId, data: &[u8]) -> Result<Self, IpcError> {
+        if data.len() > 256 {
+            return Err(IpcError::PayloadTooLarge);
+        }
+        let len = u16::try_from(data.len()).map_err(|_| IpcError::PayloadTooLarge)?;
+        let mut m = Self::new_zeroed();
+        m.sender = sender;
+        m.recv_raw = ServiceId::UART_LOG.raw();
         m.payload_len = len;
         m.payload[..data.len()].copy_from_slice(data);
         Ok(m)
@@ -167,10 +221,26 @@ impl IpcBroker {
         if req.sender != current {
             return Err(IpcError::WrongSender);
         }
-        let recv = req.receiver;
-        if !recv.is_valid() {
+        if req.payload_len > 256 {
+            return Err(IpcError::PayloadTooLarge);
+        }
+
+        let raw = req.recv_raw;
+        if let Some(svc) = ServiceId::new(raw) {
+            if svc == ServiceId::UART_LOG {
+                let n = usize::min(req.payload_len as usize, 256);
+                let slice = &req.payload[..n];
+                let _queued = crate::async_log::try_push(req.sender.raw(), slice);
+                return Ok(());
+            }
             return Err(IpcError::NoSuchTask);
         }
+
+        let recv = if raw < IPC_MAX_TASKS as u32 {
+            TaskId::new(raw as u16).ok_or(IpcError::NoSuchTask)?
+        } else {
+            return Err(IpcError::NoSuchTask);
+        };
         let s = usize::from(current.raw());
         let r = usize::from(recv.raw());
         if s >= IPC_MAX_TASKS || r >= IPC_MAX_TASKS {
@@ -178,9 +248,6 @@ impl IpcBroker {
         }
         if !matches!(self.slots[s][r], Slot::Empty) {
             return Err(IpcError::SlotBusy);
-        }
-        if req.payload_len > 256 {
-            return Err(IpcError::PayloadTooLarge);
         }
         self.slots[s][r] = Slot::Full(*req);
         Ok(())
@@ -234,9 +301,8 @@ impl IpcBroker {
 #[cfg(not(test))]
 static mut GLOBAL_BROKER: IpcBroker = IpcBroker::new();
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", not(test)))]
 #[inline]
-#[cfg_attr(test, allow(dead_code))]
 fn critical_section<R>(f: impl FnOnce() -> R) -> R {
     let saved: u64;
     unsafe {
@@ -250,8 +316,9 @@ fn critical_section<R>(f: impl FnOnce() -> R) -> R {
     out
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(any(not(target_arch = "aarch64"), test))]
 #[inline]
+#[cfg_attr(test, allow(dead_code))]
 fn critical_section<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
@@ -311,6 +378,8 @@ pub fn clear_broker_for_task(id: TaskId) {
 
 #[cfg(test)]
 mod tests {
+    use core::mem::MaybeUninit;
+
     use super::*;
 
     fn id(n: u16) -> TaskId {
@@ -320,10 +389,9 @@ mod tests {
     #[test]
     fn send_no_such_task_slot_unchanged() {
         let mut b = IpcBroker::new();
-        let bad_recv = unsafe { TaskId::new_unchecked(99) };
         let mut m = Message::new_zeroed();
         m.sender = id(1);
-        m.receiver = bad_recv;
+        m.recv_raw = 99;
         m.payload_len = 1;
         m.payload[0] = 1;
         assert_eq!(b.try_send(id(1), &m), Err(IpcError::NoSuchTask));
@@ -336,7 +404,7 @@ mod tests {
         let mut m = Message::new_zeroed();
         m.flags = 1;
         m.sender = id(1);
-        m.receiver = id(2);
+        m.recv_raw = u32::from(id(2).raw());
         m.payload_len = 0;
         assert_eq!(b.try_send(id(1), &m), Err(IpcError::UnsupportedFlags));
         assert!(b.slot_is_empty(id(1), id(2)));
@@ -389,7 +457,7 @@ mod tests {
         let mut b = IpcBroker::new();
         let mut m = Message::new_zeroed();
         m.sender = id(1);
-        m.receiver = id(2);
+        m.recv_raw = u32::from(id(2).raw());
         m.payload_len = 257;
         assert_eq!(b.try_send(id(1), &m), Err(IpcError::PayloadTooLarge));
     }
@@ -399,7 +467,7 @@ mod tests {
         let mut b = IpcBroker::new();
         let mut m = Message::new_zeroed();
         m.sender = id(2);
-        m.receiver = id(1);
+        m.recv_raw = u32::from(id(1).raw());
         m.payload_len = 0;
         assert_eq!(b.try_send(id(1), &m), Err(IpcError::WrongSender));
     }
@@ -409,10 +477,24 @@ mod tests {
         let mut b = IpcBroker::new();
         let mut m = Message::new_zeroed();
         m.sender = id(1);
-        m.receiver = id(2);
+        m.recv_raw = u32::from(id(2).raw());
         m.op = 0;
         m.payload_len = 0;
         assert_eq!(b.try_send(id(1), &m), Err(IpcError::UnsupportedOp));
         assert!(b.slot_is_empty(id(1), id(2)));
+    }
+
+    #[test]
+    fn uart_log_service_routes_to_async_ring() {
+        crate::async_log::reset_queue_for_tests();
+        let mut b = IpcBroker::new();
+        let m = Message::try_build_uart_log(id(1), b"throne-bytes").unwrap();
+        assert_eq!(m.recv_raw, ServiceId::UART_LOG.raw());
+        assert!(b.try_send(id(1), &m).is_ok());
+        let mut slot = MaybeUninit::uninit();
+        assert!(crate::async_log::pop_into(&mut slot));
+        let got = unsafe { slot.assume_init() };
+        assert_eq!(got.task_raw(), 1);
+        assert_eq!(got.payload(), b"throne-bytes");
     }
 }

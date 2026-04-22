@@ -412,11 +412,24 @@ fn ipc_user_recv(out: &mut Message, from: TaskId) -> Result<(), IpcError> {
     IpcError::from_syscall_u64(x0)
 }
 
+/// Log line via broker → [`ServiceId::UART_LOG`] → `async_log` (test-ipc heresy ban).
+///
+/// The UART service path never allocates a broker slot, so [`IpcError::SlotBusy`] cannot occur;
+/// a tight retry loop remains only for hypothetical syscall edge noise.
+fn ipc_uart_log_send(current: TaskId, payload: &[u8]) {
+    let Ok(msg) = Message::try_build_uart_log(current, payload) else {
+        return;
+    };
+    while ipc_user_send(&msg).is_err() {
+        yield_cpu();
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn thread_ipc_a_main() -> ! {
     let tid_a = TaskId::new(1).unwrap();
     let tid_b = TaskId::new(2).unwrap();
-    logging::task_puts(tid_a, "ipc: A start\n");
+    ipc_uart_log_send(tid_a, b"ipc: A start\n");
     let mut seq: u64 = 0;
     loop {
         let msg = Message::try_build_direct(tid_a, tid_b, &seq.to_le_bytes()).unwrap();
@@ -446,7 +459,7 @@ pub extern "C" fn thread_ipc_a_main() -> ! {
 pub extern "C" fn thread_ipc_b_main() -> ! {
     let tid_a = TaskId::new(1).unwrap();
     let tid_b = TaskId::new(2).unwrap();
-    logging::task_puts(tid_b, "ipc: B start\n");
+    ipc_uart_log_send(tid_b, b"ipc: B start\n");
     loop {
         let mut m = Message::new_zeroed();
         loop {
@@ -456,7 +469,10 @@ pub extern "C" fn thread_ipc_b_main() -> ! {
                 Err(_) => yield_cpu(),
             }
         }
-        logging::task_puts_ipc_delivered(tid_b, &m);
+        let mut route_line = [0u8; 64];
+        if let Some(slice) = logging::ipc_delivered_line_buf(&m, &mut route_line) {
+            ipc_uart_log_send(tid_b, slice);
+        }
         let n = usize::min(m.payload_len as usize, 8);
         let mut le = [0u8; 8];
         le[..n].copy_from_slice(&m.payload[..n]);

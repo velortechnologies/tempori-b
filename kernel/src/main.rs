@@ -299,6 +299,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         #[cfg(board = "rpi5")]
         arch_timer::uart_report_cntp_line(b"temporis stage0: arch-timer-post-rearm");
         logging::task_puts(kernel::ipc::TaskId::new(0).unwrap(), "ready\n");
+        logging::enable_async_uart_queue();
         unsafe {
             /* Kernel stack must use SP_EL1 for IRQ SPx vectors (offset 0x280). */
             asm!("msr SPSel, #1", options(nomem, nostack));
@@ -428,6 +429,11 @@ fn idle_thread_main() -> ! {
     let mut n: u64 = 0;
     let mut printed_ticks: u64 = 0;
     loop {
+        for _ in 0..32 {
+            if !logging::drain_uart_step() {
+                break;
+            }
+        }
         if kernel::kernel_boot_mode() == BootMode::TestTimer {
             let t = sched::timer_tick_count();
             while printed_ticks < t {
