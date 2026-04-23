@@ -6,7 +6,9 @@ and writes ``artifacts/rt3a-tabularium-mirror.md`` (gitignored) — one file to 
 Tabularium ``rtos/meetings/rt-3a-latency`` via ``say_document`` / ``append_document``.
 
 Requires the same acknowledgments as ``pi5-full-rite`` (``PI5_HOST``, flash ack, optional
-``PI5_REMOTE_OBJCOPY``). Default: release kernel (``PI5_RELEASE=1`` and ``RTOS_KERNEL_RELEASE=1``).
+``PI5_REMOTE_OBJCOPY``). Sets ``PI5_CMDLINE_MINIMAL_BARE_METAL=1`` (drop Linux ``rdinit=`` cruft),
+``PI5_MIRROR_STANDARD_KERNELS=1`` (same image to ``kernel8.img`` + ``kernel_2712.img``). Default:
+release kernel (``PI5_RELEASE=1`` and ``RTOS_KERNEL_RELEASE=1``).
 """
 
 from __future__ import annotations
@@ -60,11 +62,14 @@ def main() -> int:
 
     env = os.environ.copy()
     env["PI5_CMDLINE_MODE"] = "test-irq-latency"
+    env["PI5_CMDLINE_MINIMAL_BARE_METAL"] = "1"
+    env["PI5_MIRROR_STANDARD_KERNELS"] = "1"
     env["PI5_EXPECT_TEST_IRQ_LATENCY"] = "1"
     env["PI5_RELEASE"] = env.get("PI5_RELEASE", "1")
     env["RTOS_KERNEL_RELEASE"] = env.get("RTOS_KERNEL_RELEASE", "1")
     if not env.get("PI5_SMOKE_TIMEOUT"):
         env["PI5_SMOKE_TIMEOUT"] = "120"
+    env.setdefault("PI5_DEVBOARD_RESET", "1")
 
     mirror_chunks: list[str] = []
     for run in (1, 2, 3):

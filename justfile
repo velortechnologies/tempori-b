@@ -36,7 +36,7 @@ flash *args:
     export PI5_REMOTE_OBJCOPY=1
     export PI5_I_WILL_FLASH_SDA=1
     export PI5_CMDLINE_MODE="$MODE"
-    unset PI5_EXPECT_TEST_IPC PI5_EXPECT_TEST_HARD_REALTIME_SMOKE PI5_EXPECT_TEST_HARD_REALTIME_IPC PI5_EXPECT_TEST_IRQ_LATENCY 2>/dev/null || true
+    unset PI5_EXPECT_TEST_IPC PI5_EXPECT_TEST_HARD_REALTIME_SMOKE PI5_EXPECT_TEST_HARD_REALTIME_IPC PI5_EXPECT_TEST_IRQ_LATENCY PI5_CMDLINE_MINIMAL_BARE_METAL PI5_MIRROR_STANDARD_KERNELS 2>/dev/null || true
     case "$MODE" in
         test-ipc)
             export PI5_EXPECT_TEST_IPC=1
@@ -52,6 +52,8 @@ flash *args:
             ;;
         test-irq-latency)
             export PI5_EXPECT_TEST_IRQ_LATENCY=1
+            export PI5_CMDLINE_MINIMAL_BARE_METAL=1
+            export PI5_MIRROR_STANDARD_KERNELS=1
             export PI5_SMOKE_TIMEOUT="${PI5_SMOKE_TIMEOUT:-120}"
             ;;
         *)

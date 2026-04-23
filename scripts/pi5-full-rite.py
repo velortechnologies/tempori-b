@@ -43,6 +43,9 @@ Env:
 - ``PI5_CMDLINE_MODE=<token>`` — while the boot FAT is mounted, merge ``mode=<token>`` into
   ``cmdline.txt`` (strip prior ``mode=`` words, preserve other tokens). Pi firmware passes this into
   FDT ``/chosen/bootargs`` (meeting ``ipc-pi5``). Example: ``PI5_CMDLINE_MODE=test-ipc``.
+- ``PI5_CMDLINE_MINIMAL_BARE_METAL=1`` — with ``PI5_CMDLINE_MODE`` set: replace ``cmdline.txt`` with
+  ``console=serial0,115200 mode=<token>`` only (drops ``rdinit=``, ``init=``, duplicate consoles, etc.).
+  Use for bare-metal harnesses when the FAT still carries a Linux rescue cmdline.
 - ``PI5_STRIP_CMDLINE_MODE=1`` — remove every ``mode=*`` token from ``cmdline.txt`` and do **not** add
   a replacement (default kernel bootargs / no ``mode=``). Ignored when ``PI5_CMDLINE_MODE`` is set.
 - ``PI5_EXPECT_TEST_IPC=1`` — serial pass requires IPC demo lines (not the figlet banner); default
@@ -54,6 +57,8 @@ Env:
 - ``PI5_EXPECT_TEST_IRQ_LATENCY=1`` — serial pass requires ``irq-latency: VERDICT=COMPLETE`` (RT-3a);
   use with ``PI5_CMDLINE_MODE=test-irq-latency``. Suggest ``PI5_SMOKE_TIMEOUT=120`` (512 samples ×
   50 ms sleep cadence + boot).
+- ``PI5_DEVBOARD_RESET=1`` — after flash, run ``devboard off`` / ``on`` before UART capture (helps
+  one-shot bare-metal banners).
 - When **not** mirroring: if the **other** standard slot (``kernel_2712.img`` / ``kernel8.img``) still exists
   with a **different** sha256 than the flashed image, the rite prints a **WARNING** (e.g. Linux left in sibling
   slot while firmware loads the primary target).
@@ -134,6 +139,9 @@ def main() -> int:
     expect_rt_ipc = os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_IPC") == "1"
     expect_irq_latency = os.environ.get("PI5_EXPECT_TEST_IRQ_LATENCY") == "1"
     cmdline_mode = os.environ.get("PI5_CMDLINE_MODE", "").strip()
+    cmdline_minimal_bm = (
+        os.environ.get("PI5_CMDLINE_MINIMAL_BARE_METAL", "").strip() == "1"
+    )
     strip_cmdline_mode = os.environ.get("PI5_STRIP_CMDLINE_MODE", "").strip() == "1"
     timeout = float(os.environ.get("PI5_SMOKE_TIMEOUT", "45"))
     if expect_ipc and timeout < 35.0:
@@ -158,6 +166,12 @@ def main() -> int:
         print(
             "pi5-full-rite: PI5_CMDLINE_MODE must be 1..48 chars [a-z0-9-] "
             f"(unsafe or invalid: {cmdline_mode!r})",
+            file=sys.stderr,
+        )
+        return 1
+    if cmdline_minimal_bm and not cmdline_mode:
+        print(
+            "pi5-full-rite: PI5_CMDLINE_MINIMAL_BARE_METAL=1 requires PI5_CMDLINE_MODE",
             file=sys.stderr,
         )
         return 1
@@ -356,6 +370,7 @@ def main() -> int:
         q_cmdline = shlex.quote(cmdline_mode)
         strip_flag = "1" if strip_cmdline_mode else "0"
         mir_flag = "1" if mirror_std else "0"
+        minimal_flag = "1" if cmdline_minimal_bm else "0"
         force_k8 = os.environ.get("PI5_FORCE_KERNEL8") == "1"
         fk8_flag = "1" if force_k8 else "0"
         remote_script = f"""set -euo pipefail
@@ -367,7 +382,8 @@ MIRROR_PI5={mir_flag}
 PI5_FORCE_KERNEL8={fk8_flag}
 PI5_CMDLINE_MODE_VAL={q_cmdline}
 PI5_STRIP_CMDLINE_MODE_FLAG={strip_flag}
-echo "pi5-full-rite[remote]: BOOT_DEV=$BOOT_DEV REMOTE_IMG=$REMOTE_IMG MIRROR_PI5=$MIRROR_PI5 PI5_FORCE_KERNEL8=$PI5_FORCE_KERNEL8 PI5_CMDLINE_MODE_VAL_len=${{#PI5_CMDLINE_MODE_VAL}} strip_mode=${{PI5_STRIP_CMDLINE_MODE_FLAG}}"
+PI5_CMDLINE_MINIMAL_BARE_METAL_FLAG={minimal_flag}
+echo "pi5-full-rite[remote]: BOOT_DEV=$BOOT_DEV REMOTE_IMG=$REMOTE_IMG MIRROR_PI5=$MIRROR_PI5 PI5_FORCE_KERNEL8=$PI5_FORCE_KERNEL8 PI5_CMDLINE_MODE_VAL_len=${{#PI5_CMDLINE_MODE_VAL}} strip_mode=${{PI5_STRIP_CMDLINE_MODE_FLAG}} minimal_bm=${{PI5_CMDLINE_MINIMAL_BARE_METAL_FLAG}}"
 """
         remote_script += """
 command -v devboard >/dev/null
@@ -420,7 +436,15 @@ if [[ "$PI5_FORCE_KERNEL8" == "1" ]]; then
   echo "pi5-full-rite[remote]: PI5_FORCE_KERNEL8 — config.txt now forces kernel=kernel8.img (pi-2 bare-metal)"
 fi
 
-if [[ -n "$PI5_CMDLINE_MODE_VAL" ]]; then
+if [[ -n "$PI5_CMDLINE_MODE_VAL" ]] && [[ "$PI5_CMDLINE_MINIMAL_BARE_METAL_FLAG" == "1" ]]; then
+  CL="$MP/cmdline.txt"
+  printf 'console=serial0,115200 mode=%s\\n' "$PI5_CMDLINE_MODE_VAL" > "$CL"
+  sync
+  echo "pi5-full-rite[remote]: cmdline.txt minimal bare-metal (console=serial0,115200 mode=…)"
+  prev=""
+  while IFS= read -r line || [[ -n "$line" ]]; do prev+="$line "; done < "$CL"
+  echo "${prev:0:320}"
+elif [[ -n "$PI5_CMDLINE_MODE_VAL" ]]; then
   CL="$MP/cmdline.txt"
   old=""
   if [[ -f "$CL" ]]; then
@@ -578,6 +602,13 @@ rmdir "$MP" 2>/dev/null || true
         t_cap = max(1, int(timeout + 0.999))
         q_serial = shlex.quote(serial_path)
         dual = dual_baud_wanted()
+        devboard_reset_capture = os.environ.get("PI5_DEVBOARD_RESET") == "1"
+        reset_before_cat = ""
+        if devboard_reset_capture:
+            reset_before_cat = """
+command -v devboard >/dev/null && { devboard off >/dev/null 2>&1; sleep 3; devboard on >/dev/null 2>&1; sleep 4; } || true
+echo "pi5-full-rite[remote]: PI5_DEVBOARD_RESET cold cycle before serial capture"
+"""
         probe_phase = (
             os.environ.get("PI5_PROBE_BUILD") == "1"
             or os.environ.get("PI5_EXPECT_C_PROBE") == "1"
@@ -622,6 +653,7 @@ set -euo pipefail
 devboard on
 echo "pi5-full-rite[remote]: devboard on — serial capture follows (stage0 banner is one-shot)"
 sleep 2
+{reset_before_cat}
 set +e
 stty -F {q_serial} 115200 raw -echo 2>/dev/null || true
 timeout {t_cap} cat {q_serial}

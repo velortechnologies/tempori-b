@@ -578,6 +578,11 @@ def maybe_build_rpi5(root: Path) -> None:
         "--target",
         "aarch64-unknown-none-softfloat",
     ]
+    if (
+        os.environ.get("PI5_RELEASE") == "1"
+        or os.environ.get("RTOS_KERNEL_RELEASE") == "1"
+    ):
+        cmd.append("--release")
     if os.environ.get("PI5_PROBE_BUILD") == "1":
         cmd.extend(["--features", "pi5-probe"])
     subprocess.run(cmd, cwd=root, check=True, env=env)
