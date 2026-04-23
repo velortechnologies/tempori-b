@@ -9,6 +9,19 @@ use kernel::bsp::uart;
 use crate::sched;
 use crate::time;
 
+#[inline]
+fn pure_oneshot_sleepers_on_pi_rt() -> bool {
+    #[cfg(board = "rpi5")]
+    {
+        kernel::pi_rt_measurement_boot(kernel::kernel_boot_mode())
+    }
+    #[cfg(not(board = "rpi5"))]
+    {
+        let _ = ();
+        false
+    }
+}
+
 /// Same nominal period as the legacy `CNTP_TVAL_EL0 = 0x10000` tick (~1.2 ms @ 54 MHz).
 const PERIOD_TICKS: u64 = 0x10_000;
 
@@ -27,7 +40,11 @@ pub fn rearm() {
             let dt = time::ns_interval_to_counter_ticks(delta_ns, freq_hz);
             now_c.wrapping_add(dt)
         };
-        wake_c.min(periodic_next)
+        if pure_oneshot_sleepers_on_pi_rt() {
+            wake_c
+        } else {
+            wake_c.min(periodic_next)
+        }
     } else {
         periodic_next
     };

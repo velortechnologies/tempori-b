@@ -252,6 +252,9 @@ fn run_sleeper_phase(phase: &[u8], n: usize) {
         }
     }
     uart_print_bytes(b"  UART: summary-only (no per-iteration serial in hot path)\n");
+    uart_print_bytes(b"  rt4: wake_lateness_p99_max_claim_ns=TBD (fill after Pi baseline)\n");
+    uart_print_bytes(b"  rt4: irq_masked_window_max_us_cap=TBD\n");
+    uart_print_bytes(b"  rt4: stamp_pair_adjacent_us_cap=20 (test-ipc path only)\n");
 }
 
 fn ipc_user_send(msg: &Message) -> Result<(), IpcError> {
@@ -522,6 +525,9 @@ pub extern "C" fn thread_rt_ipc_b_main() -> ! {
         }
     }
     uart_print_bytes(b"  UART: summary-only\n");
+    uart_print_bytes(b"  rt4: wake_lateness_p99_max_claim_ns=TBD (fill after Pi baseline)\n");
+    uart_print_bytes(b"  rt4: irq_masked_window_max_us_cap=TBD\n");
+    uart_print_bytes(b"  rt4: stamp_pair_adjacent_us_cap=20 (test-ipc path only)\n");
     uart_print_bytes(b"rt: ipc receiver finished\n");
     loop {
         yield_cpu();

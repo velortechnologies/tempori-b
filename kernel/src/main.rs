@@ -469,11 +469,12 @@ fn pi5_serial_probe_loop(dtb: *const u8) -> ! {
     }
 }
 
+/// Pi RT measurement modes: timer ticks must not be driven through idle `svc #2` (PPI-only path).
 #[inline]
-fn omit_idle_svc2_poll_for_rt3_pi() -> bool {
+fn omit_idle_svc2_poll_for_pi_rt_measurement() -> bool {
     #[cfg(board = "rpi5")]
     {
-        kernel::kernel_boot_mode() == BootMode::TestIrqLatency
+        kernel::pi_rt_measurement_boot(kernel::kernel_boot_mode())
     }
     #[cfg(not(board = "rpi5"))]
     {
@@ -482,10 +483,10 @@ fn omit_idle_svc2_poll_for_rt3_pi() -> bool {
 }
 
 /// Thread 0 body: drive scheduler ticks via `svc #2` so we always have a real EL1 sync frame for `switch_context` (TCG may not deliver timer IRQ/ISTATUS reliably).
-/// `mode=test-irq-latency` omits these polls on **Pi 5** so timer work runs only through the PPI IRQ path; QEMU `virt` keeps them for TCG liveness.
+/// Pi RT measurement modes (`kernel::pi_rt_measurement_boot`) omit these polls on **Pi 5** so timer work runs only through the PPI IRQ path; QEMU `virt` keeps them for TCG liveness.
 fn idle_thread_main() -> ! {
     /* One cooperative tick before the idle throttle so thread 1/2 start without waiting for `n % stride`. */
-    if !omit_idle_svc2_poll_for_rt3_pi() {
+    if !omit_idle_svc2_poll_for_pi_rt_measurement() {
         unsafe {
             asm!("svc #2", options(nomem));
         }
@@ -507,7 +508,7 @@ fn idle_thread_main() -> ! {
         }
         /* Throttle: full `svc` every tick would melt the emulator; `arch_timer::rearm` keeps IRQs sane when they do fire. */
         n = n.wrapping_add(1);
-        if !omit_idle_svc2_poll_for_rt3_pi() && n.is_multiple_of(64) {
+        if !omit_idle_svc2_poll_for_pi_rt_measurement() && n.is_multiple_of(64) {
             unsafe {
                 asm!("svc #2", options(nomem));
             }
@@ -516,7 +517,7 @@ fn idle_thread_main() -> ! {
         unsafe {
             asm!("mrs {0}, CNTP_CTL_EL0", out(reg) ctl, options(nomem, nostack));
         }
-        if !omit_idle_svc2_poll_for_rt3_pi() && (ctl & (1 << 2)) != 0 {
+        if !omit_idle_svc2_poll_for_pi_rt_measurement() && (ctl & (1 << 2)) != 0 {
             unsafe {
                 asm!("svc #2", options(nomem));
             }

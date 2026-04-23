@@ -47,6 +47,14 @@ pub const MAX_THREADS: usize = 4;
 const _: () = assert!(MAX_THREADS == 4);
 const _: () = assert!((8192 - size_of::<El1IrqFrame>()).is_multiple_of(16));
 
+/// Idle thread is always runnable but must lose every EDF tie against workers.
+const EDF_DEADLINE_IDLE: u64 = u64::MAX;
+
+#[inline]
+fn use_edf_sched() -> bool {
+    cfg!(board = "rpi5") && kernel::pi_rt_measurement_boot(kernel::kernel_boot_mode())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum ThreadState {
@@ -60,6 +68,8 @@ pub struct Thread {
     state: ThreadState,
     /// Wake time in [`time::monotonic_ns`] when [`ThreadState::Sleeping`]; ignored if runnable.
     wake_at: u64,
+    /// Earliest-deadline key for runnable threads (Pi RT measurement modes); [`EDF_DEADLINE_IDLE`] for idle.
+    edf_deadline_ns: u64,
     /// Reserved for future weighted timeslicing — v0 scheduler ignores this field.
     #[allow(dead_code)]
     weight: u8,
@@ -71,6 +81,7 @@ impl Thread {
             saved_sp: 0,
             state: ThreadState::Runnable,
             wake_at: 0,
+            edf_deadline_ns: 0,
             weight,
         }
     }
@@ -157,7 +168,9 @@ pub fn earliest_sleep_deadline_ns() -> Option<u64> {
 pub unsafe fn rt_set_yield_storm_active(active: bool) {
     if active {
         THREADS[2].state = ThreadState::Runnable;
+        THREADS[2].edf_deadline_ns = 0;
         THREADS[3].state = ThreadState::Runnable;
+        THREADS[3].edf_deadline_ns = 0;
     } else {
         THREADS[2].state = ThreadState::Sleeping;
         THREADS[2].wake_at = u64::MAX;
@@ -264,6 +277,7 @@ pub unsafe fn init(boot_mode: BootMode) {
             THREADS[i].wake_at = u64::MAX;
         }
     }
+    THREADS[0].edf_deadline_ns = EDF_DEADLINE_IDLE;
     CURRENT = 0;
 }
 
@@ -294,12 +308,49 @@ unsafe fn wake_sleepers(now: u64) -> Option<usize> {
         let t = &raw mut THREADS[i];
         if (*t).state == ThreadState::Sleeping && now >= (*t).wake_at {
             (*t).state = ThreadState::Runnable;
+            (*t).edf_deadline_ns = (*t).wake_at;
             if first_woken.is_none() {
                 first_woken = Some(i);
             }
         }
     }
     first_woken
+}
+
+unsafe fn best_runnable_edf() -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for j in 0..MAX_THREADS {
+        if !THREADS[j].is_runnable() {
+            continue;
+        }
+        best = Some(match best {
+            None => j,
+            Some(b) => {
+                let dj = THREADS[j].edf_deadline_ns;
+                let db = THREADS[b].edf_deadline_ns;
+                if (dj, j) < (db, b) { j } else { b }
+            }
+        });
+    }
+    best
+}
+
+unsafe fn pick_next_edf_excluding(from: usize) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for j in 0..MAX_THREADS {
+        if j == from || !THREADS[j].is_runnable() {
+            continue;
+        }
+        best = Some(match best {
+            None => j,
+            Some(b) => {
+                let dj = THREADS[j].edf_deadline_ns;
+                let db = THREADS[b].edf_deadline_ns;
+                if (dj, j) < (db, b) { j } else { b }
+            }
+        });
+    }
+    best
 }
 
 unsafe fn pick_next_runnable(from: usize) -> usize {
@@ -320,7 +371,17 @@ pub unsafe fn on_timer_tick_with_now(now: u64) {
     clear_irq_switch_request();
     let woken = wake_sleepers(now);
     let cur = CURRENT;
-    let next = woken.unwrap_or_else(|| pick_next_runnable(cur));
+    // EDF: refresh the running thread's deadline key each tick so a stale `edf_deadline_ns` cannot
+    // block preemption after wake (idle thread 0 keeps `EDF_DEADLINE_IDLE` — never overwrite).
+    if use_edf_sched() && cur != 0 {
+        THREADS[cur].edf_deadline_ns = now;
+    }
+    let next = if use_edf_sched() {
+        let _ = woken;
+        best_runnable_edf().unwrap_or(cur)
+    } else {
+        woken.unwrap_or_else(|| pick_next_runnable(cur))
+    };
     if next != cur {
         let ok = try_request_switch(cur, next);
         if ok {
@@ -337,7 +398,14 @@ unsafe fn pick_next_for_syscall(from: usize) -> usize {
 pub unsafe fn yield_current(_frame: *mut El1IrqFrame) {
     clear_irq_switch_request();
     let cur = CURRENT;
-    let next = pick_next_for_syscall(cur);
+    if use_edf_sched() {
+        THREADS[cur].edf_deadline_ns = time::monotonic_ns();
+    }
+    let next = if use_edf_sched() {
+        pick_next_edf_excluding(cur).unwrap_or(cur)
+    } else {
+        pick_next_for_syscall(cur)
+    };
     if next != cur && try_request_switch(cur, next) {
         CURRENT = next;
     }
@@ -348,7 +416,11 @@ pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
     clear_irq_switch_request();
     let cur = CURRENT;
     /* Pick while `cur` is still runnable — otherwise [`pick_next_runnable`] skips `cur` and may return `cur` when only the idle slot is runnable, making `svc #1` a no-op spin. */
-    let next = pick_next_for_syscall(cur);
+    let next = if use_edf_sched() {
+        pick_next_edf_excluding(cur).unwrap_or(cur)
+    } else {
+        pick_next_for_syscall(cur)
+    };
     if next == cur {
         arch_timer::rearm();
         return;
@@ -445,12 +517,70 @@ fn ipc_uart_log_send(current: TaskId, payload: &[u8]) {
     }
 }
 
+/// RT-4: absolute `next_deadline += period` for `mode=test-ipc` — **1 s** cadence (meeting / Ferrum: do not
+/// conflate microsecond stamp checks with sub-second pacing unless exit criteria say so).
+const IPC_TEST_PERIOD_NS: u64 = 1_000_000_000;
+
+fn sleep_until_absolute_ns(deadline: u64) {
+    unsafe {
+        asm!("svc #1", in("x0") deadline, options(nomem));
+    }
+}
+
+/// Append decimal `v` into `line[p..]`; returns end index or `None` on overflow.
+fn ipc_rt4_format_u64(line: &mut [u8], p: usize, v: u64) -> Option<usize> {
+    let mut tmp = [0u8; 22];
+    let mut i = 0usize;
+    if v == 0 {
+        tmp[0] = b'0';
+        i = 1;
+    } else {
+        let mut n = v;
+        while n > 0 && i < tmp.len() {
+            tmp[i] = b'0' + ((n % 10) as u8);
+            n /= 10;
+            i += 1;
+        }
+    }
+    let end = p.checked_add(i)?;
+    if end > line.len() {
+        return None;
+    }
+    for j in 0..i {
+        line[p + j] = tmp[i - 1 - j];
+    }
+    Some(end)
+}
+
+fn ipc_rt4_log_line(tid: TaskId, prefix: &[u8], a: u64, sep: &[u8], b: u64) {
+    let mut line = [0u8; 96];
+    if prefix.len() >= line.len() {
+        return;
+    }
+    line[..prefix.len()].copy_from_slice(prefix);
+    let mut p = prefix.len();
+    let Some(p2) = ipc_rt4_format_u64(&mut line, p, a) else {
+        return;
+    };
+    p = p2;
+    if p.saturating_add(sep.len()) > line.len() {
+        return;
+    }
+    line[p..p + sep.len()].copy_from_slice(sep);
+    p += sep.len();
+    let Some(end) = ipc_rt4_format_u64(&mut line, p, b) else {
+        return;
+    };
+    ipc_uart_log_send(tid, &line[..end]);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn thread_ipc_a_main() -> ! {
     let tid_a = TaskId::new(1).unwrap();
     let tid_b = TaskId::new(2).unwrap();
     ipc_uart_log_send(tid_a, b"ipc: A start\n");
     let mut seq: u64 = 0;
+    let mut next_deadline = time::monotonic_ns().saturating_add(IPC_TEST_PERIOD_NS);
     loop {
         let msg = Message::try_build_direct(tid_a, tid_b, &seq.to_le_bytes()).unwrap();
         loop {
@@ -472,6 +602,26 @@ pub extern "C" fn thread_ipc_a_main() -> ! {
         let mut le = [0u8; 8];
         le[..n].copy_from_slice(&got.payload[..n]);
         seq = u64::from_le_bytes(le);
+        next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
+        let now = time::monotonic_ns();
+        if next_deadline > now {
+            sleep_until_absolute_ns(next_deadline);
+        } else {
+            let late_ns = now.saturating_sub(next_deadline);
+            if late_ns > 1_000_000 && seq.is_multiple_of(256) {
+                ipc_rt4_log_line(
+                    tid_a,
+                    b"ipc: rt4 sched_lateness_ns=",
+                    late_ns,
+                    b" seq=",
+                    seq,
+                );
+            }
+            while next_deadline <= time::monotonic_ns() {
+                next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
+            }
+            sleep_until_absolute_ns(next_deadline);
+        }
     }
 }
 
@@ -480,6 +630,7 @@ pub extern "C" fn thread_ipc_b_main() -> ! {
     let tid_a = TaskId::new(1).unwrap();
     let tid_b = TaskId::new(2).unwrap();
     ipc_uart_log_send(tid_b, b"ipc: B start\n");
+    let mut next_deadline = time::monotonic_ns().saturating_add(IPC_TEST_PERIOD_NS);
     loop {
         let mut m = Message::new_zeroed();
         loop {
@@ -489,6 +640,7 @@ pub extern "C" fn thread_ipc_b_main() -> ! {
                 Err(_) => yield_cpu(),
             }
         }
+        let t_recv = time::monotonic_ns();
         let mut route_line = [0u8; 64];
         if let Some(slice) = logging::ipc_delivered_line_buf(&m, &mut route_line) {
             ipc_uart_log_send(tid_b, slice);
@@ -498,7 +650,27 @@ pub extern "C" fn thread_ipc_b_main() -> ! {
         le[..n].copy_from_slice(&m.payload[..n]);
         let v = u64::from_le_bytes(le);
         let reply = v.wrapping_add(1);
-        sleep_for_ns(1_000_000_000);
+        let seq = reply;
+        let t_send = time::monotonic_ns();
+        let pair_adjacent_ns = t_send.saturating_sub(t_recv);
+        if seq.is_multiple_of(512) {
+            ipc_rt4_log_line(
+                tid_b,
+                b"ipc: rt4 pair_adjacent_ns=",
+                pair_adjacent_ns,
+                b" seq=",
+                seq,
+            );
+        }
+        if pair_adjacent_ns > 20_000 && seq.is_multiple_of(128) {
+            ipc_rt4_log_line(
+                tid_b,
+                b"ipc: rt4 WARN stamp_pair_gt_20us_ns=",
+                pair_adjacent_ns,
+                b" seq=",
+                seq,
+            );
+        }
         let out = Message::try_build_direct(tid_b, tid_a, &reply.to_le_bytes()).unwrap();
         loop {
             match ipc_user_send(&out) {
@@ -506,6 +678,26 @@ pub extern "C" fn thread_ipc_b_main() -> ! {
                 Err(IpcError::SlotBusy) => yield_cpu(),
                 Err(_) => yield_cpu(),
             }
+        }
+        next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
+        let now = time::monotonic_ns();
+        if next_deadline > now {
+            sleep_until_absolute_ns(next_deadline);
+        } else {
+            let late_ns = now.saturating_sub(next_deadline);
+            if late_ns > 1_000_000 && seq.is_multiple_of(256) {
+                ipc_rt4_log_line(
+                    tid_b,
+                    b"ipc: rt4 sched_lateness_ns=",
+                    late_ns,
+                    b" seq=",
+                    seq,
+                );
+            }
+            while next_deadline <= time::monotonic_ns() {
+                next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
+            }
+            sleep_until_absolute_ns(next_deadline);
         }
     }
 }

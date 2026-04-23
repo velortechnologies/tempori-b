@@ -13,6 +13,20 @@ mod mmio;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 pub use boot_params::{BootArgsParse, BootMode, parse_boot_mode_from_bootargs};
+
+/// RT-4 / Pi lab: boot modes whose measured timing path must not use idle `svc #2` polling and may
+/// use pure one-shot `CNTP_CVAL` rearm (see `rtos/meetings/rt-4-scheduler-precision`).
+#[inline]
+pub fn pi_rt_measurement_boot(mode: BootMode) -> bool {
+    matches!(
+        mode,
+        BootMode::TestIrqLatency
+            | BootMode::TestIpc
+            | BootMode::TestHardRealtimeSmoke
+            | BootMode::TestHardRealtime
+            | BootMode::TestHardRealtimeIpc
+    )
+}
 #[cfg(board = "rpi5")]
 pub use bsp::{
     GICC_BASE, UART_FBRD_CLOCK48, UART_FBRD_CLOCK50, UART_IBRD_CLOCK48, UART_IBRD_CLOCK50,
@@ -105,6 +119,14 @@ mod tests {
         assert_eq!(UART_IBRD, 1);
         assert_eq!(UART_FBRD, 0);
         assert_eq!(crate::bsp::DTB_RAM_BASE, crate::QEMU_VIRT_DTB_RAM_BASE);
+    }
+
+    #[test]
+    fn pi_rt_measurement_boot_modes() {
+        assert!(pi_rt_measurement_boot(BootMode::TestIpc));
+        assert!(pi_rt_measurement_boot(BootMode::TestIrqLatency));
+        assert!(!pi_rt_measurement_boot(BootMode::Regular));
+        assert!(!pi_rt_measurement_boot(BootMode::TestScheduler));
     }
 
     #[test]

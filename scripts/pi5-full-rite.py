@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Full Pi 5 lab rite: build rpi5 ELF → raw ``kernel*.img`` → ``scp`` → flash **/dev/sda1** on **PI5_HOST** → power → serial banner.
+"""Pi 5 lab: build rpi5 ELF → raw ``kernel*.img`` → ``scp`` → flash **/dev/sda1** on **PI5_HOST** → optional UART capture + serial gates.
+
+Fast path: set ``PI5_SKIP_SERIAL=1`` (``just flash <mode>``) to stop after FAT kernel + ``cmdline.txt`` — no ``cat`` on serial, no ``PI5_EXPECT_*`` checks.
 
 **DESTRUCTIVE** on the management host: overwrites the active kernel file on the FAT boot partition.
 
@@ -59,6 +61,9 @@ Env:
   50 ms sleep cadence + boot).
 - ``PI5_DEVBOARD_RESET=1`` — after flash, run ``devboard off`` / ``on`` before UART capture (helps
   one-shot bare-metal banners).
+- ``PI5_SKIP_SERIAL=1`` — after writing the kernel and ``cmdline.txt`` (when ``PI5_CMDLINE_MODE`` is
+  set), **do not** run UART capture or serial pass checks; exit once the remote flash script succeeds.
+  Use with ``just flash <mode>`` for a fast build/flash/cmdline-only loop.
 - When **not** mirroring: if the **other** standard slot (``kernel_2712.img`` / ``kernel8.img``) still exists
   with a **different** sha256 than the flashed image, the rite prints a **WARNING** (e.g. Linux left in sibling
   slot while firmware loads the primary target).
@@ -134,6 +139,7 @@ def main() -> int:
     serial_path = os.environ.get("PI5_SERIAL", "/dev/ttyUSB0")
     ssh_extra = parse_ssh_opts(os.environ.get("PI5_SSH_OPTS", ""))
     skip_flash = os.environ.get("PI5_SKIP_FLASH") == "1"
+    skip_serial = os.environ.get("PI5_SKIP_SERIAL") == "1"
     expect_ipc = os.environ.get("PI5_EXPECT_TEST_IPC") == "1"
     expect_rt_smoke = os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_SMOKE") == "1"
     expect_rt_ipc = os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_IPC") == "1"
@@ -599,24 +605,33 @@ echo "pi5-full-rite[scroll-evidence]: compare sha256_each_kernel_img — mismatc
 umount "$MP"
 rmdir "$MP" 2>/dev/null || true
 """
-        t_cap = max(1, int(timeout + 0.999))
-        q_serial = shlex.quote(serial_path)
-        dual = dual_baud_wanted()
-        devboard_reset_capture = os.environ.get("PI5_DEVBOARD_RESET") == "1"
-        reset_before_cat = ""
-        if devboard_reset_capture:
-            reset_before_cat = """
+        if skip_serial:
+            remote_script += """
+devboard on
+sync
+sleep 1
+echo "pi5-full-rite[remote]: PI5_SKIP_SERIAL=1 — kernel + cmdline done; UART capture skipped"
+"""
+            serial_ssh_timeout = 120.0
+        else:
+            t_cap = max(1, int(timeout + 0.999))
+            q_serial = shlex.quote(serial_path)
+            dual = dual_baud_wanted()
+            devboard_reset_capture = os.environ.get("PI5_DEVBOARD_RESET") == "1"
+            reset_before_cat = ""
+            if devboard_reset_capture:
+                reset_before_cat = """
 command -v devboard >/dev/null && { devboard off >/dev/null 2>&1; sleep 3; devboard on >/dev/null 2>&1; sleep 4; } || true
 echo "pi5-full-rite[remote]: PI5_DEVBOARD_RESET cold cycle before serial capture"
 """
-        probe_phase = (
-            os.environ.get("PI5_PROBE_BUILD") == "1"
-            or os.environ.get("PI5_EXPECT_C_PROBE") == "1"
-            or os.environ.get("PI5_EXPECT_FERRUM_BANG") == "1"
-        )
-        if dual:
-            if probe_phase:
-                remote_script += f"""
+            probe_phase = (
+                os.environ.get("PI5_PROBE_BUILD") == "1"
+                or os.environ.get("PI5_EXPECT_C_PROBE") == "1"
+                or os.environ.get("PI5_EXPECT_FERRUM_BANG") == "1"
+            )
+            if dual:
+                if probe_phase:
+                    remote_script += f"""
 devboard on
 echo "pi5-full-rite[remote]: devboard on — dual baud probe capture (Ferrum gate)"
 sleep 2
@@ -631,8 +646,8 @@ ec=$?
 set -euo pipefail
 [[ "$ec" -eq 0 || "$ec" -eq 124 ]]
 """
-            else:
-                remote_script += f"""
+                else:
+                    remote_script += f"""
 devboard on
 echo "pi5-full-rite[remote]: devboard on — dual baud banner capture (two boots)"
 sleep 2
@@ -648,8 +663,8 @@ ec=$?
 set -euo pipefail
 [[ "$ec" -eq 0 || "$ec" -eq 124 ]]
 """
-        else:
-            remote_script += f"""
+            else:
+                remote_script += f"""
 devboard on
 echo "pi5-full-rite[remote]: devboard on — serial capture follows (stage0 banner is one-shot)"
 sleep 2
@@ -662,9 +677,10 @@ set -euo pipefail
 [[ "$ec" -eq 0 || "$ec" -eq 124 ]]
 """
 
-        serial_ssh_timeout = 240.0 + float(t_cap) * (2.0 if dual else 1.0)
-        if dual and not probe_phase:
-            serial_ssh_timeout += 45.0
+            serial_ssh_timeout = 240.0 + float(t_cap) * (2.0 if dual else 1.0)
+            if dual and not probe_phase:
+                serial_ssh_timeout += 45.0
+
         r = ssh_bash(
             host,
             remote_script,
@@ -684,6 +700,15 @@ set -euo pipefail
         if out.strip():
             print(out)
         text = out
+
+        if skip_serial:
+            print(
+                "pi5-full-rite: ok — kernel + cmdline on FAT "
+                "(PI5_SKIP_SERIAL=1: no UART capture). "
+                "Serial smoke: `just test-pi5` or set PI5_EXPECT_* for scripts/pi5-smoke.py",
+                file=sys.stderr,
+            )
+            return 0
 
     c_probe = os.environ.get("PI5_EXPECT_C_PROBE") == "1"
     ferrum = os.environ.get("PI5_EXPECT_FERRUM_BANG") == "1"
