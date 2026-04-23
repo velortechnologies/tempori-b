@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """RT-3a: three Pi 5 release flashes + serial captures for ``mode=test-irq-latency``.
 
-Appends each raw capture (stdout from ``pi5-full-rite.py``) to ``docs/pi5-irq-latency.md``.
-Also print Tabularium reminder: paste the same blocks into ``rtos/meetings/rt-3a-latency``.
+Appends each raw capture (stdout from ``pi5-full-rite.py``) to ``docs/pi5-irq-latency.md``,
+and writes ``artifacts/rt3a-tabularium-mirror.md`` (gitignored) — one file to copy into
+Tabularium ``rtos/meetings/rt-3a-latency`` via ``say_document`` / ``append_document``.
 
 Requires the same acknowledgments as ``pi5-full-rite`` (``PI5_HOST``, flash ack, optional
 ``PI5_REMOTE_OBJCOPY``). Default: release kernel (``PI5_RELEASE=1`` and ``RTOS_KERNEL_RELEASE=1``).
@@ -65,6 +66,7 @@ def main() -> int:
     if not env.get("PI5_SMOKE_TIMEOUT"):
         env["PI5_SMOKE_TIMEOUT"] = "120"
 
+    mirror_chunks: list[str] = []
     for run in (1, 2, 3):
         print(f"pi5-irq-latency-evidence: run {run}/3 …", file=sys.stderr)
         r = subprocess.run(
@@ -98,7 +100,21 @@ def main() -> int:
             "```\n\n"
         )
         ledger.write_text(ledger.read_text(encoding="utf-8") + append, encoding="utf-8")
+        mirror_chunks.append(append)
         print(f"pi5-irq-latency-evidence: run {run} appended to {ledger}", file=sys.stderr)
+
+    mirror_dir = root / "artifacts"
+    mirror_dir.mkdir(parents=True, exist_ok=True)
+    mirror_path = mirror_dir / "rt3a-tabularium-mirror.md"
+    mirror_header = (
+        "# RT-3a — Tabularium paste bundle (machine-generated)\n\n"
+        "Pi 5 serial evidence (three boots). Copy from the line after `---` into Tabularium "
+        "`rtos/meetings/rt-3a-latency` (e.g. `say_document` from **Cogis** or `append_document` "
+        "for raw continuation).\n\n"
+        "---\n\n"
+    )
+    mirror_path.write_text(mirror_header + "".join(mirror_chunks), encoding="utf-8")
+    print(f"pi5-irq-latency-evidence: Tabularium mirror bundle → {mirror_path}", file=sys.stderr)
 
     print(
         "pi5-irq-latency-evidence: ok — paste the three ```text blocks (or full appended section) "

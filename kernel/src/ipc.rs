@@ -486,6 +486,7 @@ mod tests {
 
     #[test]
     fn uart_log_service_routes_to_async_ring() {
+        let _g = crate::async_log::lock_ring_for_tests();
         crate::async_log::reset_queue_for_tests();
         let mut b = IpcBroker::new();
         let m = Message::try_build_uart_log(id(1), b"throne-bytes").unwrap();

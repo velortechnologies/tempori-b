@@ -140,12 +140,22 @@ pub fn reset_queue_for_tests() {
     reset_for_test();
 }
 
+/// Host tests share the global ring; take this guard before any `try_push` / `pop_into` sequence.
+#[cfg(test)]
+pub(crate) fn lock_ring_for_tests() -> std::sync::MutexGuard<'static, ()> {
+    static RING_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    RING_TEST_LOCK
+        .lock()
+        .expect("async_log ring test lock poisoned")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn push_pop_roundtrip() {
+        let _g = lock_ring_for_tests();
         reset_for_test();
         assert!(try_push(1, b"hello"));
         let mut slot = MaybeUninit::uninit();
@@ -157,6 +167,7 @@ mod tests {
 
     #[test]
     fn drop_newest_when_full_smoke() {
+        let _g = lock_ring_for_tests();
         reset_for_test();
         // Fill ring until one slot remains free (RING_CAP-1 pushes), then one more fills.
         for i in 0..RING_CAP - 1 {

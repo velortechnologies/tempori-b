@@ -1,4 +1,6 @@
 /target
+/scripts/__pycache__/
+/artifacts/
 **/*.rs.bk
 /virt-dump.dtb
 /experiments/pi-c-probe/*.o

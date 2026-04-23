@@ -53,8 +53,9 @@ export PI5_REMOTE_OBJCOPY=1     # when local objcopy is missing
 just flash test-irq-latency
 ```
 
-Triple capture (three boots, **release** kernel each time) — appends fenced raw serial **below** and
-reminds you to mirror into Tabularium `rtos/meetings/rt-3a-latency`:
+Triple capture (three boots, **release** kernel each time) — appends fenced raw serial **below**,
+writes **`artifacts/rt3a-tabularium-mirror.md`** (gitignored) for a one-shot paste into Tabularium
+`rtos/meetings/rt-3a-latency`, and prints a reminder on stderr:
 
 ```bash
 just pi5-irq-latency-evidence
