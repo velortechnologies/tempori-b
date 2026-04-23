@@ -31,6 +31,19 @@ Required evidence per run:
 - The current condition is an idle-timer measurement: one sleeping measurer plus
   the timer/scheduler path, not a loaded scheduler stress profile.
 
+## QEMU reference bundle (not Pi)
+
+For **comparison / CI** only: three successive QEMU `virt` captures live in
+**`docs/rt3a-irq-latency-qemu-reference-runs.md`** (regenerate with
+`just collect-rt3a-qemu-reference`). Same meeting scroll may hold a copy for the
+Inquisition — **do not** treat `Board: qemu-virt` as RT-3a silicon proof.
+
+| QEMU ref run | samples | delivery p99 (ticks) | wake_to_thread p99 (ticks) |
+| --- | --- | --- | --- |
+| 1 | 64 | 1500 | 812 |
+| 2 | 64 | 1625 | 687 |
+| 3 | 64 | 1749 | 500 |
+
 ## Acceptance policy
 
 Default RT-3a evidence is 512 samples x 3 release-mode Pi 5 runs unless the

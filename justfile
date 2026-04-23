@@ -84,6 +84,10 @@ pi5-irq-latency-evidence:
     export RTOS_KERNEL_RELEASE="${RTOS_KERNEL_RELEASE:-1}"
     python3 scripts/pi5-irq-latency-evidence.py
 
+# RT-3a: three QEMU `mode=test-irq-latency` serial captures → `docs/rt3a-irq-latency-qemu-reference-runs.md` (**not** Pi evidence).
+collect-rt3a-qemu-reference:
+    python3 scripts/collect-rt3a-qemu-reference.py
+
 # Serial-only: expect harness output (board must already boot that `mode=`; long capture).
 test-pi5-rt-smoke:
     PI5_EXPECT_TEST_HARD_REALTIME_SMOKE=1 python3 scripts/pi5-smoke.py
