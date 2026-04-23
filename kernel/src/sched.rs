@@ -517,8 +517,8 @@ fn ipc_uart_log_send(current: TaskId, payload: &[u8]) {
     }
 }
 
-/// RT-4: absolute `next_deadline += period` for `mode=test-ipc` — **1 s** cadence (meeting / Ferrum: do not
-/// conflate microsecond stamp checks with sub-second pacing unless exit criteria say so).
+/// RT-4: `mode=test-ipc` — sleep until `next_deadline`, advance by period, then send/recv (**1 s** cadence).
+/// (Meeting `test-ipc`: do not conflate microsecond stamp checks with sub-second pacing unless exit criteria say so.)
 const IPC_TEST_PERIOD_NS: u64 = 1_000_000_000;
 
 fn sleep_until_absolute_ns(deadline: u64) {
@@ -582,6 +582,25 @@ pub extern "C" fn thread_ipc_a_main() -> ! {
     let mut seq: u64 = 0;
     let mut next_deadline = time::monotonic_ns().saturating_add(IPC_TEST_PERIOD_NS);
     loop {
+        let now = time::monotonic_ns();
+        if next_deadline <= now {
+            let late_ns = now.saturating_sub(next_deadline);
+            if late_ns > 1_000_000 && seq.is_multiple_of(256) {
+                ipc_rt4_log_line(
+                    tid_a,
+                    b"ipc: rt4 sched_lateness_ns=",
+                    late_ns,
+                    b" seq=",
+                    seq,
+                );
+            }
+            while next_deadline <= time::monotonic_ns() {
+                next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
+            }
+        }
+        sleep_until_absolute_ns(next_deadline);
+        next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
+
         let msg = Message::try_build_direct(tid_a, tid_b, &seq.to_le_bytes()).unwrap();
         loop {
             match ipc_user_send(&msg) {
@@ -602,26 +621,6 @@ pub extern "C" fn thread_ipc_a_main() -> ! {
         let mut le = [0u8; 8];
         le[..n].copy_from_slice(&got.payload[..n]);
         seq = u64::from_le_bytes(le);
-        next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
-        let now = time::monotonic_ns();
-        if next_deadline > now {
-            sleep_until_absolute_ns(next_deadline);
-        } else {
-            let late_ns = now.saturating_sub(next_deadline);
-            if late_ns > 1_000_000 && seq.is_multiple_of(256) {
-                ipc_rt4_log_line(
-                    tid_a,
-                    b"ipc: rt4 sched_lateness_ns=",
-                    late_ns,
-                    b" seq=",
-                    seq,
-                );
-            }
-            while next_deadline <= time::monotonic_ns() {
-                next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
-            }
-            sleep_until_absolute_ns(next_deadline);
-        }
     }
 }
 
@@ -631,7 +630,27 @@ pub extern "C" fn thread_ipc_b_main() -> ! {
     let tid_b = TaskId::new(2).unwrap();
     ipc_uart_log_send(tid_b, b"ipc: B start\n");
     let mut next_deadline = time::monotonic_ns().saturating_add(IPC_TEST_PERIOD_NS);
+    let mut prev_seq: u64 = 0;
     loop {
+        let now = time::monotonic_ns();
+        if next_deadline <= now {
+            let late_ns = now.saturating_sub(next_deadline);
+            if late_ns > 1_000_000 && prev_seq.is_multiple_of(256) {
+                ipc_rt4_log_line(
+                    tid_b,
+                    b"ipc: rt4 sched_lateness_ns=",
+                    late_ns,
+                    b" seq=",
+                    prev_seq,
+                );
+            }
+            while next_deadline <= time::monotonic_ns() {
+                next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
+            }
+        }
+        sleep_until_absolute_ns(next_deadline);
+        next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
+
         let mut m = Message::new_zeroed();
         loop {
             match ipc_user_recv(&mut m, tid_a) {
@@ -672,6 +691,9 @@ pub extern "C" fn thread_ipc_b_main() -> ! {
             );
         }
         let out = Message::try_build_direct(tid_b, tid_a, &reply.to_le_bytes()).unwrap();
+        if let Some(slice) = logging::ipc_delivered_line_buf(&out, &mut route_line) {
+            ipc_uart_log_send(tid_b, slice);
+        }
         loop {
             match ipc_user_send(&out) {
                 Ok(()) => break,
@@ -679,25 +701,6 @@ pub extern "C" fn thread_ipc_b_main() -> ! {
                 Err(_) => yield_cpu(),
             }
         }
-        next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
-        let now = time::monotonic_ns();
-        if next_deadline > now {
-            sleep_until_absolute_ns(next_deadline);
-        } else {
-            let late_ns = now.saturating_sub(next_deadline);
-            if late_ns > 1_000_000 && seq.is_multiple_of(256) {
-                ipc_rt4_log_line(
-                    tid_b,
-                    b"ipc: rt4 sched_lateness_ns=",
-                    late_ns,
-                    b" seq=",
-                    seq,
-                );
-            }
-            while next_deadline <= time::monotonic_ns() {
-                next_deadline = next_deadline.saturating_add(IPC_TEST_PERIOD_NS);
-            }
-            sleep_until_absolute_ns(next_deadline);
-        }
+        prev_seq = seq;
     }
 }
