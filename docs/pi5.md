@@ -119,6 +119,10 @@ just pi5-full-rite
 
 Paste **`pi5-full-rite[scroll-evidence]`** plus **raw serial** into Tabularium **`rtos/meetings/ipc-pi5`** for the Inquisition record.
 
+### `mode=test-irq-latency` (RT-3a)
+
+Use **`just flash test-irq-latency`** (sets **`PI5_CMDLINE_MODE`** + **`PI5_EXPECT_TEST_IRQ_LATENCY=1`**, long capture) or **`just pi5-irq-latency-evidence`** for three release runs that append serial to **`docs/pi5-irq-latency.md`**. Meeting scroll: **`rtos/meetings/rt-3a-latency`**. See **`docs/pi5-irq-latency.md`**.
+
 ### UART-only probe (`pi5-probe`)
 
 For “first byte on wire” without FDT/scheduler noise:

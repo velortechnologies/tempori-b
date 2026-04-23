@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""RT-3a: three Pi 5 release flashes + serial captures for ``mode=test-irq-latency``.
+
+Appends each raw capture (stdout from ``pi5-full-rite.py``) to ``docs/pi5-irq-latency.md``.
+Also print Tabularium reminder: paste the same blocks into ``rtos/meetings/rt-3a-latency``.
+
+Requires the same acknowledgments as ``pi5-full-rite`` (``PI5_HOST``, flash ack, optional
+``PI5_REMOTE_OBJCOPY``). Default: release kernel (``PI5_RELEASE=1`` and ``RTOS_KERNEL_RELEASE=1``).
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from qemu_common import repo_root
+
+
+def _git_head(root: Path) -> str:
+    r = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return (r.stdout or "").strip() or "(git rev-parse failed)"
+
+
+def _flash_ok() -> bool:
+    return os.environ.get("PI5_I_WILL_FLASH_SDA") == "1" or os.environ.get(
+        "PI5_AUTOMATED_RITE"
+    ) == "1"
+
+
+def main() -> int:
+    root = repo_root()
+    host = os.environ.get("PI5_HOST", "").strip()
+    if not host:
+        print(
+            "pi5-irq-latency-evidence: PI5_HOST is required (lab management host)",
+            file=sys.stderr,
+        )
+        return 1
+    if not _flash_ok():
+        print(
+            "pi5-irq-latency-evidence: set PI5_I_WILL_FLASH_SDA=1 or PI5_AUTOMATED_RITE=1 "
+            "(same destructive scope as pi5-full-rite)",
+            file=sys.stderr,
+        )
+        return 1
+
+    ledger = root / "docs" / "pi5-irq-latency.md"
+    script = root / "scripts" / "pi5-full-rite.py"
+    head = _git_head(root)
+    stamp = _dt.datetime.now(tz=_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    env = os.environ.copy()
+    env["PI5_CMDLINE_MODE"] = "test-irq-latency"
+    env["PI5_EXPECT_TEST_IRQ_LATENCY"] = "1"
+    env["PI5_RELEASE"] = env.get("PI5_RELEASE", "1")
+    env["RTOS_KERNEL_RELEASE"] = env.get("RTOS_KERNEL_RELEASE", "1")
+    if not env.get("PI5_SMOKE_TIMEOUT"):
+        env["PI5_SMOKE_TIMEOUT"] = "120"
+
+    for run in (1, 2, 3):
+        print(f"pi5-irq-latency-evidence: run {run}/3 …", file=sys.stderr)
+        r = subprocess.run(
+            [sys.executable, str(script)],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        block = (r.stdout or "") + (r.stderr or "")
+        if r.returncode != 0:
+            print(
+                f"pi5-irq-latency-evidence: pi5-full-rite failed (exit {r.returncode})",
+                file=sys.stderr,
+            )
+            if block.strip():
+                print(block[-8000:], file=sys.stderr)
+            return r.returncode or 1
+
+        meta = (
+            f"- kernel tree HEAD: `{head}`\n"
+            f"- idle-timer condition, up to 512 samples; budget per meeting rt-3a-latency\n\n"
+            if run == 1
+            else ""
+        )
+        append = (
+            f"### Pi 5 run {run}/3 — {stamp} (UTC)\n\n"
+            f"{meta}"
+            "```text\n"
+            f"{block.rstrip()}\n"
+            "```\n\n"
+        )
+        ledger.write_text(ledger.read_text(encoding="utf-8") + append, encoding="utf-8")
+        print(f"pi5-irq-latency-evidence: run {run} appended to {ledger}", file=sys.stderr)
+
+    print(
+        "pi5-irq-latency-evidence: ok — paste the three ```text blocks (or full appended section) "
+        "into Tabularium rtos/meetings/rt-3a-latency for the meeting scroll.",
+        file=sys.stderr,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -50,6 +50,7 @@ def pi5_rt_diagnostic_excerpt(text: str, *, tail_bytes: int = 4000) -> str:
         "real_timer_irq_fiq_count=",
         "VERDICT:",
         "NOT_AUTHORITATIVE_INTERRUPTS_DISABLED",
+        "irq-latency:",
     )
     lines = [line for line in text.splitlines() if any(m in line for m in markers)]
     if len(lines) > 120:
@@ -129,6 +130,23 @@ def check_pi5_test_hard_realtime_ipc(text: str) -> str | None:
         return "test-hard-realtime-ipc: timer IRQ/FIQ not delivered (see real_timer_irq_fiq_count=0)"
     if "VERDICT:" not in text:
         return "test-hard-realtime-ipc: missing VERDICT line"
+    return None
+
+
+def check_pi5_test_irq_latency(text: str) -> str | None:
+    """Lab gate for ``mode=test-irq-latency`` (RT-3 / RT-3a silicon evidence)."""
+    if err := check_pi5_banner(text):
+        return err
+    if _REGULAR_BANNER_MARK in text:
+        return "test-irq-latency: unexpected regular-mode ASCII banner (wrong mode?)"
+    if "irq-latency: VERDICT=COMPLETE" not in text:
+        return "test-irq-latency: missing irq-latency: VERDICT=COMPLETE"
+    if "irq-latency: samples=" not in text:
+        return "test-irq-latency: missing irq-latency: samples= line"
+    if "irq-latency: delivery_ticks" not in text:
+        return "test-irq-latency: missing irq-latency: delivery_ticks summary"
+    if "irq-latency: wake_to_thread_ticks" not in text:
+        return "test-irq-latency: missing irq-latency: wake_to_thread_ticks summary"
     return None
 
 
@@ -259,6 +277,8 @@ def dual_baud_wanted() -> bool:
     if os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_SMOKE") == "1":
         return False
     if os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_IPC") == "1":
+        return False
+    if os.environ.get("PI5_EXPECT_TEST_IRQ_LATENCY") == "1":
         return False
     return (
         os.environ.get("PI5_EXPECT_PROBE") == "1"

@@ -27,7 +27,7 @@ flash *args:
     set -euo pipefail
     if [[ $# -lt 1 ]]; then
         echo 'usage: just flash <mode>   e.g. just flash test-ipc' >&2
-        echo '  known gates: test-ipc, test-hard-realtime-smoke, test-hard-realtime-ipc' >&2
+        echo '  known gates: test-ipc, test-hard-realtime-smoke, test-hard-realtime-ipc, test-irq-latency' >&2
         echo '  other modes: merge mode= into cmdline; serial = standard Pi5 banner check' >&2
         exit 1
     fi
@@ -36,7 +36,7 @@ flash *args:
     export PI5_REMOTE_OBJCOPY=1
     export PI5_I_WILL_FLASH_SDA=1
     export PI5_CMDLINE_MODE="$MODE"
-    unset PI5_EXPECT_TEST_IPC PI5_EXPECT_TEST_HARD_REALTIME_SMOKE PI5_EXPECT_TEST_HARD_REALTIME_IPC 2>/dev/null || true
+    unset PI5_EXPECT_TEST_IPC PI5_EXPECT_TEST_HARD_REALTIME_SMOKE PI5_EXPECT_TEST_HARD_REALTIME_IPC PI5_EXPECT_TEST_IRQ_LATENCY 2>/dev/null || true
     case "$MODE" in
         test-ipc)
             export PI5_EXPECT_TEST_IPC=1
@@ -48,6 +48,10 @@ flash *args:
             ;;
         test-hard-realtime-ipc)
             export PI5_EXPECT_TEST_HARD_REALTIME_IPC=1
+            export PI5_SMOKE_TIMEOUT="${PI5_SMOKE_TIMEOUT:-120}"
+            ;;
+        test-irq-latency)
+            export PI5_EXPECT_TEST_IRQ_LATENCY=1
             export PI5_SMOKE_TIMEOUT="${PI5_SMOKE_TIMEOUT:-120}"
             ;;
         *)
@@ -68,9 +72,25 @@ pi5-full-rite-rt-smoke:
 pi5-full-rite-rt-ipc:
     just flash test-hard-realtime-ipc
 
+# Pi 5 + RT-3a IRQ latency harness: `just flash test-irq-latency` (release + `PI5_EXPECT_TEST_IRQ_LATENCY`).
+pi5-full-rite-irq-latency:
+    just flash test-irq-latency
+
+# RT-3a: three release flashes + captures; appends raw serial to `docs/pi5-irq-latency.md`. Needs `PI5_HOST` + flash ack + optional `PI5_REMOTE_OBJCOPY=1`.
+pi5-irq-latency-evidence:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PI5_RELEASE="${PI5_RELEASE:-1}"
+    export RTOS_KERNEL_RELEASE="${RTOS_KERNEL_RELEASE:-1}"
+    python3 scripts/pi5-irq-latency-evidence.py
+
 # Serial-only: expect harness output (board must already boot that `mode=`; long capture).
 test-pi5-rt-smoke:
     PI5_EXPECT_TEST_HARD_REALTIME_SMOKE=1 python3 scripts/pi5-smoke.py
+
+# Serial-only: `mode=test-irq-latency` wire check (flash cmdline first via `just flash test-irq-latency`).
+test-pi5-irq-latency:
+    PI5_EXPECT_TEST_IRQ_LATENCY=1 python3 scripts/pi5-smoke.py
 
 # Same flash rite as `pi5-full-rite`, but always rebuilds the rpi5 kernel first (`PI5_NO_BUILD=1` for the script). `PI5_RELEASE=1` or `RTOS_KERNEL_RELEASE=1` → `cargo build --release` (matches script ELF path). For `PI5_PROBE_BUILD` / `PI5_IMG`, use `pi5-full-rite` so the script runs `cargo` with the right flags.
 flash-devboard:
