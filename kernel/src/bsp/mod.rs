@@ -7,6 +7,8 @@ mod pl011;
 
 #[cfg(board = "qemu_virt")]
 mod qemu_virt;
+#[cfg(all(board = "qemu_virt", target_os = "none", not(test)))]
+pub use qemu_virt::aspace;
 #[cfg(board = "qemu_virt")]
 pub use qemu_virt::*;
 
@@ -27,3 +29,22 @@ pub unsafe fn init_mmu_el1_identity() {
 #[cfg(not(all(board = "qemu_virt", target_os = "none", not(test))))]
 #[inline]
 pub unsafe fn init_mmu_el1_identity() {}
+
+/// Physical `TTBR0` root to install on the next context switch. `override_root==0` uses the
+/// post–`init_identity_el1` default L1 (QEMU `virt` only). Returns `0` to mean **skip** `TTBR0`
+/// write + TLB (Pi 5 and host tests).
+#[inline]
+pub fn sched_resolved_ttbr0(override_root: u64) -> u64 {
+    #[cfg(all(board = "qemu_virt", target_os = "none", not(test)))]
+    {
+        if override_root == 0 {
+            return qemu_virt::mmu::default_kernel_ttbr0();
+        }
+        return override_root;
+    }
+    #[cfg(not(all(board = "qemu_virt", target_os = "none", not(test))))]
+    {
+        let _ = override_root;
+        0u64
+    }
+}

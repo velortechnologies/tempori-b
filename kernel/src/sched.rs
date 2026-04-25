@@ -25,7 +25,7 @@ use crate::hard_realtime;
 use crate::logging;
 use crate::time;
 use kernel::BootMode;
-use kernel::bsp::uart;
+use kernel::bsp::{sched_resolved_ttbr0, uart};
 use kernel::ipc::{self, IpcError, Message, TaskId};
 
 /// Exported for `switch.s` — layout must match assembly loads at offsets 0, 8, 16.
@@ -33,6 +33,8 @@ use kernel::ipc::{self, IpcError, Message, TaskId};
 pub struct SchedIrqSwitch {
     pub old_saved_sp: *mut u64,
     pub new_sp: u64,
+    /// Physical L1 for `TTBR0_EL1` when switching; `0` in [`Thread::ttbr0_root`] is resolved in [`try_request_switch`].
+    pub new_ttbr0: u64,
     pub do_switch: u64,
 }
 
@@ -40,6 +42,7 @@ pub struct SchedIrqSwitch {
 pub static mut sched_irq_switch: SchedIrqSwitch = SchedIrqSwitch {
     old_saved_sp: null_mut(),
     new_sp: 0,
+    new_ttbr0: 0,
     do_switch: 0,
 };
 
@@ -73,6 +76,8 @@ pub struct Thread {
     /// Reserved for future weighted timeslicing — v0 scheduler ignores this field.
     #[allow(dead_code)]
     weight: u8,
+    /// `0` → default kernel L1; else physical root for `TTBR0` (`mmu-b` on QEMU `virt` only).
+    pub(crate) ttbr0_root: u64,
 }
 
 impl Thread {
@@ -83,6 +88,7 @@ impl Thread {
             wake_at: 0,
             edf_deadline_ns: 0,
             weight,
+            ttbr0_root: 0,
         }
     }
 
@@ -217,6 +223,48 @@ pub unsafe fn init(boot_mode: BootMode) {
         THREADS[1].state = ThreadState::Runnable;
         THREADS[2].state = ThreadState::Runnable;
         THREADS[3].state = ThreadState::Runnable;
+    } else if boot_mode == BootMode::TestMmuB {
+        #[cfg(all(target_os = "none", not(test), board = "qemu_virt"))]
+        {
+            use kernel::bsp::aspace::{Aspace, USER_GIB4_BASE};
+
+            const PA_A: u64 = 0x40a0_0000;
+            const PA_B: u64 = 0x40a0_1000;
+            // SAFETY: raw RAM in the audited identity map; before `Aspace` maps these phys pages.
+            unsafe {
+                (PA_A as *mut u64).write_volatile(10_001);
+                (PA_B as *mut u64).write_volatile(20_002);
+            }
+            // SAFETY: one-time boot; `init_identity_el1` already installed the default L1.
+            let (root_a, root_b) = unsafe {
+                let a = Aspace::new_with_user_page(USER_GIB4_BASE, PA_A, true)
+                    .expect("mmu-b: aspace A");
+                let b = Aspace::new_with_user_page(USER_GIB4_BASE, PA_B, true)
+                    .expect("mmu-b: aspace B");
+                (a.root_phys(), b.root_phys())
+            };
+            let stack_a = addr_of_mut!(STACK_A) as *const u8;
+            let stack_b = addr_of_mut!(STACK_B) as *const u8;
+            let ep1 = mmu_b_thread1_main as usize;
+            let ep2 = mmu_b_thread2_main as usize;
+            THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep1);
+            THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep2);
+            THREADS[1].state = ThreadState::Runnable;
+            THREADS[2].state = ThreadState::Runnable;
+            THREADS[1].ttbr0_root = root_a;
+            THREADS[2].ttbr0_root = root_b;
+            THREADS[3].state = ThreadState::Sleeping;
+            THREADS[3].wake_at = u64::MAX;
+        }
+        #[cfg(not(all(target_os = "none", not(test), board = "qemu_virt")))]
+        {
+            for i in 1..MAX_THREADS {
+                THREADS[i] = Thread::new(i as u8);
+                THREADS[i].saved_sp = 0;
+                THREADS[i].state = ThreadState::Sleeping;
+                THREADS[i].wake_at = u64::MAX;
+            }
+        }
     } else if boot_mode == BootMode::TestIpc {
         let stack_a = addr_of_mut!(STACK_A) as *const u8;
         let stack_b = addr_of_mut!(STACK_B) as *const u8;
@@ -285,6 +333,7 @@ pub(crate) unsafe fn clear_irq_switch_request() {
     sched_irq_switch.do_switch = 0;
     sched_irq_switch.old_saved_sp = null_mut();
     sched_irq_switch.new_sp = 0;
+    sched_irq_switch.new_ttbr0 = 0;
 }
 
 /// Returns `false` when the target has no saved context yet (`saved_sp == 0`).
@@ -296,6 +345,7 @@ unsafe fn try_request_switch(from: usize, to: usize) -> bool {
     }
     sched_irq_switch.old_saved_sp = old;
     sched_irq_switch.new_sp = new_sp;
+    sched_irq_switch.new_ttbr0 = sched_resolved_ttbr0(unsafe { THREADS[to].ttbr0_root });
     sched_irq_switch.do_switch = 1;
     /* `irq_dispatch_asm_tail` loads `sched_irq_switch` with plain `ldr` — publish before return. */
     fence(Ordering::SeqCst);
@@ -702,5 +752,30 @@ pub extern "C" fn thread_ipc_b_main() -> ! {
             }
         }
         prev_seq = seq;
+    }
+}
+
+const MMU_B_USER_U64_VA: u64 = 0x1_0000_0000;
+
+/// `mode=test-mmu-b` — read distinct mapped u64 at `0x1_0000_0000` (see `aspace` / `docs/stage-1b-aspace.md`).
+#[unsafe(no_mangle)]
+pub extern "C" fn mmu_b_thread1_main() -> ! {
+    loop {
+        let v = unsafe { core::ptr::read_volatile(MMU_B_USER_U64_VA as *const u64) };
+        uart::puts("mmu-b: t1 uqword=");
+        uart::put_u64_decimal(v);
+        uart::puts("\n");
+        sleep_for_ns(1_000_000_000);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mmu_b_thread2_main() -> ! {
+    loop {
+        let v = unsafe { core::ptr::read_volatile(MMU_B_USER_U64_VA as *const u64) };
+        uart::puts("mmu-b: t2 uqword=");
+        uart::put_u64_decimal(v);
+        uart::puts("\n");
+        sleep_for_ns(1_000_000_000);
     }
 }

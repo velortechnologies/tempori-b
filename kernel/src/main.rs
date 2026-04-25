@@ -202,66 +202,97 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
         asm!("mrs {0}, ESR_EL1", out(reg) esr, options(nomem, nostack));
     }
     let ec = (esr >> 26) & 0x3f;
-    if ec != ESR_EC_SVC_A64 {
+    if ec == ESR_EC_SVC_A64 {
+        let imm = esr & 0xffff;
+        unsafe {
+            match imm {
+                0 => sched::yield_current(frame),
+                1 => {
+                    let deadline = (*frame).gpr[0];
+                    sched::sleep_until_current(frame, deadline);
+                }
+                2 => {
+                    /* QEMU TCG: ISTATUS may assert without IRQ/FIQ; idle mirrors the old CNTP poll path.
+                     * RT-3: `mode=test-irq-latency` mirrors the IRQ stamp sequence here when that mode is active
+                     * (QEMU `virt` keeps idle `svc #2`; Pi 5 omits idle `svc #2` for that mode — PPI-only there).
+                     */
+                    let now_ns = crate::time::monotonic_ns();
+                    let mut irq_lat_active = false;
+                    if kernel::kernel_boot_mode() == BootMode::TestIrqLatency {
+                        let cval: u64;
+                        let pct: u64;
+                        asm!(
+                            "mrs {cv}, CNTP_CVAL_EL0",
+                            "mrs {pt}, CNTPCT_EL0",
+                            cv = out(reg) cval,
+                            pt = out(reg) pct,
+                            options(nomem, nostack),
+                        );
+                        irq_lat_active = irq_latency::irq_begin_record(cval, pct, now_ns);
+                    }
+                    sched::on_timer_tick_with_now(now_ns);
+                    arch_timer::rearm();
+                    if kernel::kernel_boot_mode() == BootMode::TestIrqLatency && irq_lat_active {
+                        let exit_pct: u64;
+                        asm!("mrs {0}, CNTPCT_EL0", out(reg) exit_pct, options(nomem, nostack));
+                        irq_latency::irq_finish_record(exit_pct);
+                    }
+                }
+                3 => {
+                    let ptr = (*frame).gpr[0] as *const kernel::ipc::Message;
+                    let cur = sched::ipc_current_task();
+                    (*frame).gpr[0] = kernel::ipc::syscall_send(cur, ptr);
+                }
+                4 => {
+                    let ptr = (*frame).gpr[0] as *mut kernel::ipc::Message;
+                    let from_raw64 = (*frame).gpr[1];
+                    let Ok(from_raw) = u16::try_from(from_raw64) else {
+                        (*frame).gpr[0] = kernel::ipc::IpcError::NoSuchTask.to_syscall_u64();
+                        return;
+                    };
+                    let Some(from) = kernel::ipc::TaskId::new(from_raw) else {
+                        (*frame).gpr[0] = kernel::ipc::IpcError::NoSuchTask.to_syscall_u64();
+                        return;
+                    };
+                    let cur = sched::ipc_current_task();
+                    (*frame).gpr[0] = kernel::ipc::syscall_recv(cur, from, ptr);
+                }
+                _ => {}
+            }
+        }
+    } else if mmu_b_try_handle_user_data_abort(frame, esr, ec) {
+    } else {
         report_el1_sync_abort(esr, ec);
     }
-    let imm = esr & 0xffff;
-    unsafe {
-        match imm {
-            0 => sched::yield_current(frame),
-            1 => {
-                let deadline = (*frame).gpr[0];
-                sched::sleep_until_current(frame, deadline);
-            }
-            2 => {
-                /* QEMU TCG: ISTATUS may assert without IRQ/FIQ; idle mirrors the old CNTP poll path.
-                 * RT-3: `mode=test-irq-latency` mirrors the IRQ stamp sequence here when that mode is active
-                 * (QEMU `virt` keeps idle `svc #2`; Pi 5 omits idle `svc #2` for that mode — PPI-only there).
-                 */
-                let now_ns = crate::time::monotonic_ns();
-                let mut irq_lat_active = false;
-                if kernel::kernel_boot_mode() == BootMode::TestIrqLatency {
-                    let cval: u64;
-                    let pct: u64;
-                    asm!(
-                        "mrs {cv}, CNTP_CVAL_EL0",
-                        "mrs {pt}, CNTPCT_EL0",
-                        cv = out(reg) cval,
-                        pt = out(reg) pct,
-                        options(nomem, nostack),
-                    );
-                    irq_lat_active = irq_latency::irq_begin_record(cval, pct, now_ns);
-                }
-                sched::on_timer_tick_with_now(now_ns);
-                arch_timer::rearm();
-                if kernel::kernel_boot_mode() == BootMode::TestIrqLatency && irq_lat_active {
-                    let exit_pct: u64;
-                    asm!("mrs {0}, CNTPCT_EL0", out(reg) exit_pct, options(nomem, nostack));
-                    irq_latency::irq_finish_record(exit_pct);
-                }
-            }
-            3 => {
-                let ptr = (*frame).gpr[0] as *const kernel::ipc::Message;
-                let cur = sched::ipc_current_task();
-                (*frame).gpr[0] = kernel::ipc::syscall_send(cur, ptr);
-            }
-            4 => {
-                let ptr = (*frame).gpr[0] as *mut kernel::ipc::Message;
-                let from_raw64 = (*frame).gpr[1];
-                let Ok(from_raw) = u16::try_from(from_raw64) else {
-                    (*frame).gpr[0] = kernel::ipc::IpcError::NoSuchTask.to_syscall_u64();
-                    return;
-                };
-                let Some(from) = kernel::ipc::TaskId::new(from_raw) else {
-                    (*frame).gpr[0] = kernel::ipc::IpcError::NoSuchTask.to_syscall_u64();
-                    return;
-                };
-                let cur = sched::ipc_current_task();
-                (*frame).gpr[0] = kernel::ipc::syscall_recv(cur, from, ptr);
-            }
-            _ => {}
-        }
+}
+
+/// Stage-1B: deliberate user-window EL1 data abort in `mode=test-mmu-b` is skipped (`ELR+4`), not a kernel panic.
+#[cfg(all(board = "qemu_virt", target_os = "none", not(test)))]
+fn mmu_b_try_handle_user_data_abort(frame: *mut El1IrqFrame, esr: u64, ec: u64) -> bool {
+    if kernel::kernel_boot_mode() != BootMode::TestMmuB {
+        return false;
     }
+    if ec != ESR_EC_DABORT_CUR && ec != ESR_EC_DABORT_LOWER {
+        return false;
+    }
+    let far: u64;
+    unsafe {
+        asm!("mrs {0}, FAR_EL1", out(reg) far, options(nomem, nostack));
+    }
+    if !kernel::bsp::aspace::far_in_user_test_window(far) {
+        return false;
+    }
+    let _ = esr;
+    kernel::bsp::uart::puts("mmu-b: user-range data abort handled (elr+4, kernel survives)\n");
+    unsafe {
+        (*frame).elr_el1 = (*frame).elr_el1.wrapping_add(4);
+    }
+    true
+}
+
+#[cfg(not(all(board = "qemu_virt", target_os = "none", not(test))))]
+const fn mmu_b_try_handle_user_data_abort(_frame: *mut El1IrqFrame, _esr: u64, _ec: u64) -> bool {
+    false
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -344,6 +375,14 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         #[cfg(board = "rpi5")]
         kernel::bsp::gic::report_bringup_snapshot();
         unsafe { sched::init(boot_mode) };
+        #[cfg(all(board = "qemu_virt", target_os = "none", not(test)))]
+        if boot_mode == BootMode::TestMmuB {
+            kernel::bsp::uart::puts(
+                "temporis stage1: mmu-b: address spaces (see docs/stage-1b-aspace.md)\n",
+            );
+            unsafe { kernel::bsp::aspace::mmu_b_smoke() };
+            kernel::bsp::uart::puts("mmu-b: smoke copy+user-window fault ok\n");
+        }
         arch_timer::rearm();
         #[cfg(board = "rpi5")]
         arch_timer::uart_report_cntp_line(b"temporis stage0: arch-timer-post-rearm");

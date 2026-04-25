@@ -18,10 +18,20 @@ irq_dispatch_asm_tail:
     mov     x17, x30
     mov     sp, x0
     ldr     x2, =sched_irq_switch
-    ldr     x3, [x2, #16]
+    ldr     x3, [x2, #24]
     cbz     x3, 1f
     ldr     x0, [x2, #0]
     ldr     x1, [x2, #8]
+    ldr     x4, [x2, #16]
+    /* `TTBR0` write + ISB + TLBI (local) + DSB/ISB — Cogis barrier recipe (`rtos/meetings/mmu-b`). */
+    cbz     x4, 2f
+    msr     TTBR0_EL1, x4
+    isb
+    dsb     ish
+    tlbi    vmalle1
+    dsb     ish
+    isb
+2:
     bl      switch_context
     mov     x30, x17
 1:

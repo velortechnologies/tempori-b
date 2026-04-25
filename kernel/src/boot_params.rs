@@ -18,6 +18,8 @@ pub enum BootMode {
     TestHardRealtimeIpc = 7,
     /// RT-3: timer IRQ delivery + wake-to-thread (`rtos/meetings/rt-3-irq-latency`).
     TestIrqLatency = 8,
+    /// Stage-1B per-aspace `TTBR0` + user-window copy/fault (`rtos/meetings/mmu-b` / `docs/stage-1b-aspace.md`).
+    TestMmuB = 9,
 }
 
 /// Outcome of parsing bootargs (for UART diagnostics + tests).
@@ -137,6 +139,7 @@ pub fn parse_boot_mode_from_bootargs(input: &[u8]) -> BootArgsParse {
                 b"test-hard-realtime" => BootMode::TestHardRealtime,
                 b"test-hard-realtime-ipc" => BootMode::TestHardRealtimeIpc,
                 b"test-irq-latency" => BootMode::TestIrqLatency,
+                b"test-mmu-b" => BootMode::TestMmuB,
                 _ => {
                     diag = Some("bootargs: unknown mode value\n");
                     BootMode::Regular
@@ -190,6 +193,13 @@ mod tests {
     fn mode_test_mmu_fault() {
         let p = parse_boot_mode_from_bootargs(b"mode=test-mmu-fault");
         assert_eq!(p.mode(), BootMode::TestMmuFault);
+    }
+
+    #[test]
+    fn mode_test_mmu_b() {
+        let p = parse_boot_mode_from_bootargs(b"mode=test-mmu-b");
+        assert_eq!(p.mode(), BootMode::TestMmuB);
+        assert_eq!(BootMode::TestMmuB as u8, 9);
     }
 
     #[test]

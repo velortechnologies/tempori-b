@@ -6,6 +6,7 @@
 - **test-timer**: multiple `.` from non-IRQ idle path.
 - **test-ipc**: kernel-brokered IPC demo (infinite A↔B ping-pong; timestamped route lines).
 - **test-mmu-fault**: deliberate unmapped read after MMU enable; expect Data Abort + DFSC on serial.
+- **test-mmu-b**: stage-1B `TTBR0` + user-window copy, handled user abort, and two scheduler uqword lines.
 
 Without `qemu-system-aarch64` on PATH (or `QEMU_AARCH64`), exits 0 with a warning so host-only
 workflows still pass; set `STRICT_QEMU=1` to fail hard if QEMU is missing.
@@ -221,6 +222,20 @@ def check_test_mmu_fault(text: str) -> str | None:
     return None
 
 
+def check_test_mmu_b(text: str) -> str | None:
+    if err := check_common(text):
+        return err
+    if "temporis stage1: mmu-b" not in text:
+        return "test-mmu-b: missing stage-1B banner"
+    if "mmu-b: smoke copy+user-window fault ok" not in text:
+        return "test-mmu-b: missing smoke-ok line"
+    if "user-range data abort handled" not in text:
+        return "test-mmu-b: missing handled user abort line"
+    if "t1 uqword=10001" not in text or "t2 uqword=20002" not in text:
+        return "test-mmu-b: expected t1=10001 and t2=20002 uqword lines"
+    return None
+
+
 def main() -> int:
     root = repo_root()
     use_release = os.environ.get("QEMU_SMOKE_DEBUG_KERNEL", "").strip() != "1"
@@ -261,6 +276,7 @@ def main() -> int:
         ("test-hard-realtime-ipc", "mode=test-hard-realtime-ipc", check_test_hard_realtime_ipc),
         ("test-mmu-fault", "mode=test-mmu-fault", check_test_mmu_fault),
         ("test-irq-latency", "mode=test-irq-latency", check_test_irq_latency),
+        ("test-mmu-b", "mode=test-mmu-b", check_test_mmu_b),
     ]
 
     for name, append, check in scenarios:
@@ -274,7 +290,7 @@ def main() -> int:
 
     print(
         "qemu-smoke: ok (regular + test-scheduler + test-timer + test-ipc + "
-        "test-hard-realtime-smoke + test-hard-realtime-ipc + test-mmu-fault + test-irq-latency)"
+        "test-hard-realtime-smoke + test-hard-realtime-ipc + test-mmu-fault + test-irq-latency + test-mmu-b)"
     )
     return 0
 

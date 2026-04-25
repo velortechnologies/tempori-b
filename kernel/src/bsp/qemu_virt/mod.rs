@@ -24,6 +24,8 @@ pub const RAM_IDENTITY_SIZE: u64 = 64 * 1024 * 1024;
 pub const UART_IBRD: u32 = 1;
 pub const UART_FBRD: u32 = 0;
 
+#[cfg(all(target_os = "none", not(test)))]
+pub mod aspace;
 pub mod gic;
 #[cfg(all(target_os = "none", not(test)))]
 pub mod mmu;

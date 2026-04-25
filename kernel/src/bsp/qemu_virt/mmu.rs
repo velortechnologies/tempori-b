@@ -1,5 +1,6 @@
-//! Identity EL1 stage-1 map for QEMU `virt` (PA==VA, 4 KiB granule).
+//! EL1 stage-1 map for QEMU `virt` (4 KiB granule) — `mmu-a` bring-up and **stage-1B** (`mmu-b`) extensions.
 //! Translation starts at **level 1** for `T0SZ=25` (39-bit) — `TTBR0_EL1` holds the **L1** table (ARM DDI0487 Table D4-12).
+//! Stage 1B adds per–address space roots cloned from a shared **kernel** template; see `docs/stage-1b-aspace.md`.
 
 use core::arch::asm;
 use core::ptr::addr_of;
@@ -32,6 +33,9 @@ const DESC_TABLE: u64 = 0b11;
 
 const AP_RW_EL1: u64 = 0b00 << 6;
 const AP_RO_EL1: u64 = 0b10 << 6;
+/// `AP[2:1]` for EL1+0 stage-1 page descriptors used by `mmu-b` test mappings (EL1-only execution).
+pub const PTE_AP_RW_EL1: u64 = AP_RW_EL1;
+pub const PTE_AP_RO_EL1: u64 = AP_RO_EL1;
 
 const ATTR_NORMAL: u64 = 0;
 const ATTR_DEVICE: u64 = 1;
@@ -46,17 +50,25 @@ unsafe extern "C" {
     static __stack_top: u8;
 }
 
-/// Page-table pool: see module-level arithmetic in [`init_identity_el1`].
+/// Early boot + stage-1B aspace table pages. First [`KERNEL_PTE_EARLY_PAGES`] pages are the audited `mmu-a` layout; the rest
+/// are allocated by [`alloc_pt_page`] for up to [`MAX_ASPACES`] logical address spaces (see `docs/stage-1b-aspace.md`).
+pub const KERNEL_PTE_EARLY_PAGES: usize = 6;
+/// Invariant: named pool for stage-1B (meeting `rtos/meetings/mmu-b` / Ferrum).
+pub const STAGE1B_EXTRA_PT_PAGES: usize = 64;
+const PTE_POOL_PAGE_COUNT: usize = KERNEL_PTE_EARLY_PAGES + STAGE1B_EXTRA_PT_PAGES;
+
+/// Page-table pool: `KERNEL_PTE_EARLY_PAGES` + `STAGE1B_EXTRA_PT_PAGES` 4 KiB pages (see `init_identity_el1` / aspace).
 #[repr(C, align(4096))]
 struct PtePool {
-    /// 6 × 4 KiB = 24 KiB — all tables 4 KiB aligned within this blob.
-    words: [u64; 512 * 6],
+    words: [u64; 512 * PTE_POOL_PAGE_COUNT],
 }
 
 #[cfg_attr(target_os = "none", unsafe(link_section = ".bss.mmu_early"))]
 static mut PTE_POOL: PtePool = PtePool {
-    words: [0u64; 512 * 6],
+    words: [0u64; 512 * PTE_POOL_PAGE_COUNT],
 };
+
+static mut POOL_BUMP: usize = KERNEL_PTE_EARLY_PAGES;
 
 #[inline]
 pub fn dsb_sy() {
@@ -155,6 +167,10 @@ fn classify_l3_page(
     pte_l3_page(page, ATTR_NORMAL, AP_RW_EL1, 1, uxn)
 }
 
+/// Physical address of `TTBR0_EL1` after [`init_identity_el1`] (for default kernel-only threads).
+#[cfg(all(target_os = "none", not(test)))]
+static mut DEFAULT_KERNEL_TTBR0: u64 = 0;
+
 /// # Safety
 /// Must run once at EL1 before any user of the identity map (UART MMIO, DTB walk, etc.).
 pub unsafe fn init_identity_el1() {
@@ -170,16 +186,11 @@ pub unsafe fn init_identity_el1() {
     debug_assert_eq!(pool_ptr & 0xfff, 0);
     debug_assert!(tboot <= tstart && tstart <= tend);
 
-    // Pool = 6 × 4 KiB pages = 24 KiB:
-    // - L1 (TTBR0 with start level 1): 1 page.
-    // - L2 for GiB#0 (MMIO window): 1 page.
-    // - L2 for GiB#1 (RAM @ 0x4000_0000): 1 page.
-    // - L3 for the first 2 MiB of RAM (DTB + image + `.bss.mmu_early` + `.bss` + stacks): 1 page.
-    // - Two spare pages for future L3 splits / alignment without resizing the blob blindly.
-    const PAGES: usize = 6;
+    // First `KERNEL_PTE_EARLY_PAGES` pages = 24 KiB (audited `mmu-a` contract) + extended pool after.
+    const PAGES: usize = KERNEL_PTE_EARLY_PAGES;
     const _: () = assert!(
         PAGES == 6,
-        "mmu-a pool page count is part of the audited bring-up contract"
+        "KERNEL_PTE_EARLY_PAGES is part of the audited bring-up contract"
     );
 
     let pool_base = pool_ptr;
@@ -270,6 +281,10 @@ pub unsafe fn init_identity_el1() {
     dsb_sy();
     isb_step();
 
+    unsafe {
+        DEFAULT_KERNEL_TTBR0 = ttbr;
+    }
+
     let _ = (
         KERNEL_LINK_ADDR,
         PL011_BASE,
@@ -279,4 +294,53 @@ pub unsafe fn init_identity_el1() {
         UART_SLOT_SIZE,
         GICR_BASE,
     );
+}
+
+/// After [`init_identity_el1`]: default root (PA of L1) for kernel-only tasks and `ttbr0_root == 0`.
+#[inline]
+pub fn default_kernel_ttbr0() -> u64 {
+    #[cfg(all(target_os = "none", not(test)))]
+    unsafe {
+        return DEFAULT_KERNEL_TTBR0;
+    }
+    #[cfg(any(not(target_os = "none"), test))]
+    {
+        0
+    }
+}
+
+/// One 4 KiB page from the shared page-table pool for stage-1B (returns **physical** base, 4 KiB-aligned).
+///
+/// # Safety
+/// Only after [`init_identity_el1`]; single-threaded boot / no concurrent use.
+pub unsafe fn alloc_pt_page() -> Option<u64> {
+    unsafe {
+        let bump = POOL_BUMP;
+        if bump >= PTE_POOL_PAGE_COUNT {
+            return None;
+        }
+        let pool_ptr = addr_of!(PTE_POOL) as usize;
+        let off = bump * 4096;
+        POOL_BUMP = bump + 1;
+        Some((pool_ptr + off) as u64)
+    }
+}
+
+/// L1 slice (512 entries) backing the boot-time identity map — for template clone in `mmu-b`.
+#[inline]
+pub unsafe fn kernel_l1_slice() -> &'static [u64; 512] {
+    let pool_ptr = addr_of!(PTE_POOL) as usize;
+    // First page is L1 (see `init_identity_el1` layout `l1`).
+    unsafe { &*(pool_ptr as *const [u64; 512]) }
+}
+
+#[inline]
+pub fn pte_l1_table_for_pa(pa: u64) -> u64 {
+    pte_l1_table(pa)
+}
+
+/// Level-3 4 KiB page descriptor: normal memory, `ATTR_NORMAL`, AP from [`PTE_AP_RW_EL1`].
+#[inline]
+pub fn pte_l3_page_el1(map_pa: u64, ap: u64, uxn: u64) -> u64 {
+    pte_l3_page(map_pa, ATTR_NORMAL, ap, 1, uxn)
 }
