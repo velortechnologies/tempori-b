@@ -31,6 +31,20 @@ def check_pi5_banner(text: str) -> str | None:
     return None
 
 
+USERMODE1_MARKER = "[usermode-1] /sbin/init: located, valid ELF"
+
+
+def check_pi5_usermode1(text: str) -> str | None:
+    """Lab gate when Pi firmware supplies a DT initrd + ``mode=regular`` (``rtos/meetings/usermode-1``)."""
+    if err := check_pi5_banner(text):
+        return err
+    if USERMODE1_MARKER not in text:
+        return f"usermode-1: missing {USERMODE1_MARKER!r} (initrd + ustar /sbin/init on wire?)"
+    if "usermode-1: panic" in text:
+        return "usermode-1: unexpected panic line on serial"
+    return None
+
+
 # First line of `figlet -f speed Nucleus paratus` — must stay aligned with
 # ``kernel/res/nucleus_banner.txt`` / ``qemu-smoke.check_regular``.
 _REGULAR_BANNER_MARK = "_____   __            ______"

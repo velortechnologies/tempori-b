@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Boot `kernel` under QEMU `virt`, capture serial: multiple `-append` modes per forge consensus.
 
-- **regular** (no `-append`): static figlet-speed ASCII banner (see `kernel/res/nucleus_banner.txt`), no A/B scheduler demo lines.
+- **regular** (no `-append`): figlet banner + ustar ramdisk probe (`/sbin/init` marker). Bare ELF on
+  `virt` does not get `linux,initrd-*` from QEMU's ``-initrd`` alone — smoke uses ``dumpdtb`` + ``fdtput``
+  + ``-device loader`` at fixed PA ``0x42f00000`` (see ``INITRD_PHYS_LOAD``). ``-m 64`` keeps the blob
+  inside the identity-mapped RAM carve-out.
 - **test-scheduler**: boot + A/B threads + monotonic `T=<ms>ms` (strictly increasing ms).
 - **test-timer**: multiple `.` from non-IRQ idle path.
 - **test-ipc**: kernel-brokered IPC demo (infinite A↔B ping-pong; timestamped route lines).
@@ -27,6 +30,12 @@ from pathlib import Path
 
 from qemu_common import find_qemu, kernel_elf, qemu_machine, repo_root
 
+_SCRIPTS = Path(__file__).resolve().parent
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+from qemu_virt_initrd import INITRD_PHYS_LOAD, merge_virt_dtb_initrd_chosen
+from usermode1_common import write_initrd_tar
+
 
 def scenario_timeout(default: float, scenario_name: str) -> float:
     """Hard-realtime harnesses need more wall-clock under TCG than the default smoke budget."""
@@ -43,6 +52,11 @@ def run_capture(
     machine: str,
     timeout: float,
     append: str | None,
+    *,
+    mem_mb: int = 64,
+    merged_dtb: Path | None = None,
+    initrd_loader: Path | None = None,
+    initrd_load_addr: int | None = None,
 ) -> str:
     with tempfile.NamedTemporaryFile(prefix="rtos-serial-", delete=False) as f:
         serial_path = f.name
@@ -51,6 +65,8 @@ def run_capture(
         qemu,
         "-M",
         machine,
+        "-m",
+        str(mem_mb),
         "-cpu",
         "cortex-a72",
         "-display",
@@ -60,6 +76,15 @@ def run_capture(
         "-kernel",
         str(kernel),
     ]
+    if merged_dtb is not None:
+        cmd.extend(["-dtb", str(merged_dtb)])
+    if initrd_loader is not None and initrd_load_addr is not None:
+        cmd.extend(
+            [
+                "-device",
+                f"loader,file={initrd_loader},addr={initrd_load_addr},force-raw=on",
+            ]
+        )
     if append is not None:
         cmd.extend(["-append", append])
 
@@ -90,6 +115,7 @@ def check_common(text: str) -> str | None:
 
 # First line of `figlet -f speed Nucleus paratus` (matches `kernel/res/nucleus_banner.txt`).
 REGULAR_BANNER_MARK = "_____   __            ______"
+USERMODE1_MARKER = "[usermode-1] /sbin/init: located, valid ELF"
 
 
 def check_regular(text: str) -> str | None:
@@ -97,6 +123,10 @@ def check_regular(text: str) -> str | None:
         return err
     if REGULAR_BANNER_MARK not in text:
         return "regular mode: missing ASCII banner (first figlet line)"
+    if USERMODE1_MARKER not in text:
+        return "regular mode: missing usermode-1 initrd success marker"
+    if "usermode-1: panic" in text:
+        return "regular mode: unexpected usermode-1 panic line"
     if _ab_line_count(text, "A") != 0 or _ab_line_count(text, "B") != 0:
         return "regular mode: unexpected A/B scheduler lines"
     return None
@@ -267,29 +297,81 @@ def main() -> int:
     default_timeout = float(os.environ.get("QEMU_SMOKE_TIMEOUT", "12"))
     machine = qemu_machine()
 
-    scenarios: list[tuple[str, str | None, Callable[[str], str | None]]] = [
-        ("regular", None, check_regular),
-        ("test-scheduler", "mode=test-scheduler", check_test_scheduler),
-        ("test-timer", "mode=test-timer", check_test_timer),
-        ("test-ipc", "mode=test-ipc", check_test_ipc),
-        ("test-hard-realtime-smoke", "mode=test-hard-realtime-smoke", check_test_hard_realtime_smoke),
-        ("test-hard-realtime-ipc", "mode=test-hard-realtime-ipc", check_test_hard_realtime_ipc),
-        ("test-mmu-fault", "mode=test-mmu-fault", check_test_mmu_fault),
-        ("test-irq-latency", "mode=test-irq-latency", check_test_irq_latency),
-        ("test-mmu-b", "mode=test-mmu-b", check_test_mmu_b),
+    scenarios: list[tuple[str, str | None, Callable[[str], str | None], bool]] = [
+        ("regular", None, check_regular, True),
+        ("test-scheduler", "mode=test-scheduler", check_test_scheduler, False),
+        ("test-timer", "mode=test-timer", check_test_timer, False),
+        ("test-ipc", "mode=test-ipc", check_test_ipc, False),
+        ("test-hard-realtime-smoke", "mode=test-hard-realtime-smoke", check_test_hard_realtime_smoke, False),
+        ("test-hard-realtime-ipc", "mode=test-hard-realtime-ipc", check_test_hard_realtime_ipc, False),
+        ("test-mmu-fault", "mode=test-mmu-fault", check_test_mmu_fault, False),
+        ("test-irq-latency", "mode=test-irq-latency", check_test_irq_latency, False),
+        ("test-mmu-b", "mode=test-mmu-b", check_test_mmu_b, False),
     ]
 
-    for name, append, check in scenarios:
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="rtos-initrd-", suffix=".tar", delete=False
+        ) as f:
+            write_initrd_tar(f.name)
+            initrd_regular = Path(f.name)
+    except OSError as e:
+        print(f"qemu-smoke: could not write initrd: {e}", file=sys.stderr)
+        return 1
+
+    base_dtb_path: Path | None = None
+    merged_dtb_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="rtos-virt-base-", suffix=".dtb", delete=False
+        ) as b:
+            base_dtb_path = Path(b.name)
+        with tempfile.NamedTemporaryFile(
+            prefix="rtos-virt-merged-", suffix=".dtb", delete=False
+        ) as m:
+            merged_dtb_path = Path(m.name)
+        merge_virt_dtb_initrd_chosen(
+            qemu,
+            machine,
+            base_dtb_path,
+            merged_dtb_path,
+            initrd_regular,
+            load_addr=INITRD_PHYS_LOAD,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError, OSError) as e:
+        print(f"qemu-smoke: merge DTB + initrd failed: {e}", file=sys.stderr)
+        for p in (initrd_regular, base_dtb_path, merged_dtb_path):
+            if p is not None:
+                p.unlink(missing_ok=True)
+        return 1
+
+    def cleanup_dtb_artifacts() -> None:
+        for p in (initrd_regular, base_dtb_path, merged_dtb_path):
+            if p is not None:
+                p.unlink(missing_ok=True)
+
+    for name, append, check, use_initrd in scenarios:
         timeout = scenario_timeout(default_timeout, name)
-        text = run_capture(qemu, kernel, machine, timeout, append)
+        text = run_capture(
+            qemu,
+            kernel,
+            machine,
+            timeout,
+            append,
+            merged_dtb=merged_dtb_path if use_initrd else None,
+            initrd_loader=initrd_regular if use_initrd else None,
+            initrd_load_addr=INITRD_PHYS_LOAD if use_initrd else None,
+        )
         err = check(text)
         if err is not None:
             print(f"qemu-smoke [{name}]: {err}", file=sys.stderr)
             print(text[-4000:], file=sys.stderr)
+            cleanup_dtb_artifacts()
             return 1
 
+    cleanup_dtb_artifacts()
     print(
-        "qemu-smoke: ok (regular + test-scheduler + test-timer + test-ipc + "
+        "qemu-smoke: ok (regular+initrd + test-scheduler + test-timer + test-ipc + "
         "test-hard-realtime-smoke + test-hard-realtime-ipc + test-mmu-fault + test-irq-latency + test-mmu-b)"
     )
     return 0

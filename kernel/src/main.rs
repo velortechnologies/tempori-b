@@ -369,6 +369,9 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
 
         if boot_mode == BootMode::Regular {
             kernel::bsp::uart::puts(NUCLEUS_PARATUS_ASCII);
+            unsafe {
+                kernel::usermode1::probe_usermode1_from_dtb(dtb);
+            }
         }
 
         kernel::bsp::gic::init();

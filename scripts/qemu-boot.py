@@ -4,6 +4,10 @@
 Extra CLI arguments are joined with spaces and passed to QEMU as **`-append`** (DTB
 `/chosen/bootargs`), e.g. `python3 scripts/qemu-boot.py mode=test-timer`.
 
+Always supplies a **ustar initrd** at fixed PA (see ``qemu_virt_initrd.INITRD_PHYS_LOAD``) with
+``/chosen/linux,initrd-*`` merged into the DTB (bare ELF does not get that from QEMU ``-initrd``
+alone). ``-m 64`` matches the kernel identity-map carve-out. Requires ``fdtput`` (dtc) on ``PATH``.
+
 Env:
   NO_BUILD=1 — skip `cargo build`
   RTOS_KERNEL_RELEASE=1 — `cargo build --release` and run `target/.../release/kernel`
@@ -16,9 +20,16 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from qemu_common import find_qemu, kernel_elf, qemu_machine, repo_root
+
+_SCRIPTS = Path(__file__).resolve().parent
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+from qemu_virt_initrd import INITRD_PHYS_LOAD, merge_virt_dtb_initrd_chosen
+from usermode1_common import write_initrd_tar
 
 
 def main() -> int:
@@ -51,20 +62,62 @@ def main() -> int:
         return 1
 
     machine = qemu_machine()
+
+    with tempfile.NamedTemporaryFile(prefix="rtos-initrd-", suffix=".tar", delete=False) as it:
+        try:
+            write_initrd_tar(it.name)
+        except OSError as e:
+            print(f"qemu-boot: could not write initrd: {e}", file=sys.stderr)
+            return 1
+        initrd_path = Path(it.name)
+
+    with tempfile.NamedTemporaryFile(prefix="rtos-virt-base-", suffix=".dtb", delete=False) as b:
+        base_dtb = Path(b.name)
+    with tempfile.NamedTemporaryFile(prefix="rtos-virt-merged-", suffix=".dtb", delete=False) as m:
+        merged_dtb = Path(m.name)
+
+    try:
+        merge_virt_dtb_initrd_chosen(
+            qemu,
+            machine,
+            base_dtb,
+            merged_dtb,
+            initrd_path,
+            load_addr=INITRD_PHYS_LOAD,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError, OSError) as e:
+        print(f"qemu-boot: initrd DTB merge failed: {e}", file=sys.stderr)
+        initrd_path.unlink(missing_ok=True)
+        base_dtb.unlink(missing_ok=True)
+        merged_dtb.unlink(missing_ok=True)
+        return 1
+
     cmd = [
         qemu,
         "-M",
         machine,
+        "-m",
+        "64",
         "-cpu",
         "cortex-a72",
         "-nographic",
+        "-dtb",
+        str(merged_dtb),
+        "-device",
+        f"loader,file={initrd_path},addr={INITRD_PHYS_LOAD},force-raw=on",
         "-kernel",
         str(elf),
     ]
     append = " ".join(sys.argv[1:]).strip()
     if append:
         cmd.extend(["-append", append])
-    return subprocess.run(cmd, cwd=root).returncode
+
+    try:
+        return subprocess.run(cmd, cwd=root).returncode
+    finally:
+        initrd_path.unlink(missing_ok=True)
+        base_dtb.unlink(missing_ok=True)
+        merged_dtb.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

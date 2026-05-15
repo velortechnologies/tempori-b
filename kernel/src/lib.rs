@@ -6,9 +6,12 @@
 pub mod async_log;
 mod boot_params;
 pub mod bsp;
+mod elf_aarch64;
 mod fdt;
 pub mod ipc;
 mod mmio;
+mod tar_ustar;
+pub mod usermode1;
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -42,8 +45,8 @@ pub fn pi5_probe_pl011_fallback_candidate() -> fdt::UartCandidate {
     fdt::UartCandidate::probe_fallback_pl011(PL011_BASE)
 }
 pub use fdt::{
-    QEMU_VIRT_DTB_RAM_BASE, chosen_stdout_resolved_path, copy_chosen_bootargs,
-    copy_chosen_stdout_path, fdt_at_hex_addr,
+    QEMU_VIRT_DTB_RAM_BASE, chosen_linux_initrd_bounds, chosen_stdout_resolved_path,
+    copy_chosen_bootargs, copy_chosen_stdout_path, dtb_as_slice, fdt_at_hex_addr,
 };
 #[cfg(feature = "pi5-probe")]
 pub use fdt::{

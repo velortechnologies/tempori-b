@@ -799,8 +799,145 @@ unsafe fn read_totalsize(dtb: *const u8) -> Option<usize> {
     usize::try_from(totalsize).ok()
 }
 
+/// View the whole FDT blob as a byte slice (same size bound as [`copy_chosen_bootargs`]).
+///
+/// # Safety
+/// `dtb` must be null or point to a valid FDT for the duration of the returned slice.
+pub unsafe fn dtb_as_slice(dtb: *const u8) -> Option<&'static [u8]> {
+    let dtb = unsafe { dtb_effective_pointer(dtb) };
+    if dtb.is_null() {
+        return None;
+    }
+    let tot = unsafe { read_totalsize(dtb)? };
+    if tot > 16 * 1024 * 1024 {
+        return None;
+    }
+    Some(unsafe { core::slice::from_raw_parts(dtb, tot) })
+}
+
 fn copy_chosen_bootargs_slice(blob: &[u8], buf: &mut [u8]) -> Option<usize> {
     copy_chosen_prop_slice(blob, buf, b"bootargs")
+}
+
+/// Linux ramdisk hand-off via DT `/chosen` (QEMU `-initrd`, Pi firmware when initrd is used):
+/// `linux,initrd-start` and `linux,initrd-end` as physical addresses (FDT **big-endian**).
+/// Each property is typically **8 bytes** (`u64` BE) or **4 bytes** (`u32` BE) on smaller cells.
+///
+/// Returns `(start, end)` with `end` **exclusive** (Linux convention: last byte + 1).
+pub fn chosen_linux_initrd_bounds(blob: &[u8]) -> Option<(u64, u64)> {
+    let tot = blob.len();
+    if tot < 40 {
+        return None;
+    }
+    let off_struct = be_u32(blob, 8)? as usize;
+    let off_strings = be_u32(blob, 12)? as usize;
+    let off_rsv = be_u32(blob, 16)? as usize;
+    let version = be_u32(blob, 20)?;
+    if version < 17 {
+        return None;
+    }
+    let size_dt_strings = be_u32(blob, 32)? as usize;
+    let size_dt_struct = be_u32(blob, 36)? as usize;
+    if off_struct
+        .checked_add(size_dt_struct)
+        .filter(|&e| e <= tot)
+        .is_none()
+    {
+        return None;
+    }
+    if off_strings
+        .checked_add(size_dt_strings)
+        .filter(|&e| e <= tot)
+        .is_none()
+    {
+        return None;
+    }
+    let strings_end = off_strings.saturating_add(size_dt_strings);
+    let struct_end = off_struct.saturating_add(size_dt_struct);
+
+    let mut r = off_rsv;
+    loop {
+        let a = be_u64(blob, r)?;
+        let b = be_u64(blob, r + 8)?;
+        if a == 0 && b == 0 {
+            break;
+        }
+        r = r.checked_add(16)?;
+        if r > tot {
+            return None;
+        }
+    }
+
+    let mut cur = off_struct;
+    let mut depth = 0usize;
+    let mut in_chosen = false;
+    let mut start_prop: Option<&[u8]> = None;
+    let mut end_prop: Option<&[u8]> = None;
+
+    while cur < struct_end {
+        let tok = be_u32(blob, cur)?;
+        cur = cur.checked_add(4)?;
+        if cur > struct_end {
+            return None;
+        }
+        match tok {
+            FDT_BEGIN_NODE => {
+                let (name, next) = read_cstr(blob, cur, struct_end)?;
+                cur = next;
+                depth = depth.checked_add(1)?;
+                if depth == 2 && name == b"chosen" {
+                    in_chosen = true;
+                }
+            }
+            FDT_END_NODE => {
+                if in_chosen {
+                    in_chosen = false;
+                }
+                depth = depth.checked_sub(1)?;
+            }
+            FDT_PROP => {
+                let plen = be_u32(blob, cur)? as usize;
+                cur = cur.checked_add(4)?;
+                let nameoff = be_u32(blob, cur)? as usize;
+                cur = cur.checked_add(4)?;
+                let data_end = cur.checked_add(plen)?;
+                if data_end > struct_end {
+                    return None;
+                }
+                if in_chosen {
+                    if let Some(pname) =
+                        cstr_name_in_strings(blob, off_strings, strings_end, nameoff)
+                    {
+                        let data = &blob[cur..data_end];
+                        if pname == b"linux,initrd-start" {
+                            start_prop = Some(data);
+                        } else if pname == b"linux,initrd-end" {
+                            end_prop = Some(data);
+                        }
+                    }
+                }
+                cur = align4(data_end);
+                if cur > struct_end {
+                    return None;
+                }
+            }
+            FDT_NOP => {}
+            FDT_END => break,
+            _ => return None,
+        }
+    }
+
+    let start = fdt_prop_phys_u64(start_prop?)?;
+    let end = fdt_prop_phys_u64(end_prop?)?;
+    (end > start).then_some((start, end))
+}
+
+fn fdt_prop_phys_u64(data: &[u8]) -> Option<u64> {
+    match data.len() {
+        8 => Some(u64::from_be_bytes(data.try_into().ok()?)),
+        4 => Some(u64::from(u32::from_be_bytes(data.try_into().ok()?))),
+        _ => None,
+    }
 }
 
 /// Walk the FDT struct and copy the named property from `/chosen` into `buf`.
@@ -1214,5 +1351,58 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(buf[0].base(), 0x1c0003_0000);
         assert_eq!(buf[0].label_bytes(), b"stdout-path");
+    }
+
+    fn minimal_dtb_chosen_initrd(start: u64, end: u64) -> Vec<u8> {
+        let keys = ["linux,initrd-start", "linux,initrd-end"];
+        let (strings, o) = strings_block(&keys);
+        let o_s = o[0];
+        let o_e = o[1];
+        let sb = start.to_be_bytes();
+        let eb = end.to_be_bytes();
+        let mut st = Vec::new();
+        push_begin(&mut st, "");
+        push_begin(&mut st, "chosen");
+        push_prop(&mut st, o_s, &sb);
+        push_prop(&mut st, o_e, &eb);
+        push_end(&mut st);
+        push_end(&mut st);
+        st.extend_from_slice(&be_u32_w(FDT_END));
+
+        let size_struct = st.len();
+        let strings_len = strings.len();
+        let off_rsv = 40usize;
+        let off_struct = align4(off_rsv + 16);
+        let off_strings = off_struct + size_struct;
+        let totalsize = off_strings + strings_len;
+
+        let mut blob = vec![0u8; totalsize];
+        blob[0..4].copy_from_slice(&be_u32_w(FDT_MAGIC));
+        blob[4..8].copy_from_slice(&(totalsize as u32).to_be_bytes());
+        blob[8..12].copy_from_slice(&(off_struct as u32).to_be_bytes());
+        blob[12..16].copy_from_slice(&(off_strings as u32).to_be_bytes());
+        blob[16..20].copy_from_slice(&(off_rsv as u32).to_be_bytes());
+        blob[20..24].copy_from_slice(&be_u32_w(17));
+        blob[24..28].copy_from_slice(&be_u32_w(16));
+        blob[28..32].copy_from_slice(&[0u8; 4]);
+        blob[32..36].copy_from_slice(&(strings_len as u32).to_be_bytes());
+        blob[36..40].copy_from_slice(&(size_struct as u32).to_be_bytes());
+
+        let rsv = off_rsv;
+        blob[rsv..rsv + 8].copy_from_slice(&be_u64_w(0));
+        blob[rsv + 8..rsv + 16].copy_from_slice(&be_u64_w(0));
+
+        blob[off_struct..off_struct + size_struct].copy_from_slice(&st);
+        blob[off_strings..off_strings + strings_len].copy_from_slice(&strings);
+
+        blob
+    }
+
+    #[test]
+    fn chosen_linux_initrd_bounds_reads_u64_pair() {
+        let start = 0x4004_0000u64;
+        let end = 0x4005_0000u64;
+        let dtb = minimal_dtb_chosen_initrd(start, end);
+        assert_eq!(chosen_linux_initrd_bounds(&dtb), Some((start, end)));
     }
 }

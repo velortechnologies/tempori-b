@@ -32,6 +32,7 @@ Env:
   with ``PI5_CMDLINE_MODE=…`` via ``pi5-full-rite``).
 - ``PI5_EXPECT_TEST_IRQ_LATENCY`` — if ``1``, require ``irq-latency: VERDICT=COMPLETE`` (flash with
   ``PI5_CMDLINE_MODE=test-irq-latency``).
+- ``PI5_EXPECT_USERMODE1`` — if ``1``, require usermode-1 initrd marker (DT ``linux,initrd-*`` + tar ``/sbin/init``; see ``rtos/meetings/usermode-1``).
 - ``PI5_REQUIRE_EARLY_WIRE`` — if ``1``, require legacy asm ``012!34`` after relocate (off by default; kernel no longer prints it).
 - ``PI5_SKIP_EARLY_WIRE`` — if ``1``, never require early-wire (default); kept for older scripts.
 - ``PI5_DUAL_BAUD`` — if ``1``, capture at **115200 and 9600** (Ferrum UART-clock gate). Default **on**
@@ -56,6 +57,7 @@ from pi5_common import (
     check_pi5_test_hard_realtime_ipc,
     check_pi5_test_hard_realtime_smoke,
     check_pi5_test_irq_latency,
+    check_pi5_usermode1,
     dual_baud_wanted,
     maybe_build_rpi5,
     parse_ssh_opts,
@@ -71,6 +73,7 @@ def main() -> int:
     expect_rt_smoke = os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_SMOKE") == "1"
     expect_rt_ipc = os.environ.get("PI5_EXPECT_TEST_HARD_REALTIME_IPC") == "1"
     expect_irq_latency = os.environ.get("PI5_EXPECT_TEST_IRQ_LATENCY") == "1"
+    expect_um1 = os.environ.get("PI5_EXPECT_USERMODE1") == "1"
     if expect_rt_smoke or expect_rt_ipc or expect_irq_latency:
         timeout = max(timeout, 120.0)
     host = os.environ.get("PI5_HOST", "").strip()
@@ -106,6 +109,7 @@ def main() -> int:
         and not expect_rt_smoke
         and not expect_rt_ipc
         and not expect_irq_latency
+        and not expect_um1
     )
     dual = dual_baud_wanted()
     devboard_reset = os.environ.get("PI5_DEVBOARD_RESET") == "1"
@@ -138,6 +142,8 @@ def main() -> int:
         err = check_pi5_test_hard_realtime_ipc(text)
     elif expect_irq_latency:
         err = check_pi5_test_irq_latency(text)
+    elif expect_um1:
+        err = check_pi5_usermode1(text)
     else:
         err = check_pi5_banner(text)
         if err is None and require_early_wire:
@@ -161,6 +167,8 @@ def main() -> int:
         tail = "test-hard-realtime-ipc harness"
     elif expect_irq_latency:
         tail = "test-irq-latency harness (RT-3a)"
+    elif expect_um1:
+        tail = "usermode-1 initrd marker"
     elif require_early_wire:
         tail = "boot banner + EL1 + Board: rpi5 + legacy early-wire 012!34"
     else:
