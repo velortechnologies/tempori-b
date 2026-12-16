@@ -48,3 +48,8 @@ pub fn sched_resolved_ttbr0(override_root: u64) -> u64 {
         0u64
     }
 }
+
+#[cfg(board = "odroid")]
+mod odroid;
+#[cfg(board = "odroid")]
+pub use odroid::*;

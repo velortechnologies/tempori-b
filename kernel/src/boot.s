@@ -3,6 +3,17 @@
 .type _start, %function
 
 _start:
+    .ifdef ODROID_IMAGE
+    b 1f
+    .long 0
+    .quad 0x80000
+    .quad __image_bytes
+    .quad 2
+    .quad 0,0,0
+    .long 0x644d5241
+    .long 0
+1:
+    .endif
     /* QEMU passes DTB pointer in x0; stash before EL2 setup clobbers it. */
     mov     x19, x0
     /*

@@ -40,7 +40,7 @@ fn target_cpu_from_rustflags() -> String {
 }
 
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(board, values(\"qemu_virt\", \"rpi5\"))");
+    println!("cargo::rustc-check-cfg=cfg(board, values(\"qemu_virt\", \"rpi5\", \"odroid\"))");
 
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target = std::env::var("TARGET").expect("TARGET must be set by Cargo");
@@ -50,6 +50,7 @@ fn main() {
 
     let board_raw = std::env::var("RTOS_BOARD").unwrap_or_else(|_| "qemu-virt".into());
     let (board_cfg, linker_name) = match board_raw.as_str() {
+        "odroid-n2" => ("odroid", "linker-odroid.ld"),
         "rpi5" => ("rpi5", "linker-rpi5.ld"),
         _ => ("qemu_virt", "linker.ld"),
     };
@@ -66,6 +67,7 @@ fn main() {
     );
 
     let linker = manifest_dir.join(linker_name);
+    println!("cargo:rerun-if-changed={}", linker.display());
     if target == "aarch64-unknown-none-softfloat" {
         println!("cargo:rustc-link-arg=-T{}", linker.display());
     }
