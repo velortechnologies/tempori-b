@@ -20,7 +20,8 @@ vectors:
 .balign 0x80
     b       el1_irq_vector
     vec_hang
-    vec_hang
+.balign 0x80
+    b el0_sync_vector
     vec_hang
     vec_hang
     vec_hang

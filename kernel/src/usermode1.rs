@@ -48,7 +48,7 @@ pub fn validate_tar_ramdisk_init(blob: &[u8]) -> Result<(), &'static str> {
 /// # Safety
 /// `dtb` must point at a valid FDT (same contract as [`dtb_as_slice`]).
 #[cfg(target_os = "none")]
-pub unsafe fn probe_usermode1_from_dtb(dtb: *const u8) {
+pub unsafe fn probe_usermode1_from_dtb(dtb: *const u8, loaded: impl FnOnce(&[u8])) {
     use crate::bsp::uart::puts;
     use crate::fdt::{chosen_linux_initrd_bounds, dtb_as_slice};
 
@@ -118,6 +118,7 @@ pub unsafe fn probe_usermode1_from_dtb(dtb: *const u8) {
     }
 
     puts(USERMODE1_INIT_OK);
+    loaded(init_payload);
 }
 
 #[cfg(target_os = "none")]
@@ -127,7 +128,7 @@ fn fail_line(msg: &'static str) -> ! {
 }
 
 #[cfg(not(target_os = "none"))]
-pub unsafe fn probe_usermode1_from_dtb(_dtb: *const u8) {}
+pub unsafe fn probe_usermode1_from_dtb(_dtb: *const u8, _loaded: impl FnOnce(&[u8])) {}
 
 #[cfg(test)]
 mod tests {

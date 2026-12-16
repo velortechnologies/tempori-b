@@ -20,9 +20,9 @@ def minimal_aarch64_elf64_exec() -> bytes:
     return bytes(b)
 
 
-def write_initrd_tar(path: str) -> None:
+def write_initrd_tar(path: str, init: bytes | None = None) -> None:
     """Write an uncompressed ustar containing `sbin/init` (→ `/sbin/init`) with a tiny valid ELF."""
-    elf = minimal_aarch64_elf64_exec()
+    elf = minimal_aarch64_elf64_exec() if init is None else init
     bio = io.BytesIO()
     with tarfile.open(fileobj=bio, mode="w:", format=tarfile.USTAR_FORMAT) as tf:
         for name in ("bin/", "dev/"):

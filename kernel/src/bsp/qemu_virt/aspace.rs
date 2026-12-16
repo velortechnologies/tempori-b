@@ -207,3 +207,25 @@ mod tests {
         assert_eq!(USER_GIB4_BASE >> 30, 4);
     }
 }
+
+/// # Safety
+/// Single boot CPU only. Both frames must be dedicated, distinct 4 KiB
+/// physical RAM pages, not accessible to any other task.
+pub unsafe fn init_root(code: u64, stack: u64) -> Option<u64> {
+    if code == stack || (code | stack) & 4095 != 0 {
+        return None;
+    }
+    unsafe {
+        let l1 = super::mmu::alloc_pt_page()? as *mut u64;
+        let l2 = super::mmu::alloc_pt_page()? as *mut u64;
+        let l3 = super::mmu::alloc_pt_page()? as *mut u64;
+        core::ptr::copy_nonoverlapping(kernel_l1_slice().as_ptr(), l1, 512);
+        write_bytes(l2, 0, 512);
+        write_bytes(l3, 0, 512);
+        l1.add(GIB4_L1).write(pte_l1_table_for_pa(l2 as u64));
+        l2.write(pte_l1_table_for_pa(l3 as u64));
+        l3.write(super::mmu::user_leaf(code, true));
+        l3.add(3).write(super::mmu::user_leaf(stack, false));
+        Some(l1 as u64)
+    }
+}

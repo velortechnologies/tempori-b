@@ -199,3 +199,73 @@ mod tests {
         assert!(validate_minimal_static_aarch64_elf(&v).is_ok());
     }
 }
+
+/// Boot-only profile: exactly one RX PT_LOAD within one page, no relocation.
+pub fn init_segment(elf: &[u8]) -> Result<(u64, &[u8]), &'static str> {
+    validate_minimal_static_aarch64_elf(elf)?;
+    if read_u16_le(elf, 16) != Some(ET_EXEC)
+        || read_u16_le(elf, 56) != Some(1)
+        || elf[6] != 1
+        || read_u32_le(elf, 20) != Some(1)
+        || read_u16_le(elf, 52) != Some(64)
+        || read_u16_le(elf, 54) != Some(56)
+    {
+        return Err("init: unsupported ELF profile");
+    }
+    let ph = read_u64_le(elf, 32).unwrap() as usize;
+    let base = 0x1_0000_0000;
+    let entry = read_u64_le(elf, 24).unwrap();
+    let off = read_u64_le(elf, ph + 8).unwrap();
+    let len = read_u64_le(elf, ph + 32).unwrap();
+    let align = read_u64_le(elf, ph + 48).unwrap();
+    if read_u32_le(elf, ph + 4) != Some(5)
+        || read_u64_le(elf, ph + 16) != Some(base)
+        || read_u64_le(elf, ph + 40).unwrap() > 4096
+        || len < 4
+        || entry % 4 != 0
+        || entry < base
+        || entry > base + len - 4
+        || (align > 1 && (!align.is_power_of_two() || off % align != base % align))
+    {
+        return Err("init: invalid RX mapping");
+    }
+    let end = off.checked_add(len).ok_or("init: overflow")?;
+    let bytes = elf
+        .get(off as usize..end as usize)
+        .ok_or("init: truncated segment")?;
+    Ok((entry, bytes))
+}
+
+#[cfg(test)]
+mod init_tests {
+    use super::*;
+    fn sample() -> Vec<u8> {
+        let mut b = synth_elf_exec();
+        b[24..32].copy_from_slice(&0x1_0000_0000u64.to_le_bytes());
+        b[80..88].copy_from_slice(&0x1_0000_0000u64.to_le_bytes());
+        b
+    }
+    #[test]
+    fn accept_rx() {
+        assert!(init_segment(&sample()).is_ok());
+    }
+    #[test]
+    fn reject_bad_load() {
+        for (off, value) in [
+            (24, 0),
+            (24, 0x1_0000_0001),
+            (24, 0x1_0000_1000),
+            (72, u64::MAX - 4095),
+            (72, 65536),
+            (80, 0),
+            (104, 4097),
+        ] {
+            let mut b = sample();
+            b[off..off + 8].copy_from_slice(&value.to_le_bytes());
+            assert!(init_segment(&b).is_err());
+        }
+        let mut b = sample();
+        b[68] = 7;
+        assert!(init_segment(&b).is_err());
+    }
+}

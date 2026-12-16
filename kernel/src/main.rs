@@ -7,6 +7,8 @@ compile_error!("pi5-probe requires RTOS_BOARD=rpi5 (bare-metal PL011 probe, not 
 
 mod arch_timer;
 mod asm;
+#[cfg(board = "qemu_virt")]
+mod el0;
 mod hard_realtime;
 mod intr_count;
 mod irq_latency;
@@ -384,7 +386,15 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         if boot_mode == BootMode::Regular {
             kernel::bsp::uart::puts(NUCLEUS_PARATUS_ASCII);
             unsafe {
-                kernel::usermode1::probe_usermode1_from_dtb(dtb);
+                kernel::usermode1::probe_usermode1_from_dtb(dtb, |_image| {
+                    #[cfg(board = "qemu_virt")]
+                    if bootargs
+                        .split(|b| b.is_ascii_whitespace() || *b == 0)
+                        .any(|s| s == b"user=init")
+                    {
+                        el0::run(_image);
+                    }
+                });
             }
         }
 

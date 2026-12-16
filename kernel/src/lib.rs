@@ -8,6 +8,7 @@ mod boot_params;
 pub mod bsp;
 pub mod edf;
 mod elf_aarch64;
+pub use elf_aarch64::init_segment;
 mod fdt;
 pub mod ipc;
 mod mmio;

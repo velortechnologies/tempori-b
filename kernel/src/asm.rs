@@ -7,3 +7,8 @@ core::arch::global_asm!(include_str!("boot.s"));
 
 core::arch::global_asm!(include_str!("vectors.s"));
 core::arch::global_asm!(include_str!("switch.s"));
+
+#[cfg(board = "qemu_virt")]
+core::arch::global_asm!(include_str!("el0.s"));
+#[cfg(not(board = "qemu_virt"))]
+core::arch::global_asm!(".section .text", "el0_sync_vector: b el0_sync_vector");

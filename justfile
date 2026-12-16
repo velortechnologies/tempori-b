@@ -119,3 +119,8 @@ boot *kernel_args:
 test-smp:
     RTOS_BOARD=qemu-virt cargo build --locked --release -p kernel --target aarch64-unknown-none-softfloat
     python3 scripts/smp-smoke.py
+
+# QEMU only: run real Rust init at EL0; verify normal exit and RX protection.
+test-el0:
+    RTOS_BOARD=qemu-virt cargo build --locked --release -p kernel --target aarch64-unknown-none-softfloat
+    python3 scripts/el0-smoke.py
