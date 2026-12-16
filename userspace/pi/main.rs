@@ -105,7 +105,7 @@ pub unsafe extern "C" fn _start(args: *const u8) -> ! {
         exit(0)
     }
     for n in 1..=1000u64 {
-        let q = ((me / 2) << 56) | (n << 32) | u32::from_le_bytes(*b"\xd0\xbf\xd1\x96") as u64;
+        let q = ((me / 2) << 56) | (n << 32) | u16::from_le_bytes(*b"pi") as u64;
         let reply = q | (1 << 63);
         match me % 2 + 1 {
             1 => {

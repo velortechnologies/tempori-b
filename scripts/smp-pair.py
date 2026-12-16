@@ -16,12 +16,12 @@ def boot(n, fault):
     text = capture(args, b"] 0: ready")
     checks = [
         "] 0: ready" in text, text.count(" online") == n,
-        text.count("пі rounds=256 SGI=") == n-1,
-        text.count("EL0 CPU1 d <-> CPU2 k: пі rounds=1000") == 1,
+        text.count("pi rounds=256 SGI=") == n-1,
+        text.count("EL0 CPU1 d <-> CPU2 k: pi rounds=1000") == 1,
         text.count("CPU2 RX fault contained") == int(fault),
     ]
     if n >= 4:
-        checks += [f"CPU0 <-> CPU{i} пі rounds=256 SGI=0\n" in text for i in (2, 3)]
+        checks += [f"CPU0 <-> CPU{i} pi rounds=256 SGI=0\n" in text for i in (2, 3)]
         checks.append("dedicated quiet=20ms ticks=0 deadline_irqs=1" in text)
     if not all(checks):
         raise SystemExit(f"{args}: {text[-1600:]}")

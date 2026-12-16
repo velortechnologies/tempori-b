@@ -411,7 +411,7 @@ fn check_mail(plan: &Plan) {
                 data: [n as u8; 256],
             };
             p.data[..8].copy_from_slice(&n.to_le_bytes());
-            p.data[8..12].copy_from_slice("пі".as_bytes());
+            p.data[8..10].copy_from_slice(b"pi");
             if mail::send(id, &p).is_err() {
                 uart::puts("smp: mail send failed\n");
                 panic!()
@@ -441,7 +441,7 @@ fn check_mail(plan: &Plan) {
         uart::puts("smp: CPU0 <-> CPU");
         uart::put_u64_decimal(id as u64);
         uart::puts(" ");
-        for &b in &response.data[8..12] {
+        for &b in &response.data[8..10] {
             uart::putb(b);
         }
         uart::puts(" rounds=");
@@ -678,7 +678,7 @@ fn verify_pair() {
         4 => "smp: EL0 quad verified rounds=2000\n",
         5 => "smp: EL0 same CPU verified rounds=1000\n",
         6 => "smp: EL0 peer exit verified\n",
-        _ => "smp: EL0 CPU1 d <-> CPU2 k: пі rounds=1000\n",
+        _ => "smp: EL0 CPU1 d <-> CPU2 k: pi rounds=1000\n",
     });
     if DEMO.load(Acquire) == 2 {
         uart::puts("smp: CPU2 RX fault contained\n");
