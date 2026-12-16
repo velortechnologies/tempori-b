@@ -224,7 +224,12 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
                 return;
             }
             match (*frame).gpr[8] {
-                native::YIELD => sched::yield_current(frame),
+                native::YIELD => {
+                    sched::yield_current(frame);
+                    if sched::cpu_id() != 0 {
+                        arch_timer::rearm();
+                    }
+                }
                 native::SLEEP => {
                     let deadline = (*frame).gpr[0];
                     sched::sleep_until_current(frame, deadline);
@@ -610,6 +615,15 @@ fn omit_idle_timer_poll_for_pi_rt_measurement() -> bool {
 /// Thread 0 body: drive scheduler ticks via `svc #26, x8=2` so we always have a real EL1 sync frame for `switch_context` (TCG may not deliver timer IRQ/ISTATUS reliably).
 /// Pi RT measurement modes (`kernel::pi_rt_measurement_boot`) omit these polls on **Pi 5** so timer work runs only through the PPI IRQ path; QEMU `virt` keeps them for TCG liveness.
 fn idle_thread_main() -> ! {
+    #[cfg(board = "qemu_virt")]
+    if kernel::kernel_boot_mode() == BootMode::Regular {
+        loop {
+            while logging::drain_uart_step() {}
+            unsafe {
+                asm!("wfi", options(nostack));
+            }
+        }
+    }
     /* One cooperative tick before the idle throttle so thread 1/2 start without waiting for `n % stride`. */
     if !omit_idle_timer_poll_for_pi_rt_measurement() {
         crate::native::poll();

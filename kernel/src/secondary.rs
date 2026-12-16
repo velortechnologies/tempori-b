@@ -35,6 +35,30 @@ fn pinned(id: usize) -> bool {
 }
 // CPU-bound worker: never calls yield. Publish once per timer interval.
 extern "C" fn busy(id: usize) -> ! {
+    if REPORTS[id].role.load(Acquire) == 3 {
+        let start = crate::intr_count::arch_timer_interrupt_count();
+        let end = time::monotonic_ns() + 20_000_000;
+        while time::monotonic_ns() < end {
+            core::hint::spin_loop();
+        }
+        let ctl: u64;
+        unsafe {
+            asm!("mrs {}, CNTP_CTL_EL0",out(reg)ctl,options(nostack));
+        }
+        if start != 0 || ctl & 1 != 0 || crate::intr_count::arch_timer_interrupt_count() != 0 {
+            park()
+        }
+        let alarm = time::monotonic_ns() + 2_000_000;
+        crate::native::sleep_until(alarm);
+        if !pinned(id)
+            || time::monotonic_ns() < alarm
+            || crate::intr_count::arch_timer_interrupt_count() != 1
+        {
+            park()
+        }
+        REPORTS[id].busy.store(1, Release);
+        park()
+    }
     let mut last = 0;
     loop {
         let irq = crate::intr_count::arch_timer_interrupt_count();
@@ -131,11 +155,12 @@ extern "C" fn pe_rust(id: usize) -> ! {
         }
     }
     kernel::bsp::gic::init_local(id);
-    crate::arch_timer::rearm();
+    // Dispatch the first job via SVC, not a periodic kick.
     unsafe {
         asm!("msr daifclr, #3", "isb", options(nostack));
     }
     ONLINE[id].store(1, Release);
+    crate::native::yield_cpu();
     loop {
         unsafe {
             asm!("wfi", options(nostack));
@@ -191,13 +216,12 @@ pub fn start(plan: &Plan) {
         loop {
             let ticks = r.busy.load(Acquire);
             let wakes = r.sleeper.load(Acquire);
-            if ticks >= before[id].0 + 5
-                && (if paired {
-                    wakes >= before[id].1 + 3
-                } else {
-                    wakes == 0
-                })
+            if (paired && ticks >= before[id].0 + 5 && wakes >= before[id].1 + 3)
+                || (!paired && ticks == 1 && wakes == 0)
             {
+                if !paired {
+                    uart::puts("smp: dedicated quiet=20ms ticks=0 deadline_irqs=1\n");
+                }
                 uart::puts("smp: CPU");
                 uart::put_u64_decimal(id as u64);
                 uart::puts(" timer_irqs=");

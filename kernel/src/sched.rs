@@ -166,6 +166,17 @@ pub fn irq_latency_thread1_wake_at() -> u64 {
     unsafe { (*local()).threads[1].wake_at }
 }
 
+// Called with local exceptions masked. Idle must not compete with workers.
+pub fn needs_quantum() -> bool {
+    unsafe {
+        let cpu = local();
+        let n = (1..MAX_THREADS)
+            .filter(|&i| (*cpu).threads[i].is_runnable())
+            .count();
+        n > 1 || (n == 1 && (*cpu).current == 0)
+    }
+}
+
 pub fn earliest_sleep_deadline_ns() -> Option<u64> {
     unsafe {
         let mut best: Option<u64> = None;
@@ -498,7 +509,9 @@ pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
     let next = if use_edf_sched() {
         pick_edf(Event::Sleep(cur)).unwrap_or(cur)
     } else {
-        pick_next_for_syscall(cur)
+        let candidate = pick_next_for_syscall(cur);
+        // Yield may select self, sleep must fall back to idle.
+        if candidate == cur { 0 } else { candidate }
     };
     if next == cur {
         arch_timer::rearm();

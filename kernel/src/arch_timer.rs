@@ -32,6 +32,10 @@ pub fn rearm() {
     let freq_hz = time::freq().max(1);
     let periodic_next = now_c.wrapping_add(PERIOD_TICKS);
 
+    // CPU0 benchmark modes still need housekeeping/diagnostic ticks.
+    let oneshot = cfg!(board = "qemu_virt")
+        && (sched::cpu_id() != 0 || kernel::kernel_boot_mode() == kernel::BootMode::Regular)
+        && !sched::needs_quantum();
     let next_c = if let Some(d_ns) = sched::earliest_sleep_deadline_ns() {
         let wake_c = if d_ns <= now_ns {
             now_c.wrapping_add(1)
@@ -40,11 +44,16 @@ pub fn rearm() {
             let dt = time::ns_interval_to_counter_ticks(delta_ns, freq_hz);
             now_c.wrapping_add(dt)
         };
-        if pure_oneshot_sleepers_on_pi_rt() {
+        if oneshot || pure_oneshot_sleepers_on_pi_rt() {
             wake_c
         } else {
             wake_c.min(periodic_next)
         }
+    } else if oneshot {
+        unsafe {
+            asm!("msr CNTP_CTL_EL0, xzr", "isb", options(nostack));
+        }
+        return;
     } else {
         periodic_next
     };

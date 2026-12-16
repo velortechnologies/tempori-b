@@ -46,8 +46,8 @@ for cpus, policy, roles in [
             raise SystemExit(text[-1200:])
         if cpu:
             match = re.search(rf"smp: CPU{cpu} timer_irqs=(\d+) wakes=(\d+) affinity OK", text)
-            if not match or int(match[1]) < 5 or not (
-                int(match[2]) == 0 if role == "dedicated" else int(match[2]) >= 3
+            if not match or not (
+                (int(match[1]) == 1 and int(match[2]) == 0) if role == "dedicated" else (int(match[1]) >= 5 and int(match[2]) >= 3)
             ):
                 raise SystemExit(text[-1200:])
     print(f"{cpus} CPUs: roles, timer preemption and scheduler OK", flush=True)
