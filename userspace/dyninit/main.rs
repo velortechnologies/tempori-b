@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+mod shared;
 mod threads;
 use tempori::{dynamic::*, exit, process::*, write};
 const CHILD: &[u8] = b"/sbin/dynchild";
@@ -39,6 +40,7 @@ unsafe extern "C" fn _start() -> ! {
     };
     threads::test(remote);
     threads::more(remote);
+    shared::test(remote);
     check(plan(0, 1, Policy::Fifo).spawn(CHILD, 1) == Err(3), 32);
     join(plan(remote, 1, Policy::Fifo).spawn(CHILD, 10).unwrap(), 10);
     write(b"dyn: FIFO tickless OK\n");

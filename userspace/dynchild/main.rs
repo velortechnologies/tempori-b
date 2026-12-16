@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+mod shared;
 use core::arch::asm;
 use tempori::{dynamic::*, exit, process::*};
 #[unsafe(no_mangle)]
@@ -11,6 +12,7 @@ unsafe extern "C" fn _start(args: *const u64) -> ! {
         exit(91)
     }
     match arg {
+        20..=25 => shared::run(arg),
         1 => exit(1),
         2 => {
             // dispatch order and FIFO vs equal-priority peers

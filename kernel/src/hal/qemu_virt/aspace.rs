@@ -312,3 +312,41 @@ pub unsafe fn job_leaf(root: u64, va: u64) -> Option<u64> {
         (p & 0x43 == 0x43).then_some(p)
     }
 }
+
+/// Dedicated L2 slots 32..47. All mappings are nG, PXN and UXN.
+/// # Safety
+/// Caller owns an empty slot and a zeroed L3, holding the SHM lock.
+pub unsafe fn shared_install(
+    root: u64,
+    slot: usize,
+    l3: usize,
+    base: usize,
+    pages: usize,
+    write: bool,
+) -> u64 {
+    assert!(slot < 16 && (1..=512).contains(&pages));
+    let bank = 32 + slot;
+    unsafe {
+        let d = ((root + 4096) as *mut u64).add(bank);
+        assert_eq!(d.read_volatile(), 0);
+        for k in 0..pages {
+            let leaf = super::mmu::user_leaf((base + k * 4096) as u64, !write) | (1 << 54);
+            (l3 as *mut u64).add(k).write(leaf);
+        }
+        core::arch::asm!("dsb ishst");
+        d.write_volatile(pte_l1_table_for_pa(l3 as u64));
+        core::arch::asm!("dsb ishst", "isb");
+    }
+    USER_GIB4_BASE + ((bank as u64) << 21)
+}
+/// # Safety
+/// Live root, matching ASID and exclusive SHM slot ownership.
+pub unsafe fn shared_remove(root: u64, slot: usize, asid: usize) {
+    assert!(slot < 16 && (1..=16).contains(&asid));
+    unsafe {
+        let d = ((root + 4096) as *mut u64).add(32 + slot);
+        assert_ne!(d.read_volatile(), 0);
+        d.write_volatile(0);
+        core::arch::asm!("dsb ishst","tlbi aside1is, {}","dsb ish","isb",in(reg)(asid as u64)<<48,options(nostack));
+    }
+}

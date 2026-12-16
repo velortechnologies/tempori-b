@@ -459,6 +459,7 @@ mod jobs {
             };
             if crate::secondary::dynamic::active() {
                 crate::secondary::dynamic::drain(i);
+                crate::secondary::dynamic::release_shm(i);
                 crate::secondary::dynamic::set_root(0)
             } else {
                 crate::sched::current_root(0)

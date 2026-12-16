@@ -1,0 +1,188 @@
+//! PID-bound SHM capabilities. All table changes and page walks below
+//! are serialized with process publication, IPC and teardown. No remote
+//! TCB access: an installed mapping pins its recorded root until cleanup.
+use super::*;
+use kernel::bsp::aspace;
+const COUNT: usize = 16;
+#[derive(Clone, Copy)]
+struct Grant {
+    pid: u64,
+    handle: u64,
+    writable: bool,
+    root: u64,
+    l3: usize,
+}
+const EMPTY_GRANT: Grant = Grant {
+    pid: NONE,
+    handle: 0,
+    writable: false,
+    root: 0,
+    l3: 0,
+};
+struct Object {
+    owner: u64,
+    pa: usize,
+    pages: usize,
+    grants: [Grant; N],
+    generation: u64,
+}
+impl Object {
+    const fn new() -> Self {
+        Self {
+            owner: NONE,
+            pa: 0,
+            pages: 0,
+            grants: [EMPTY_GRANT; N],
+            generation: 0,
+        }
+    }
+    fn issue(&mut self, slot: usize, pid: u64, writable: bool) -> Result<u64, u64> {
+        let g = &mut self.grants[index(pid)];
+        if g.pid != NONE {
+            return Err(2);
+        }
+        let seq = self.generation.checked_add(COUNT as u64).ok_or(2u64)?;
+        self.generation = seq;
+        *g = Grant {
+            pid,
+            handle: seq | slot as u64,
+            writable,
+            ..EMPTY_GRANT
+        };
+        Ok(g.handle)
+    }
+    fn unmap(&mut self, slot: usize, j: usize) {
+        let g = &mut self.grants[j];
+        if g.l3 != 0 {
+            unsafe {
+                aspace::shared_remove(g.root, slot, j + 1);
+                ram::give(g.l3, 1)
+            }
+            g.l3 = 0;
+            g.root = 0;
+        }
+    }
+    fn remove(&mut self, slot: usize, j: usize) {
+        self.unmap(slot, j);
+        self.grants[j] = EMPTY_GRANT;
+    }
+    fn destroy(&mut self, slot: usize) {
+        for j in 0..N {
+            self.remove(slot, j)
+        }
+        unsafe { ram::give(self.pa, self.pages) }
+        self.pa = 0;
+        self.pages = 0;
+        self.owner = NONE;
+    }
+}
+static mut TABLE: [Object; COUNT] = [const { Object::new() }; COUNT];
+// SAFETY: the unique transaction guard serializes access for this borrow.
+fn objects(_lock: &mut Guard) -> &mut [Object; COUNT] {
+    unsafe { &mut *ptr::addr_of_mut!(TABLE) }
+}
+static CLOSED: [A; N] = [const { A::new(NONE) }; N];
+// Called before the leader drops its page tables; also covers LOAD_FAILED.
+// A concurrent grant to a dying leader must not survive its cleanup pass.
+pub(super) fn cleanup(i: usize) {
+    let mut lock = transaction();
+    let pid = DIR[i].pid.load(Acquire);
+    CLOSED[i].store(pid, Release);
+    for (slot, o) in objects(&mut lock).iter_mut().enumerate() {
+        if o.owner == pid {
+            o.destroy(slot)
+        } else if o.grants[i].pid == pid {
+            o.remove(slot, i)
+        }
+    }
+}
+pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64> {
+    if !leader(i) {
+        return Err(8);
+    }
+    let pid = DIR[i].pid.load(Acquire);
+    if op == 83 {
+        if !(1..=512).contains(&a) {
+            return Err(3);
+        }
+        let pages = a as usize;
+        // Don't stall other CPUs on transaction() while clearing a large run.
+        let pa = ram::take(pages).ok_or(12u64)?;
+        unsafe { ptr::write_bytes(pa as *mut u8, 0, pages * 4096) }
+        let mut lock = transaction();
+        for (slot, o) in objects(&mut lock).iter_mut().enumerate() {
+            if o.owner == NONE
+                && let Ok(handle) = o.issue(slot, pid, true)
+            {
+                o.owner = pid;
+                o.pa = pa;
+                o.pages = pages;
+                return Ok(handle);
+            }
+        }
+        unsafe { ram::give(pa, pages) }
+        return Err(2);
+    }
+    let mut lock = transaction();
+    let slot = a as usize & (COUNT - 1);
+    let o = &mut objects(&mut lock)[slot];
+    let g = o.grants[i];
+    if g.pid != pid || g.handle != a {
+        return Err(8);
+    }
+    match op {
+        84 if o.owner == pid => {
+            if c > 1 {
+                return Err(3);
+            }
+            let j = channel(i, b)?;
+            if !leader(j) || CLOSED[j].load(Acquire) == b {
+                return Err(3);
+            }
+            o.issue(slot, b, c == 1)
+        }
+        85 => {
+            if b > 1 {
+                return Err(3);
+            }
+            if b == 1 && !g.writable {
+                return Err(8);
+            }
+            if g.l3 != 0 {
+                return Err(2);
+            }
+            let root = unsafe { (*tcb(i)).root & 0xffff_ffff };
+            let l3 = ram::take(1).ok_or(12u64)?;
+            let va = unsafe {
+                ptr::write_bytes(l3 as *mut u8, 0, 4096);
+                aspace::shared_install(root, slot, l3, o.pa, o.pages, b == 1)
+            };
+            o.grants[i].l3 = l3;
+            o.grants[i].root = root;
+            Ok(va)
+        }
+        86 if g.l3 != 0 => {
+            o.unmap(slot, i);
+            Ok(0)
+        }
+        86 => Err(3),
+        87 if o.owner == pid => {
+            let j = index(b);
+            if b == NONE || b == pid || o.grants[j].pid != b {
+                return Err(3);
+            }
+            o.remove(slot, j);
+            Ok(0)
+        }
+        88 => {
+            if o.owner == pid {
+                o.destroy(slot)
+            } else {
+                o.remove(slot, i)
+            }
+            Ok(0)
+        }
+        89 => Ok(o.pages as u64),
+        _ => Err(8),
+    }
+}

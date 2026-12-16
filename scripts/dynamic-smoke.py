@@ -1,11 +1,21 @@
 """One real EL0 supervisor, dynamically allocated children and real IRQs."""
 from importlib import import_module
 import sys
+import re
 capture = import_module("smp-pair").capture
 for n in range(int(sys.argv[1]) if len(sys.argv)>1 else 1):
     for flags in ("smp=3", "smp=8 isolated=2 dedicated=3"):
         out = capture(["./run", *flags.split(), "user=dynamic"], b"] 0: ready")
+        shm_base=(1<<32)+(32<<21)
+        faults=[(int(ec),int(iss),int(far)) for ec,iss,far in
+                re.findall(r"dyn: fault EC=(\d+) ISS=(\d+) FAR=(\d+)",out)
+                if int(far)>=shm_base]
+        if faults!=[(36,79,shm_base),(36,6,shm_base),(36,6,shm_base),(32,15,shm_base)]:
+            raise SystemExit(f"unexpected SHM faults: {faults}")
         for marker in (
+            "shm: 1024 shared rounds + remap OK",
+            "shm: RO + revoke + unmap + NX + stale grant OK",
+            "shm: owner kill + capacity OK",
             "threads: TLS registers OK",
             "threads: child CPU grant + reuse OK",
             "threads: join + futex OK",

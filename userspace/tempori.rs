@@ -344,3 +344,6 @@ pub mod dynamic {
 
 #[path = "thread.rs"]
 pub mod thread;
+
+#[path = "shm.rs"]
+pub mod shm;

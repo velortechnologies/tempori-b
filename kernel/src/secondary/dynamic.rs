@@ -12,8 +12,12 @@ use kernel::{
     mail::{Packet, Slot},
     runqueue::{EDF, IDLE, N, RR, Ready, inherit},
 };
+mod shm;
 mod threads;
 pub(crate) use threads::drain;
+pub(crate) fn release_shm(i: usize) {
+    shm::cleanup(i)
+}
 use threads::{group, leader};
 const EMPTY: u64 = 0;
 const START: u64 = 1;
@@ -301,6 +305,9 @@ extern "C" fn worker() -> ! {
         }
     };
     unsafe { asm!("msr daifset,#0xf", options(nostack)) }
+    if leader(i) && status == 5 {
+        shm::cleanup(i);
+    }
     if stopping(i) {
         r.result.store(2 << 32, Release)
     } else if status != 1 {
@@ -700,6 +707,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             Ok(0)
         }
         82 => Ok(sched::cpu_id() as u64),
+        83..=89 => shm::call(i, op, a, b, c),
         68 => Ok(TICK[sched::cpu_id()].load(Relaxed)),
         69 if i == 0 && j != 0 => {
             let _g = transaction();
@@ -768,6 +776,20 @@ pub fn syscall(regs: &mut [u64; 20], esr: u64) -> u64 {
     let i = current();
     if stopping(i) {
         return 4;
+    }
+    if super::DEMO.load(Acquire) == 17 && esr >> 26 != 0x15 {
+        use kernel::bsp::uart;
+        let far: u64;
+        unsafe {
+            asm!("mrs {},far_el1",out(reg)far);
+        }
+        uart::puts("dyn: fault EC=");
+        uart::put_u64_decimal(esr >> 26);
+        uart::puts(" ISS=");
+        uart::put_u64_decimal(esr & 127);
+        uart::puts(" FAR=");
+        uart::put_u64_decimal(far);
+        uart::puts("\n");
     }
     if esr >> 26 != 0x15 || esr & 0xffff != native::GATE {
         return 3;
