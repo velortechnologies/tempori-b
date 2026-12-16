@@ -69,3 +69,40 @@ pub fn read_at(path: &[u8], offset: u64, out: &mut [u8]) -> i64 {
         out.len() as u64,
     )
 }
+
+/// SVC 26 heap for scheduled EL0 tasks only. Opt in at the executable root:
+/// `#[global_allocator] static HEAP: tempori::heap::Heap = tempori::heap::Heap;`
+pub mod heap {
+    use super::call;
+    use core::alloc::{GlobalAlloc, Layout};
+
+    pub struct Heap;
+
+    /// Aggregate free bytes, not necessarily contiguous.
+    pub fn free_bytes() -> usize {
+        call(32, 0, 0, 0, 0, 0) as usize
+    }
+
+    /// Returns null on invalid layout, unsupported alignment or exhaustion.
+    pub fn allocate(size: usize, align: usize) -> *mut u8 {
+        call(30, size as u64, align as u64, 0, 0, 0) as *mut u8
+    }
+
+    /// # Safety
+    /// If this address names a live allocation, own it exclusively and
+    /// stop using it on success. A stale pointer can name a reused block.
+    pub unsafe fn release(ptr: *mut u8) -> bool {
+        call(31, ptr as u64, 0, 0, 0, 0) == 1
+    }
+
+    // SAFETY: the scheduled ABI returns distinct aligned regions, or zero.
+    // EL1 owns allocation lengths and accepts only exact live block bases.
+    unsafe impl GlobalAlloc for Heap {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            allocate(layout.size(), layout.align())
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, _: Layout) {
+            let _ = unsafe { release(ptr) };
+        }
+    }
+}

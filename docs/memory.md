@@ -57,3 +57,24 @@ two pairs at identical user VAs across four jobs (256 packets per job).
 The two-job variant deliberately faults on RX code. Both paths leak a
 user allocation intentionally, then require zero occupied general frames
 and small-object units. These checks do not qualify physical RT latency.
+
+## Rust EL0 allocator
+
+The local workspace crate `tempori` (path `userspace`, no_std) targets
+`aarch64-unknown-none-softfloat`. The launcher supplies it via --extern.
+For a **scheduled** native process, opt in once at the executable root:
+
+```rust
+extern crate alloc;
+use alloc::{boxed::Box, string::String, vec::Vec};
+
+#[global_allocator]
+static HEAP: tempori::heap::Heap = tempori::heap::Heap;
+```
+
+Use `tempori::heap::free_bytes()` for aggregate free space. Prefer
+`try_reserve_exact` for fallible growth; a resize can need both the old
+and new block. Raw `allocate(size, align)` returns null on failure;
+`unsafe release(ptr)` requires exclusive ownership of the live block.
+Do not install this allocator in synchronous bsh programs. See
+`userspace/heap/main.rs` for the tested allocator and IPC example.

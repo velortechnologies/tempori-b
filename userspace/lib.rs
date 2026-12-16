@@ -1,0 +1,8 @@
+#![no_std]
+//! Local bindings for native Temporis AArch64 EL0.
+//! Heap calls are for scheduled tasks only; the boot shell has a separate ABI.
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+#[path = "tempori.rs"]
+mod abi;
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+pub use abi::*;
