@@ -843,3 +843,9 @@ pub unsafe fn wake_mail() {
         arch_timer::rearm();
     }
 }
+
+// Caller holds local IRQs masked through the matching TTBR0 write.
+#[cfg(all(board = "qemu_virt", feature = "smp"))]
+pub unsafe fn current_root(root: u64) {
+    (*local()).threads[(*local()).current].ttbr0_root = root;
+}

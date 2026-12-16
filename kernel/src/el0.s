@@ -15,7 +15,12 @@ enter_init:
     stp x2,x3,[sp,#96]
     msr elr_el1,x0
     msr sp_el0,x1
+    // Only scheduled jobs (null context) accept timer/SGI interrupts.
+    ldr x2,[sp,#112]
+    cmp x2,#0
     mov x2,#0x3c0
+    mov x3,#0x300
+    csel x2,x3,x2,eq
     msr spsr_el1,x2
     mov x0,x1 // startup block above the initial SP
     .irp n,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30

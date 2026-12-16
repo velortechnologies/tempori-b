@@ -317,8 +317,10 @@ mod pair {
         let saved: u64;
         unsafe {
             asm!("mrs {}, daif","msr daifset,#0xf","ic iallu","dsb ish","isb",out(reg)saved);
+            crate::sched::current_root(root);
             install(root);
             let result = enter_init(entry, aspace::USER_TEST_LIMIT - 512, ptr::null());
+            crate::sched::current_root(0);
             install(mmu::default_kernel_ttbr0());
             asm!("msr daif, {}",in(reg)saved);
             result

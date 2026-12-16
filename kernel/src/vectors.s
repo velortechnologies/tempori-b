@@ -22,8 +22,10 @@ vectors:
     vec_hang
 .balign 0x80
     b el0_sync_vector
-    vec_hang
-    vec_hang
+.balign 0x80
+    b el1_irq_vector
+.balign 0x80
+    b el1_irq_vector
     vec_hang
     vec_hang
     vec_hang
@@ -56,6 +58,8 @@ el1_sync_vector:
     mrs     x0, ELR_EL1
     mrs     x1, SPSR_EL1
     stp     x0, x1, [sp, #248]
+    mrs     x0, sp_el0
+    str     x0, [sp, #264]
 
     mov     x19, sp
     mrs     x9, tpidr_el1
@@ -68,6 +72,8 @@ el1_sync_vector:
     bl      irq_dispatch_asm_tail
     mov     sp, x0
 
+    ldr     x0, [sp, #264]
+    msr     sp_el0, x0
     ldp     x0, x1, [sp, #248]
     msr     ELR_EL1, x0
     msr     SPSR_EL1, x1
@@ -119,6 +125,8 @@ el1_irq_vector:
     mrs     x0, ELR_EL1
     mrs     x1, SPSR_EL1
     stp     x0, x1, [sp, #248]
+    mrs     x0, sp_el0
+    str     x0, [sp, #264]
 
     mov     x19, sp
     mrs     x9, tpidr_el1
@@ -131,6 +139,8 @@ el1_irq_vector:
     bl      irq_dispatch_asm_tail
     mov     sp, x0
 
+    ldr     x0, [sp, #264]
+    msr     sp_el0, x0
     ldp     x0, x1, [sp, #248]
     msr     ELR_EL1, x0
     msr     SPSR_EL1, x1

@@ -34,13 +34,13 @@ use kernel::{
 /// Figlet `-f speed` "Nucleus paratus" from the forge scroll (`rtos/meetings/params` — Tabularium path; project **Temporis**), baked in at compile time.
 const NUCLEUS_PARATUS_ASCII: &str = include_str!("../res/nucleus_banner.txt");
 
-/// EL1 IRQ stack frame built in `vectors.s` (`sub sp, #272`): GPRs `x0..=x30`, `ELR_EL1`, `SPSR_EL1`, then 8-byte pad.
+/// EL1 IRQ stack frame built in `vectors.s` (`sub sp, #272`): GPRs `x0..=x30`, `ELR_EL1`, `SPSR_EL1`, then SP_EL0.
 #[repr(C)]
 pub struct El1IrqFrame {
     pub(crate) gpr: [u64; 31],
     pub(crate) elr_el1: u64,
     pub(crate) spsr_el1: u64,
-    pub(crate) _pad: [u8; 8],
+    pub(crate) sp_el0: u64,
 }
 
 const _: () = assert!(size_of::<El1IrqFrame>() == 272);
