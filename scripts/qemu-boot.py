@@ -65,7 +65,8 @@ def main() -> int:
 
     with tempfile.NamedTemporaryFile(prefix="rtos-initrd-", suffix=".tar", delete=False) as it:
         try:
-            write_initrd_tar(it.name)
+            init = os.environ.get("TEMPORI_INIT")
+            write_initrd_tar(it.name, Path(init).read_bytes() if init else None)
         except OSError as e:
             print(f"qemu-boot: could not write initrd: {e}", file=sys.stderr)
             return 1

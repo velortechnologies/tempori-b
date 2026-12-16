@@ -34,3 +34,11 @@ just test                     # adds QEMU smoke when QEMU is available
 
 - `AGENTS.md` — machine scope, test entrypoints, GIC/timer doctrine.
 - `docs/stage-0.md` — memory map, boot flow, IRQ contract.
+
+### ki-dev console (AArch64 via QEMU TCG on x86_64)
+
+Run `./run` for the EL0 init greeting or `./run mode=test-scheduler` for
+continuous A/B/T output. Exit with Ctrl+A, then x. From a root session use
+`runuser -u kira -- /src/tempori-b/run` to drop privileges before running
+checkout code. The launcher also drops privileges when invoked as root.
+No hardware KVM acceleration for this cross-architecture guest.
