@@ -1,9 +1,9 @@
-/* ARM64 Image: 512 KiB offset from kexec base 0x1a00000. */
+/* ARM64 Image: 512 KiB offset from kexec base 0x1600000. */
 ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x1a80000;
+    . = 0x1680000;
 
     .text.boot : ALIGN(4096) {
         __text_boot_start = .;

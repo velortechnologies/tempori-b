@@ -27,3 +27,21 @@ Sustained scheduler operation and timer IRQ delivery are NOT verified.
   SGIs on isolated/dedicated CPUs. Try A53 housekeeping and A73 RT placement.
 - [ ] Exercise scheduling and TaskId IPC. Port initrd and EL0 mappings before
   the two-process pi demo. Measure jitter under load and save serial traces.
+
+## cmod3 physical SMP diagnostic, 2026-12-16 (not qualified)
+
+Base ddb1eee. Build odroid-n2 with --features smp, mode=test-scheduler only.
+Re-check physical placement on every boot: these three kexec_file_load runs
+used 0x01680000, NOT the earlier 0x01a80000. Never boot a mismatch.
+DT: SMC, MPIDRs 0,1,100,101,102,103 (hex), GIC-400 PPI30.
+Diagnostic identity mapping, not a general memory layout or EL0 configuration.
+CPU0 runs A/B/T for >=60 s before attempting sequential PSCI CPU_ON.
+The first image still polled from idle. The two PPI-only runs reached
+22106 and 22109 IRQs respectively, then printed CPU_ON 1 status=0.
+No worker acknowledgement. No further CPU0 serial progress, even the
+500 ms stage diagnostic did not print. CPU2-5 never requested.
+Do not infer secondary execution from firmware success.
+Next: independent UART byte at secondary entry before stack/EL transition;
+park secondary before GIC init, check primary progress, then enable in stages.
+Jetson /root/tx-arm/bird16{a,b,c}.log. Last raw image SHA256
+9a1f1dbe2d729b1bd008b6f814c54e1efb06486dbf6c875f563ed2d173eb8c04.

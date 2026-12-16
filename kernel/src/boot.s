@@ -140,6 +140,9 @@ el2_drop:
     bic     x0, x0, #(1 << 27)
     /* FMO/IMO/AMO: do not trap physical IRQ/FIQ/SError at EL2 (firmware may have set them). */
     bic     x0, x0, #(1 << 3 | 1 << 4 | 1 << 5)
+    .ifdef ODROID_IMAGE
+    bic x0, x0, #(1 << 19) /* SMC to EL3, not trapped at EL2 */
+    .endif
     msr     HCR_EL2, x0
     msr     CNTVOFF_EL2, xzr
 

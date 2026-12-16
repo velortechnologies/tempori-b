@@ -107,7 +107,10 @@ struct CpuLocal {
 const _: () = assert!(core::mem::offset_of!(CpuLocal, irq_top) == 32);
 const _: () = assert!(core::mem::offset_of!(SchedIrqSwitch, do_switch) == 24);
 
-const NCPU: usize = if cfg!(all(board = "qemu_virt", feature = "smp")) {
+const NCPU: usize = if cfg!(all(
+    any(board = "qemu_virt", board = "odroid"),
+    feature = "smp"
+)) {
     kernel::topology::MAX_CPUS
 } else {
     1
@@ -243,7 +246,7 @@ unsafe fn push_synthetic_frame(stack_base: *const u8, stack_size: usize, entry: 
     frame_base as u64
 }
 
-#[cfg(all(board = "qemu_virt", feature = "smp"))]
+#[cfg(all(any(board = "qemu_virt", board = "odroid"), feature = "smp"))]
 pub unsafe fn init_idle() {
     let cpu = local();
     (*cpu).threads[0].edf_deadline_ns = EDF_DEADLINE_IDLE;
@@ -549,11 +552,15 @@ pub extern "C" fn thread_b_main() -> ! {
 /// Prints `T=<ms>ms` plus a line break from [`time::monotonic_ns`] / 1_000_000 (smoke parses this line; UART emits CRLF).
 #[unsafe(no_mangle)]
 pub extern "C" fn thread_time_main() -> ! {
+    #[cfg(all(board = "odroid", feature = "smp"))]
+    let mut probe = crate::n2::Probe::new();
     loop {
         let ms = time::monotonic_ns() / 1_000_000;
         uart::puts("T=");
         uart::put_u64_decimal(ms);
         uart::puts("ms\n");
+        #[cfg(all(board = "odroid", feature = "smp"))]
+        probe.step();
         sleep_for_ns(1_000_000_000);
     }
 }
@@ -801,7 +808,7 @@ pub extern "C" fn mmu_b_thread2_main() -> ! {
 
 /// Install jobs before enabling local IRQs. Each saved frame belongs to
 /// exactly one PE; neither task stacks nor run queues are shared.
-#[cfg(all(board = "qemu_virt", feature = "smp"))]
+#[cfg(all(any(board = "qemu_virt", board = "odroid"), feature = "smp"))]
 pub unsafe fn install_job(
     role: kernel::topology::Role,
     pin: Option<usize>,

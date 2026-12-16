@@ -67,6 +67,10 @@ pub fn report_bringup_snapshot() {
 
 pub fn init() {
     mmio::write32(GICD_CTLR, 0);
+    init_local();
+    mmio::write32(GICD_CTLR, 3);
+}
+pub fn init_local() {
     mmio::write32(GICD_ICENABLER0, 0xffff_ffff);
     mmio::write32(GICD_IGROUPR0, 0xffff_ffff);
     for i in 0..8u64 {
@@ -75,7 +79,6 @@ pub fn init() {
     /* PPI 16–31: two bits per INTID — 0 = level-sensitive (arch timer PPI); reset may be edge. */
     mmio::write32(GICD_ICFGR1, 0);
     mmio::write32(GICD_ISENABLER0, 1u32 << PPI_ARCH_TIMER);
-    mmio::write32(GICD_CTLR, 3);
 
     mmio::write32(GICC_PMR, 0xff);
     mmio::write32(GICC_BPR, 0);
