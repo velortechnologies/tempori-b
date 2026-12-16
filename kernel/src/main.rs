@@ -16,6 +16,8 @@ mod irq_latency;
 mod logging;
 mod native;
 mod sched;
+#[cfg(all(board = "qemu_virt", feature = "smp"))]
+mod secondary;
 #[cfg(board = "qemu_virt")]
 mod smp;
 mod time;
@@ -347,11 +349,19 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
             &[]
         };
         #[cfg(board = "qemu_virt")]
-        if bootargs
-            .split(|b| b.is_ascii_whitespace() || *b == 0)
-            .any(|s| s == b"smp=probe")
-        {
+        let plan = kernel::topology::parse(bootargs).unwrap_or_else(|e| {
+            kernel::bsp::uart::puts("smp: invalid topology: ");
+            kernel::bsp::uart::puts(e);
+            panic!("bad SMP configuration")
+        });
+        #[cfg(board = "qemu_virt")]
+        if plan.probe {
             smp::probe();
+        }
+        #[cfg(all(board = "qemu_virt", not(feature = "smp")))]
+        if plan.count > 1 {
+            kernel::bsp::uart::puts("smp: requires --features smp\n");
+            panic!()
         }
         let parsed = parse_boot_mode_from_bootargs(bootargs);
         if let Some(d) = parsed.diagnostic() {
@@ -426,6 +436,16 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         #[cfg(board = "rpi5")]
         kernel::bsp::gic::report_bringup_snapshot();
         unsafe { sched::init(boot_mode) };
+        #[cfg(board = "qemu_virt")]
+        if !plan.probe
+            && bootargs
+                .split(|b| b.is_ascii_whitespace() || *b == 0)
+                .any(|s| s.starts_with(b"smp="))
+        {
+            kernel::bsp::uart::puts("smp: CPU0 shared online\n");
+            #[cfg(feature = "smp")]
+            secondary::start(&plan);
+        }
         #[cfg(all(board = "qemu_virt", target_os = "none", not(test)))]
         if boot_mode == BootMode::TestMmuB {
             kernel::bsp::uart::puts(

@@ -42,6 +42,12 @@ def main() -> int:
         )
         return 1
 
+    words = " ".join(sys.argv[1:]).split()
+    counts = [arg[4:] for arg in words if arg.startswith("smp=")]
+    count = counts[0] if counts else "1"
+    if len(counts)>1 or count not in ("probe", *map(str, range(1,9))):
+        raise SystemExit("use smp=1..8 or smp=probe")
+    cpus = 2 if count == "probe" else int(count)
     release = os.environ.get("RTOS_KERNEL_RELEASE") == "1"
     if os.environ.get("NO_BUILD") != "1":
         cmd = [
@@ -52,6 +58,8 @@ def main() -> int:
             "--target",
             "aarch64-unknown-none-softfloat",
         ]
+        if cpus > 1 and count != "probe":
+            cmd.extend(["--features", "smp"])
         if release:
             cmd.append("--release")
         if any(arg.startswith("mode=test-hard-realtime") for arg in " ".join(sys.argv[1:]).split()):
@@ -88,7 +96,7 @@ def main() -> int:
             base_dtb,
             merged_dtb,
             initrd_path,
-            load_addr=INITRD_PHYS_LOAD,
+            load_addr=INITRD_PHYS_LOAD, cpus=cpus,
         )
     except (FileNotFoundError, subprocess.CalledProcessError, OSError) as e:
         print(f"qemu-boot: initrd DTB merge failed: {e}", file=sys.stderr)
@@ -105,6 +113,7 @@ def main() -> int:
         "64",
         "-cpu",
         "cortex-a72",
+        "-smp", str(cpus),
         "-nographic",
         "-dtb",
         str(merged_dtb),

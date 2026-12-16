@@ -21,6 +21,7 @@ def merge_virt_dtb_initrd_chosen(
     merged_dtb: Path,
     initrd: Path,
     *,
+    cpus: int = 1,
     load_addr: int = INITRD_PHYS_LOAD,
 ) -> None:
     """Patch ``/chosen`` ``linux,initrd-start`` / ``linux,initrd-end`` (needs ``fdtput`` from dtc)."""
@@ -32,6 +33,9 @@ def merge_virt_dtb_initrd_chosen(
             qemu,
             "-M",
             machine,
+            "-smp", str(cpus),
+            "-cpu", "cortex-a72",
+            "-m", "64",
             "-display",
             "none",
             "-machine",
