@@ -1,4 +1,4 @@
-//! Pi 5 **GIC-400** MMIO (distributor + legacy CPU interface), not GICv3 `ICC_*` sysregs.
+//! Shared Pi 5 and ODROID-N2 **GIC-400** MMIO (distributor + legacy CPU interface), not GICv3 `ICC_*` sysregs.
 
 use core::arch::asm;
 

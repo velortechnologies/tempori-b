@@ -108,7 +108,7 @@ const _: () = assert!(core::mem::offset_of!(CpuLocal, irq_top) == 32);
 const _: () = assert!(core::mem::offset_of!(SchedIrqSwitch, do_switch) == 24);
 
 const NCPU: usize = if cfg!(all(
-    any(board = "qemu_virt", board = "odroid"),
+    any(board = "qemu_virt", board = "odroid_n2"),
     feature = "smp"
 )) {
     kernel::topology::MAX_CPUS
@@ -246,7 +246,7 @@ unsafe fn push_synthetic_frame(stack_base: *const u8, stack_size: usize, entry: 
     frame_base as u64
 }
 
-#[cfg(all(any(board = "qemu_virt", board = "odroid"), feature = "smp"))]
+#[cfg(all(any(board = "qemu_virt", board = "odroid_n2"), feature = "smp"))]
 pub unsafe fn init_idle() {
     let cpu = local();
     (*cpu).threads[0].edf_deadline_ns = EDF_DEADLINE_IDLE;
@@ -557,8 +557,8 @@ pub extern "C" fn thread_time_main() -> ! {
         uart::puts("T=");
         uart::put_u64_decimal(ms);
         uart::puts("ms\n");
-        #[cfg(all(board = "odroid", feature = "smp"))]
-        crate::n2::report();
+        #[cfg(all(board = "odroid_n2", feature = "smp"))]
+        crate::board_smp::report();
         sleep_for_ns(1_000_000_000);
     }
 }
@@ -806,7 +806,7 @@ pub extern "C" fn mmu_b_thread2_main() -> ! {
 
 /// Install jobs before enabling local IRQs. Each saved frame belongs to
 /// exactly one PE; neither task stacks nor run queues are shared.
-#[cfg(all(any(board = "qemu_virt", board = "odroid"), feature = "smp"))]
+#[cfg(all(any(board = "qemu_virt", board = "odroid_n2"), feature = "smp"))]
 pub unsafe fn install_job(
     role: kernel::topology::Role,
     pin: Option<usize>,

@@ -2,11 +2,14 @@
 #![no_main]
 #![cfg_attr(feature = "pi5-probe", allow(dead_code, unused_imports))]
 
-#[cfg(all(feature = "pi5-probe", board = "qemu_virt"))]
+#[cfg(all(feature = "pi5-probe", not(board = "rpi5")))]
 compile_error!("pi5-probe requires RTOS_BOARD=rpi5 (bare-metal PL011 probe, not QEMU virt).");
 
 mod arch_timer;
 mod asm;
+#[cfg(all(board = "odroid_n2", feature = "smp"))]
+#[path = "hal/odroid_n2/smp.rs"]
+mod board_smp;
 #[cfg(board = "qemu_virt")]
 mod el0;
 #[cfg(feature = "rt-bench")]
@@ -14,8 +17,6 @@ mod hard_realtime;
 mod intr_count;
 mod irq_latency;
 mod logging;
-#[cfg(all(board = "odroid", feature = "smp"))]
-mod n2;
 mod native;
 mod sched;
 #[cfg(all(board = "qemu_virt", feature = "smp"))]
@@ -400,9 +401,9 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         if let Some(d) = parsed.diagnostic() {
             kernel::bsp::uart::puts(d);
         }
-        #[cfg(all(board = "odroid", feature = "smp"))]
+        #[cfg(all(board = "odroid_n2", feature = "smp"))]
         unsafe {
-            n2::activate();
+            board_smp::activate();
         }
         let boot_mode = parsed.mode();
         set_kernel_boot_mode(boot_mode);
@@ -520,9 +521,9 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         #[cfg(board = "rpi5")]
         kernel::bsp::gic::report_bringup_snapshot();
         unsafe { sched::init(boot_mode) };
-        #[cfg(all(board = "odroid", feature = "smp"))]
+        #[cfg(all(board = "odroid_n2", feature = "smp"))]
         if boot_mode == BootMode::TestScheduler {
-            n2::start();
+            board_smp::start();
         }
         #[cfg(all(board = "qemu_virt", target_os = "none", not(test)))]
         if boot_mode == BootMode::TestMmuB {
@@ -662,7 +663,7 @@ fn pi5_serial_probe_loop(dtb: *const u8) -> ! {
 /// Pi RT measurement modes: timer ticks must not be driven through idle `svc #26, x8=2` (PPI-only path).
 #[inline]
 fn omit_idle_timer_poll_for_pi_rt_measurement() -> bool {
-    if cfg!(all(board = "odroid", feature = "smp")) {
+    if cfg!(all(board = "odroid_n2", feature = "smp")) {
         return true;
     }
     #[cfg(board = "rpi5")]

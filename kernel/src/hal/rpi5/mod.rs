@@ -36,5 +36,6 @@ pub const UART_IBRD_CLOCK50: u32 = 27;
 pub const UART_FBRD_CLOCK50: u32 = 8;
 
 #[cfg(all(target_os = "none", not(test)))]
+#[path = "../gic400.rs"]
 pub mod gic;
 pub mod uart;

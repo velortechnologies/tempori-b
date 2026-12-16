@@ -28,7 +28,7 @@ fn initrd_phys_range_ok(start: u64, end: u64) -> bool {
         let hi = b.saturating_add(crate::bsp::RAM_IDENTITY_SIZE);
         start >= b && end <= hi
     }
-    #[cfg(board = "odroid")]
+    #[cfg(board = "odroid_n2")]
     {
         // No ramdisk accepted until the N2 reserved-memory layout is validated.
         false

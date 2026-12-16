@@ -84,3 +84,17 @@ One IRQ row at 172177 ms interleaved with A; other complete rows show
 progress on all six CPUs. Last captured counts: 57797 62844 62832 62824
 62816 62804. PASS 120 s scheduler and first low-word rollover, not a
 long-term RT qualification. Linux stays on SD; kexec test only.
+
+## HAL selection
+
+One RTOS_BOARD chooses the Rust HAL, image header and linker script together:
+qemu-virt (default), rpi5 or odroid-n2. Unknown names fail the build.
+Cargo features are additive capabilities, not mutually exclusive boards.
+Use RTOS_BOARD=odroid-n2 cargo build --locked --release -p kernel --target aarch64-unknown-none-softfloat --features smp
+for the six-core diagnostic. Omit smp for single-core builds.
+
+kernel::hal re-exports the selected board. kernel::bsp remains a compatible
+alias. Board modules are hal::{odroid_n2,rpi5,qemu_virt}; only the chosen
+module is compiled. Pi 5 and N2 share hal/gic400.rs, not UART or address
+constants. N2 PSCI and the scheduler handshake live in hal/odroid_n2/smp.rs
+and compile in the kernel binary as board_smp, not in the host library.

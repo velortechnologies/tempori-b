@@ -1,8 +1,8 @@
 //! Raw boot + vector table (aarch64). Kept out of `lib.rs` so `cargo test` on the host never assembles it.
 
-#[cfg(board = "odroid")]
+#[cfg(board = "odroid_n2")]
 core::arch::global_asm!(".equ ODROID_IMAGE, 1", include_str!("boot.s"));
-#[cfg(not(board = "odroid"))]
+#[cfg(not(board = "odroid_n2"))]
 core::arch::global_asm!(include_str!("boot.s"));
 
 core::arch::global_asm!(include_str!("vectors.s"));

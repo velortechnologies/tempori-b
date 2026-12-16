@@ -6,14 +6,14 @@
 mod pl011;
 
 #[cfg(board = "qemu_virt")]
-mod qemu_virt;
+pub mod qemu_virt;
 #[cfg(all(board = "qemu_virt", target_os = "none", not(test)))]
 pub use qemu_virt::aspace;
 #[cfg(board = "qemu_virt")]
 pub use qemu_virt::*;
 
 #[cfg(board = "rpi5")]
-mod rpi5;
+pub mod rpi5;
 #[cfg(board = "rpi5")]
 pub use rpi5::*;
 
@@ -49,7 +49,7 @@ pub fn sched_resolved_ttbr0(override_root: u64) -> u64 {
     }
 }
 
-#[cfg(board = "odroid")]
-mod odroid;
-#[cfg(board = "odroid")]
-pub use odroid::*;
+#[cfg(board = "odroid_n2")]
+pub mod odroid_n2;
+#[cfg(board = "odroid_n2")]
+pub use odroid_n2::*;

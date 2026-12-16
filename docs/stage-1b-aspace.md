@@ -16,7 +16,7 @@ Stage 1B adds a **minimal** per–address space layer on top of **stage 1A** (`m
 ## Pool (Ferrum IV)
 
 - First **`KERNEL_PTE_EARLY_PAGES` (6)** pages: unchanged **`mmu-a`** contract.
-- Next **`STAGE1B_EXTRA_PT_PAGES` (64)** pages: stage-1B tables (`kernel/src/bsp/qemu_virt/mmu.rs`).
+- Next **`STAGE1B_EXTRA_PT_PAGES` (64)** pages: stage-1B tables (`kernel/src/hal/qemu_virt/mmu.rs`).
 
 ## User VA window
 
