@@ -131,3 +131,8 @@ test-smp20:
     just test-smp
     python3 scripts/smp-pair.py
     python3 scripts/smp-contract.py 10
+
+# Bounded allocators, private EL0 heaps, OOM, fault and exit cleanup.
+test-mm:
+    cargo test --locked -p kernel
+    python3 scripts/mm-smoke.py 10

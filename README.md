@@ -161,3 +161,9 @@ Static EL0 jobs are preemptible, not general Linux processes. No FP/SIMD
 context, migration, hotplug, dynamic task reuse, device passthrough or
 hardware RT guarantees. Do not boot untrusted images. Pi 5 SMP is not qualified. ODROID-N2 has a separate six-core
 scheduler probe, not the scheduled QEMU EL0 ABI. QEMU TCG validates behavior, not physical timing.
+
+### Memory
+
+See [MM-1…6](docs/memory.md) for the bounded frame allocator, kernel
+heap, per-CPU caches, independent RT slots and scheduled EL0 heap ABI.
+Run `just test-mm` or `./run smp=3 user=heap` on the QEMU development host.

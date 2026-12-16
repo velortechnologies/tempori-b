@@ -5,6 +5,7 @@
 #[cfg(all(feature = "pi5-probe", not(board = "rpi5")))]
 compile_error!("pi5-probe requires RTOS_BOARD=rpi5 (bare-metal PL011 probe, not QEMU virt).");
 
+extern crate alloc;
 mod arch_timer;
 mod asm;
 #[cfg(all(board = "odroid_n2", feature = "smp"))]
@@ -14,6 +15,7 @@ mod board_smp;
 mod el0;
 #[cfg(feature = "rt-bench")]
 mod hard_realtime;
+mod heap;
 mod intr_count;
 mod irq_latency;
 mod logging;
@@ -475,6 +477,8 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                                 | b"user=donate"
                                 | b"user=cycle"
                                 | b"user=load"
+                                | b"user=heap"
+                                | b"user=heap-fault"
                         )
                     )
                 {

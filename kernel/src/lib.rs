@@ -16,6 +16,7 @@ pub mod ipc;
 pub mod job_policy;
 #[cfg(any(test, feature = "smp"))]
 pub mod mail;
+pub mod memory;
 mod mmio;
 pub mod ramfs;
 mod tar_ustar;

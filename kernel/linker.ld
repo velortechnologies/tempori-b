@@ -54,3 +54,8 @@ SECTIONS
     . += 0x10000;
     __stack_top = .;
 }
+
+/* Only the low 2 MiB uses page-granular executable permissions.
+ * The first fixed test frame is PA_A in the mmu-b scheduler fixture. */
+ASSERT(__rodata_end <= 0x40200000, "QEMU text/rodata exceeds L3 permissions window")
+ASSERT(__stack_top <= 0x40a00000, "QEMU kernel overlaps reserved MMU fixture frames")

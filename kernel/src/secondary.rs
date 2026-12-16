@@ -482,6 +482,11 @@ pub unsafe fn prepare_jobs(
         Some(b"user=local") => (5, b"job=1:/sbin/init job=1:/sbin/init"),
         Some(b"user=contract") => (7, b"job=1:/sbin/init job=2:/sbin/init"),
         Some(b"user=donate") => (8, b"job=1:/sbin/init job=2:/sbin/init job=2:/sbin/init"),
+        Some(b"user=heap") => (
+            11,
+            b"job=1:/sbin/init job=2:/sbin/init job=1:/sbin/init job=2:/sbin/init",
+        ),
+        Some(b"user=heap-fault") => (12, b"job=1:/sbin/init job=2:/sbin/init"),
         Some(b"user=load") => (
             10,
             b"job=1:/sbin/init job=2:/sbin/init job=1:/sbin/init job=2:/sbin/init",
@@ -566,6 +571,9 @@ fn run_assigned(cpu: usize, local: usize) {
         crate::native::sleep_until(time::monotonic_ns() + 1_000_000);
     }
     assert_eq!(STARTED[i].swap(1, Release), 0);
+    if DEMO.load(Acquire) >= 11 {
+        crate::heap::smoke();
+    }
     let status = unsafe { crate::el0::run_job(i) };
     RESULTS[i].store(status, Release);
     for cpu in 1..MAX_CPUS {
@@ -684,6 +692,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
             return if regs[0] == 0 { 1 } else { 3 };
         }
         16 if DEMO.load(Acquire) != 0 => TICKS[0].load(Acquire),
+        30..=32 => crate::el0::heap_call(i, regs[8], regs[0], regs[1]),
         26 => time::monotonic_ns(),
         27 => u64::from(GRAPH.effective(BASE.load(Acquire))[i]),
         23..=25 => {
@@ -850,6 +859,27 @@ fn verify_pair() {
         return;
     }
     let mode = DEMO.load(Acquire);
+    if mode == 11 || mode == 12 {
+        let n = if mode == 11 { 4 } else { 2 };
+        for i in 0..n {
+            while RESULTS[i].load(Acquire) == 0 {
+                assert!(time::monotonic_ns() < deadline)
+            }
+            assert_eq!(
+                RESULTS[i].load(Acquire),
+                if i == 1 && mode == 12 { 2 } else { 1 }
+            );
+            assert_eq!(RECEIVED[i].load(Acquire), 256);
+        }
+        assert_eq!(crate::heap::RAM.used_pages(), 0);
+        assert_eq!(crate::heap::RAM.cached_live(), 0);
+        uart::puts(if mode == 11 {
+            "mm: four jobs reclaimed\n"
+        } else {
+            "mm: RX fault reclaimed\n"
+        });
+        return;
+    }
     if mode >= 7 {
         let before = REPORTS.each_ref().map(|r| r.ipis.load(Acquire));
         for i in 0..if mode == 10 {

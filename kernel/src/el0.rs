@@ -291,7 +291,42 @@ mod jobs {
         AtomicU64,
         Ordering::{Acquire, Release},
     };
+    use kernel::memory::UserMap;
     use kernel::topology::JOBS;
+    const HEAP_BASE: u64 = BASE + PAGE as u64;
+    // Each scheduled job is pinned to one PE and may have only one
+    // synchronous exception in this code at a time. Never hold a reference
+    // across a yield. A peer can only enqueue a packet, not touch this map.
+    static mut MAPS: [UserMap; JOBS] = [const { UserMap::new() }; JOBS];
+    static HEAPS: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
+    pub fn heap_call(i: usize, op: u64, arg: u64, align: u64) -> u64 {
+        let map = unsafe { &mut *ptr::addr_of_mut!(MAPS[i]) };
+        let base = HEAPS[i].load(Acquire);
+        if base == 0 {
+            return 0;
+        }
+        match op {
+            30 => match map.reserve(arg as usize, align as usize) {
+                None => 0,
+                Some(off) => {
+                    unsafe { (base as *mut u8).add(off).write_bytes(0, arg as usize) };
+                    HEAP_BASE + off as u64
+                }
+            },
+            31 => u64::from(
+                arg.checked_sub(HEAP_BASE)
+                    .is_some_and(|off| map.release(off as usize)),
+            ),
+            32 => map.free_bytes() as u64,
+            _ => 0,
+        }
+    }
+    fn heap_buffer(i: usize, va: u64, n: usize) -> Option<*mut u8> {
+        let off = va.checked_sub(HEAP_BASE)? as usize;
+        let map = unsafe { &*ptr::addr_of!(MAPS[i]) };
+        let base = HEAPS[i].load(Acquire);
+        (base != 0 && map.contains(off, n)).then(|| (base as *mut u8).wrapping_add(off))
+    }
     static ROOTS: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
     static ENTRY: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
 
@@ -312,6 +347,13 @@ mod jobs {
         }
     }
     pub fn job_input(i: usize, addr: u64, len: u64, p: &mut kernel::mail::Packet) -> bool {
+        if len <= 256
+            && let Some(src) = heap_buffer(i, addr, len as usize)
+        {
+            unsafe { ptr::copy_nonoverlapping(src, p.data.as_mut_ptr(), len as usize) };
+            p.len = len as u16;
+            return true;
+        }
         let Ok(n) = copy_in(job_slot(i), addr, len, &mut p.data) else {
             return false;
         };
@@ -319,6 +361,12 @@ mod jobs {
         true
     }
     pub fn job_output(i: usize, addr: u64, len: u64, p: &kernel::mail::Packet) -> bool {
+        if len >= u64::from(p.len)
+            && let Some(dst) = heap_buffer(i, addr, p.len as usize)
+        {
+            unsafe { ptr::copy_nonoverlapping(p.data.as_ptr(), dst, p.len as usize) };
+            return true;
+        }
         copy_out(job_slot(i), addr, len, &p.data[..p.len as usize]).is_ok()
     }
     pub fn job_write(i: usize, addr: u64, len: u64) -> u64 {
@@ -328,16 +376,31 @@ mod jobs {
         if CONSOLE.compare_exchange(0, 1, Acquire, Acquire).is_err() {
             return (-11i64) as u64;
         }
-        let result = write(slot, addr, len);
+        let result = if len <= 256
+            && let Some(src) = heap_buffer(i, addr, len as usize)
+        {
+            for k in 0..len as usize {
+                uart::putb(unsafe { src.add(k).read_volatile() });
+            }
+            len
+        } else {
+            write(slot, addr, len)
+        };
         CONSOLE.store(0, Release);
         result
     }
     pub unsafe fn run_job(i: usize) -> u64 {
         let entry = ENTRY[i].load(Acquire);
         let root = ROOTS[i].load(Acquire);
+        let Some(frame) = crate::heap::RAM.frame() else {
+            return 3;
+        };
+        let pa = frame.address() as u64;
         let saved: u64;
         unsafe {
             asm!("mrs {}, daif","msr daifset,#0xf","ic iallu","dsb ish","isb",out(reg)saved);
+            aspace::heap_leaf(root, Some(pa));
+            HEAPS[i].store(pa, Release);
             // TCR.AS=0: eight ASID bits. Zero remains the untagged kernel/shell.
             let tag = ((i + 1) as u64) << 48;
             let tagged = root | tag;
@@ -345,9 +408,13 @@ mod jobs {
             asm!("dsb ishst","msr ttbr0_el1, {}","isb",in(reg)tagged,options(nostack));
             let result = enter_init(entry, aspace::USER_TEST_LIMIT - 512, ptr::null());
             crate::sched::current_root(0);
+            HEAPS[i].store(0, Release);
+            aspace::heap_leaf(root, None);
             // Switch away before invalidating; publish exit only after all
             // inner-shareable PEs have completed the ASID invalidation.
             asm!("dsb ishst","msr ttbr0_el1, {root}","isb","tlbi aside1is, {tag}","dsb ish","isb",root=in(reg)mmu::default_kernel_ttbr0(),tag=in(reg)tag,options(nostack));
+            ptr::addr_of_mut!(MAPS[i]).write(UserMap::new());
+            drop(frame);
             asm!("msr daif, {}",in(reg)saved);
             result
         }

@@ -67,7 +67,7 @@ separate namespace from the CPU0 EL1 broker. Status: 0 OK, 1 empty,
 | 12 | send word | value | ignored |
 | 13/14 | try/block receive word | result | ignored |
 | 18 | send bytes | readable VA | length 0..256 |
-| 19/20 | try/block receive bytes | stack VA in, length out | capacity |
+| 19/20 | try/block receive bytes | stack or heap VA in, length out | capacity |
 
 One inline slot per ordered pair. Words are eight little-endian bytes.
 An invalid destination does not consume the packet. Drain pending data
@@ -87,7 +87,7 @@ extend the existing statuses; ignore x0 on error.
 | x8 | Operation | Inputs beyond x1 | Output x0 |
 |---|---|---|---|
 | 21 | timed receive word | x3 absolute monotonic ns | word |
-| 22 | timed receive bytes | x0 stack VA, x2 capacity, x3 absolute ns | length |
+| 22 | timed receive bytes | x0 stack or heap VA, x2 capacity, x3 absolute ns | length |
 | 23 | cancel another job's current wait | none | 0 |
 | 24 | inspect peer | none | lifecycle state |
 | 25 | join until deadline | x0 absolute monotonic ns | terminal state |
@@ -124,7 +124,7 @@ digits within the configured set. Bad endpoints, self grants, duplicate
 priorities or malformed fields reject the policy. Built-in user demos
 use fixed policies. Trusted images only: not a security sandbox.
 
-**SMP-18.** Jobs have immutable roots with non-global EL0 leaves and
+**SMP-18.** Jobs have fixed roots with non-global EL0 leaves and
 distinct 8-bit ASIDs (TaskId+1). ASID 0 remains for kernel/legacy
 roots with local invalidation. Before terminal publication the owner
 switches to the default root, issues TLBI ASIDE1IS and completes DSB ISH
@@ -135,7 +135,7 @@ rollover or dynamic recycling. Demo SVCs check the active ASID.
 3 contained RX write fault, 4 nonzero exit or other failure. On a
 terminal observation x2 returns the exit argument, zero for faults;
 declare x2 clobbered for 24/25. Join is repeatable and non-consuming.
-Boot-static identities and pages are never recycled. A terminal peer
+Boot-static IDs, code and stack persist; private heap frames are reclaimed. A terminal peer
 cannot accept a new send; previously queued packets can be drained.
 There is no dynamic spawn/kill API.
 
@@ -165,3 +165,5 @@ min/mean/max was 0.398/2.259/5.804 ms, overall spread 5.406 ms.
 overshoot 269472 ns. The overshoot statistic also includes an expired
 byte receive. Not a hardware bound. Pi 5 and N2 base/SMP builds checked;
 physical validation and extended hardware soak remain open.
+
+Scheduled heap calls 30–32 and per-job memory teardown: [memory](memory.md).

@@ -229,3 +229,18 @@ pub unsafe fn init_root(code: u64, stack: u64) -> Option<u64> {
         Some(l1 as u64)
     }
 }
+
+/// Install a private heap at VA + 4 KiB, leaving VA + 8 KiB as a guard.
+/// # Safety
+/// Caller owns a prepared init_root, with no active EL0 execution. A
+/// removed frame must remain owned until the ASID shootdown completes.
+pub unsafe fn heap_leaf(root: u64, frame: Option<u64>) {
+    let table = |entry: u64| (entry & 0x0000_ffff_ffff_f000) as *mut u64;
+    unsafe {
+        let l2 = table((root as *const u64).add(GIB4_L1).read());
+        let l3 = table(l2.read());
+        let leaf = l3.add(1);
+        assert_eq!(leaf.read_volatile() == 0, frame.is_some());
+        leaf.write_volatile(frame.map_or(0, |pa| super::mmu::user_leaf(pa, false)));
+    }
+}
