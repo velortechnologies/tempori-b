@@ -58,7 +58,8 @@ el1_sync_vector:
     stp     x0, x1, [sp, #248]
 
     mov     x19, sp
-    ldr     x9, =__irq_stack_top
+    mrs     x9, tpidr_el1
+    ldr     x9, [x9, #32]
     mov     sp, x9
     mov     x0, x19
     bl      sync_dispatch_rust
@@ -120,7 +121,8 @@ el1_irq_vector:
     stp     x0, x1, [sp, #248]
 
     mov     x19, sp
-    ldr     x9, =__irq_stack_top
+    mrs     x9, tpidr_el1
+    ldr     x9, [x9, #32]
     mov     sp, x9
     mov     x0, x19
     bl      irq_dispatch_rust

@@ -211,7 +211,9 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
     if ec == ESR_EC_SVC_A64 {
         let imm = esr & 0xffff;
         unsafe {
-            if imm != native::GATE {
+            if imm != native::GATE
+                || (sched::cpu_id() != 0 && matches!((*frame).gpr[8], native::SEND | native::RECV))
+            {
                 (*frame).gpr[0] = native::ENOSYS;
                 return;
             }
@@ -308,6 +310,12 @@ const fn mmu_b_try_handle_user_data_abort(_frame: *mut El1IrqFrame, _esr: u64, _
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
+    unsafe extern "C" {
+        static __irq_stack_top: u8;
+    }
+    unsafe {
+        sched::bind(0, addr_of!(__irq_stack_top) as usize);
+    }
     let vbar = addr_of!(vectors) as u64;
     unsafe {
         asm!("msr VBAR_EL1, {0}", in(reg) vbar, options(nomem, nostack));

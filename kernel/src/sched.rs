@@ -6,13 +6,12 @@
     clippy::ptr_as_ptr
 )]
 
-//! Stage-0 kernel threading: single CPU, EL1 only, timer preemption, plain round-robin.
+//! Stage-0 kernel threading: CPU-local, EL1 only, timer preemption, plain round-robin.
 //! `weight` in [`Thread`] is reserved for future weighted RR — not used for policy yet.
 //!
 //! Invariants (meeting `threading`): kernel-only threads, no FP/SIMD save, preempt only via arch
 //! timer PPI 30, one saved-context shape (`El1IrqFrame`).
 
-use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::ptr::{addr_of_mut, null_mut, read_volatile, write_bytes, write_volatile};
 use core::sync::atomic::{Ordering, fence};
@@ -39,14 +38,6 @@ pub struct SchedIrqSwitch {
     pub new_ttbr0: u64,
     pub do_switch: u64,
 }
-
-#[unsafe(no_mangle)]
-pub static mut sched_irq_switch: SchedIrqSwitch = SchedIrqSwitch {
-    old_saved_sp: null_mut(),
-    new_sp: 0,
-    new_ttbr0: 0,
-    do_switch: 0,
-};
 
 pub const MAX_THREADS: usize = 4;
 const _: () = assert!(MAX_THREADS == ipc::IPC_MAX_TASKS);
@@ -99,38 +90,67 @@ impl Thread {
     }
 }
 
-static mut THREADS: [Thread; MAX_THREADS] = [
-    Thread::new(0),
-    Thread::new(1),
-    Thread::new(2),
-    Thread::new(3),
-];
+// The first two fields form the ABI with switch.s and vectors.s.
+// Only this PE accesses its record, with IRQs masked during mutation.
+#[repr(C, align(128))]
+struct CpuLocal {
+    switch: SchedIrqSwitch,
+    irq_top: usize,
+    id: usize,
+    current: usize,
+    ticks: u64,
+    interrupts: u64,
+    threads: [Thread; MAX_THREADS],
+}
+const _: () = assert!(core::mem::offset_of!(CpuLocal, irq_top) == 32);
+const _: () = assert!(core::mem::offset_of!(SchedIrqSwitch, do_switch) == 24);
 
-static mut CURRENT: usize = 0;
-
-/// Logical timer ticks seen by [`on_timer_tick_with_now`] (PPI IRQ path + idle `svc #26, x8=2` poll). Used for `mode=test-timer` dots from non-IRQ context.
-///
-/// Pi 5 lab (`ipc-pi5`): `AtomicU64::fetch_add` lowers to `ldaxr`/`stlxr`; firmware left our `.bss`
-/// such that those exclusives took **EC 0x25** (data abort) at the `ldaxr`. The Omnissiah demands
-/// plain `ldr`/`str` here — stage-0 is single-core; IRQ and SVC tick paths do not interleave this counter.
-struct VolatileTickCounter(UnsafeCell<u64>);
-
-unsafe impl Sync for VolatileTickCounter {}
-
-impl VolatileTickCounter {
-    const fn new() -> Self {
-        Self(UnsafeCell::new(0))
+const NCPU: usize = if cfg!(all(board = "qemu_virt", feature = "smp")) {
+    kernel::topology::MAX_CPUS
+} else {
+    1
+};
+static mut CPUS: [CpuLocal; NCPU] = [const {
+    CpuLocal {
+        switch: SchedIrqSwitch {
+            old_saved_sp: null_mut(),
+            new_sp: 0,
+            new_ttbr0: 0,
+            do_switch: 0,
+        },
+        irq_top: 0,
+        id: 0,
+        current: 0,
+        ticks: 0,
+        interrupts: 0,
+        threads: [Thread::new(0); MAX_THREADS],
     }
+}; NCPU];
 
-    fn ptr(&self) -> *mut u64 {
-        self.0.get()
+/// Called exactly once per PE before installing the normal exception vectors.
+pub unsafe fn bind(id: usize, irq_top: usize) {
+    let cpu = addr_of_mut!(CPUS[id]);
+    (*cpu).id = id;
+    (*cpu).irq_top = irq_top;
+    core::arch::asm!("msr tpidr_el1, {}","isb",in(reg)cpu,options(nostack));
+}
+#[inline(always)]
+fn local() -> *mut CpuLocal {
+    let p: *mut CpuLocal;
+    unsafe {
+        core::arch::asm!("mrs {}, tpidr_el1",out(reg)p,options(nostack,nomem));
     }
+    p
+}
+pub fn cpu_id() -> usize {
+    unsafe { (*local()).id }
+}
+pub fn interrupt_counter() -> *mut u64 {
+    unsafe { addr_of_mut!((*local()).interrupts) }
 }
 
-static TIMER_TICKS: VolatileTickCounter = VolatileTickCounter::new();
-
 pub fn timer_tick_count() -> u64 {
-    unsafe { read_volatile(TIMER_TICKS.ptr()) }
+    unsafe { read_volatile(addr_of_mut!((*local()).ticks)) }
 }
 
 /// Earliest `wake_at` among sleeping threads (`None` if no finite sleepers).
@@ -138,19 +158,19 @@ pub fn timer_tick_count() -> u64 {
 /// RT-3: measurement thread is in `svc #26, x8=1` sleep (caller must already be in `mode=test-irq-latency`).
 #[inline]
 pub fn irq_latency_thread1_sleeping() -> bool {
-    unsafe { THREADS[1].state == ThreadState::Sleeping }
+    unsafe { (*local()).threads[1].state == ThreadState::Sleeping }
 }
 
 #[inline]
 pub fn irq_latency_thread1_wake_at() -> u64 {
-    unsafe { THREADS[1].wake_at }
+    unsafe { (*local()).threads[1].wake_at }
 }
 
 pub fn earliest_sleep_deadline_ns() -> Option<u64> {
     unsafe {
         let mut best: Option<u64> = None;
         for i in 0..MAX_THREADS {
-            let t = &raw mut THREADS[i];
+            let t = &raw mut (*local()).threads[i];
             if (*t).state != ThreadState::Sleeping {
                 continue;
             }
@@ -176,15 +196,15 @@ pub fn earliest_sleep_deadline_ns() -> Option<u64> {
 #[cfg(feature = "rt-bench")]
 pub unsafe fn rt_set_yield_storm_active(active: bool) {
     if active {
-        THREADS[2].state = ThreadState::Runnable;
-        THREADS[2].edf_deadline_ns = 0;
-        THREADS[3].state = ThreadState::Runnable;
-        THREADS[3].edf_deadline_ns = 0;
+        (*local()).threads[2].state = ThreadState::Runnable;
+        (*local()).threads[2].edf_deadline_ns = 0;
+        (*local()).threads[3].state = ThreadState::Runnable;
+        (*local()).threads[3].edf_deadline_ns = 0;
     } else {
-        THREADS[2].state = ThreadState::Sleeping;
-        THREADS[2].wake_at = u64::MAX;
-        THREADS[3].state = ThreadState::Sleeping;
-        THREADS[3].wake_at = u64::MAX;
+        (*local()).threads[2].state = ThreadState::Sleeping;
+        (*local()).threads[2].wake_at = u64::MAX;
+        (*local()).threads[3].state = ThreadState::Sleeping;
+        (*local()).threads[3].wake_at = u64::MAX;
     }
     arch_timer::rearm();
 }
@@ -212,7 +232,7 @@ unsafe fn push_synthetic_frame(stack_base: *const u8, stack_size: usize, entry: 
 
 pub unsafe fn init(boot_mode: BootMode) {
     ipc::reset_broker_for_boot();
-    THREADS[0] = Thread::new(0);
+    (*local()).threads[0] = Thread::new(0);
     if boot_mode == BootMode::TestScheduler {
         let stack_a = addr_of_mut!(STACK_A) as *const u8;
         let stack_b = addr_of_mut!(STACK_B) as *const u8;
@@ -220,12 +240,12 @@ pub unsafe fn init(boot_mode: BootMode) {
         let ep_a = thread_a_main as *const () as usize;
         let ep_b = thread_b_main as *const () as usize;
         let ep_t = thread_time_main as *const () as usize;
-        THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
-        THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
-        THREADS[3].saved_sp = push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_t);
-        THREADS[1].state = ThreadState::Runnable;
-        THREADS[2].state = ThreadState::Runnable;
-        THREADS[3].state = ThreadState::Runnable;
+        (*local()).threads[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
+        (*local()).threads[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
+        (*local()).threads[3].saved_sp = push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_t);
+        (*local()).threads[1].state = ThreadState::Runnable;
+        (*local()).threads[2].state = ThreadState::Runnable;
+        (*local()).threads[3].state = ThreadState::Runnable;
     } else if boot_mode == BootMode::TestMmuB {
         #[cfg(all(target_os = "none", not(test), board = "qemu_virt"))]
         {
@@ -250,22 +270,24 @@ pub unsafe fn init(boot_mode: BootMode) {
             let stack_b = addr_of_mut!(STACK_B) as *const u8;
             let ep1 = mmu_b_thread1_main as *const () as usize;
             let ep2 = mmu_b_thread2_main as *const () as usize;
-            THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep1);
-            THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep2);
-            THREADS[1].state = ThreadState::Runnable;
-            THREADS[2].state = ThreadState::Runnable;
-            THREADS[1].ttbr0_root = root_a;
-            THREADS[2].ttbr0_root = root_b;
-            THREADS[3].state = ThreadState::Sleeping;
-            THREADS[3].wake_at = u64::MAX;
+            (*local()).threads[1].saved_sp =
+                push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep1);
+            (*local()).threads[2].saved_sp =
+                push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep2);
+            (*local()).threads[1].state = ThreadState::Runnable;
+            (*local()).threads[2].state = ThreadState::Runnable;
+            (*local()).threads[1].ttbr0_root = root_a;
+            (*local()).threads[2].ttbr0_root = root_b;
+            (*local()).threads[3].state = ThreadState::Sleeping;
+            (*local()).threads[3].wake_at = u64::MAX;
         }
         #[cfg(not(all(target_os = "none", not(test), board = "qemu_virt")))]
         {
             for i in 1..MAX_THREADS {
-                THREADS[i] = Thread::new(i as u8);
-                THREADS[i].saved_sp = 0;
-                THREADS[i].state = ThreadState::Sleeping;
-                THREADS[i].wake_at = u64::MAX;
+                (*local()).threads[i] = Thread::new(i as u8);
+                (*local()).threads[i].saved_sp = 0;
+                (*local()).threads[i].state = ThreadState::Sleeping;
+                (*local()).threads[i].wake_at = u64::MAX;
             }
         }
     } else if boot_mode == BootMode::TestIpc {
@@ -273,13 +295,13 @@ pub unsafe fn init(boot_mode: BootMode) {
         let stack_b = addr_of_mut!(STACK_B) as *const u8;
         let ep_a = thread_ipc_a_main as *const () as usize;
         let ep_b = thread_ipc_b_main as *const () as usize;
-        THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
-        THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
-        THREADS[1].state = ThreadState::Runnable;
-        THREADS[2].state = ThreadState::Runnable;
-        THREADS[3].saved_sp = 0;
-        THREADS[3].state = ThreadState::Sleeping;
-        THREADS[3].wake_at = u64::MAX;
+        (*local()).threads[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
+        (*local()).threads[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
+        (*local()).threads[1].state = ThreadState::Runnable;
+        (*local()).threads[2].state = ThreadState::Runnable;
+        (*local()).threads[3].saved_sp = 0;
+        (*local()).threads[3].state = ThreadState::Sleeping;
+        (*local()).threads[3].wake_at = u64::MAX;
     } else if matches!(
         boot_mode,
         BootMode::TestHardRealtimeSmoke
@@ -295,68 +317,74 @@ pub unsafe fn init(boot_mode: BootMode) {
             let stack_c = addr_of_mut!(STACK_C) as *const u8;
             let ep_rt = hard_realtime::thread_rt_main as *const () as usize;
             let ep_storm = hard_realtime::thread_yield_storm as *const () as usize;
-            THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_rt);
-            THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_storm);
-            THREADS[3].saved_sp = push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_storm);
-            THREADS[1].state = ThreadState::Runnable;
-            THREADS[2].state = ThreadState::Sleeping;
-            THREADS[2].wake_at = u64::MAX;
-            THREADS[3].state = ThreadState::Sleeping;
-            THREADS[3].wake_at = u64::MAX;
+            (*local()).threads[1].saved_sp =
+                push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_rt);
+            (*local()).threads[2].saved_sp =
+                push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_storm);
+            (*local()).threads[3].saved_sp =
+                push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_storm);
+            (*local()).threads[1].state = ThreadState::Runnable;
+            (*local()).threads[2].state = ThreadState::Sleeping;
+            (*local()).threads[2].wake_at = u64::MAX;
+            (*local()).threads[3].state = ThreadState::Sleeping;
+            (*local()).threads[3].wake_at = u64::MAX;
         } else {
             let stack_a = addr_of_mut!(STACK_A) as *const u8;
             let stack_b = addr_of_mut!(STACK_B) as *const u8;
             let ep_a = hard_realtime::thread_rt_ipc_a_main as *const () as usize;
             let ep_b = hard_realtime::thread_rt_ipc_b_main as *const () as usize;
-            THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
-            THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
-            THREADS[1].state = ThreadState::Runnable;
-            THREADS[2].state = ThreadState::Runnable;
-            THREADS[3].saved_sp = 0;
-            THREADS[3].state = ThreadState::Sleeping;
-            THREADS[3].wake_at = u64::MAX;
+            (*local()).threads[1].saved_sp =
+                push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
+            (*local()).threads[2].saved_sp =
+                push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
+            (*local()).threads[1].state = ThreadState::Runnable;
+            (*local()).threads[2].state = ThreadState::Runnable;
+            (*local()).threads[3].saved_sp = 0;
+            (*local()).threads[3].state = ThreadState::Sleeping;
+            (*local()).threads[3].wake_at = u64::MAX;
         }
     } else if boot_mode == BootMode::TestIrqLatency {
         let stack_a = addr_of_mut!(STACK_A) as *const u8;
         let ep = crate::irq_latency::thread_irq_latency_main as *const () as usize;
-        THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep);
-        THREADS[1].state = ThreadState::Runnable;
-        THREADS[2].saved_sp = 0;
-        THREADS[2].state = ThreadState::Sleeping;
-        THREADS[2].wake_at = u64::MAX;
-        THREADS[3].saved_sp = 0;
-        THREADS[3].state = ThreadState::Sleeping;
-        THREADS[3].wake_at = u64::MAX;
+        (*local()).threads[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep);
+        (*local()).threads[1].state = ThreadState::Runnable;
+        (*local()).threads[2].saved_sp = 0;
+        (*local()).threads[2].state = ThreadState::Sleeping;
+        (*local()).threads[2].wake_at = u64::MAX;
+        (*local()).threads[3].saved_sp = 0;
+        (*local()).threads[3].state = ThreadState::Sleeping;
+        (*local()).threads[3].wake_at = u64::MAX;
     } else {
         for i in 1..MAX_THREADS {
-            THREADS[i] = Thread::new(i as u8);
-            THREADS[i].saved_sp = 0;
-            THREADS[i].state = ThreadState::Sleeping;
-            THREADS[i].wake_at = u64::MAX;
+            (*local()).threads[i] = Thread::new(i as u8);
+            (*local()).threads[i].saved_sp = 0;
+            (*local()).threads[i].state = ThreadState::Sleeping;
+            (*local()).threads[i].wake_at = u64::MAX;
         }
     }
-    THREADS[0].edf_deadline_ns = EDF_DEADLINE_IDLE;
-    CURRENT = 0;
+    (*local()).threads[0].edf_deadline_ns = EDF_DEADLINE_IDLE;
+    (*local()).current = 0;
 }
 
 pub(crate) unsafe fn clear_irq_switch_request() {
-    sched_irq_switch.do_switch = 0;
-    sched_irq_switch.old_saved_sp = null_mut();
-    sched_irq_switch.new_sp = 0;
-    sched_irq_switch.new_ttbr0 = 0;
+    (*local()).switch.do_switch = 0;
+    (*local()).switch.old_saved_sp = null_mut();
+    (*local()).switch.new_sp = 0;
+    (*local()).switch.new_ttbr0 = 0;
 }
 
 /// Returns `false` when the target has no saved context yet (`saved_sp == 0`).
 unsafe fn try_request_switch(from: usize, to: usize) -> bool {
-    let old = addr_of_mut!(THREADS[from].saved_sp);
-    let new_sp = THREADS[to].saved_sp;
+    let old = addr_of_mut!((*local()).threads[from].saved_sp);
+    let new_sp = (*local()).threads[to].saved_sp;
     if new_sp == 0 {
         return false;
     }
-    sched_irq_switch.old_saved_sp = old;
-    sched_irq_switch.new_sp = new_sp;
-    sched_irq_switch.new_ttbr0 = sched_resolved_ttbr0(unsafe { THREADS[to].ttbr0_root });
-    sched_irq_switch.do_switch = 1;
+    (*local()).switch.old_saved_sp = old;
+    (*local()).switch.new_sp = new_sp;
+    (*local()).switch.new_ttbr0 =
+        sched_resolved_ttbr0(unsafe { (*local()).threads[to].ttbr0_root });
+    (*local()).switch.do_switch = 1;
     /* `irq_dispatch_asm_tail` loads `sched_irq_switch` with plain `ldr` — publish before return. */
     fence(Ordering::SeqCst);
     true
@@ -365,7 +393,7 @@ unsafe fn try_request_switch(from: usize, to: usize) -> bool {
 unsafe fn wake_sleepers(now: u64) -> Option<usize> {
     let mut first_woken = None;
     for i in 0..MAX_THREADS {
-        let t = &raw mut THREADS[i];
+        let t = &raw mut (*local()).threads[i];
         if (*t).state == ThreadState::Sleeping && now >= (*t).wake_at {
             (*t).state = ThreadState::Runnable;
             (*t).edf_deadline_ns = (*t).wake_at;
@@ -379,7 +407,7 @@ unsafe fn wake_sleepers(now: u64) -> Option<usize> {
 
 unsafe fn pick_edf(event: Event) -> Option<usize> {
     edf::select(MAX_THREADS, event, |i| {
-        let t = &*(&raw const THREADS[i]);
+        let t = &*(&raw const (*local()).threads[i]);
         t.is_runnable().then_some(t.edf_deadline_ns)
     })
 }
@@ -387,7 +415,7 @@ unsafe fn pick_edf(event: Event) -> Option<usize> {
 unsafe fn pick_next_runnable(from: usize) -> usize {
     for step in 1..=MAX_THREADS {
         let j = (from + step) % MAX_THREADS;
-        if THREADS[j].is_runnable() {
+        if (*local()).threads[j].is_runnable() {
             return j;
         }
     }
@@ -396,16 +424,16 @@ unsafe fn pick_next_runnable(from: usize) -> usize {
 
 /// Timer tick: rearm + wake sleepers + maybe preempt (round-robin). `now` must match any RT-3 gate in the caller.
 pub unsafe fn on_timer_tick_with_now(now: u64) {
-    let p = TIMER_TICKS.ptr();
+    let p = addr_of_mut!((*local()).ticks);
     let v = read_volatile(p);
     write_volatile(p, v.wrapping_add(1));
     clear_irq_switch_request();
     let woken = wake_sleepers(now);
-    let cur = CURRENT;
+    let cur = (*local()).current;
     // EDF: refresh the running thread's deadline key each tick so a stale `edf_deadline_ns` cannot
     // block preemption after wake (idle thread 0 keeps `EDF_DEADLINE_IDLE` — never overwrite).
     if use_edf_sched() && cur != 0 {
-        THREADS[cur].edf_deadline_ns = now;
+        (*local()).threads[cur].edf_deadline_ns = now;
     }
     let next = if use_edf_sched() {
         let _ = woken;
@@ -416,7 +444,7 @@ pub unsafe fn on_timer_tick_with_now(now: u64) {
     if next != cur {
         let ok = try_request_switch(cur, next);
         if ok {
-            CURRENT = next;
+            (*local()).current = next;
         }
     }
 }
@@ -428,9 +456,9 @@ unsafe fn pick_next_for_syscall(from: usize) -> usize {
 /// Voluntary yield: runnable, switch to another runnable if any.
 pub unsafe fn yield_current(_frame: *mut El1IrqFrame) {
     clear_irq_switch_request();
-    let cur = CURRENT;
+    let cur = (*local()).current;
     if use_edf_sched() && cur != 0 {
-        THREADS[cur].edf_deadline_ns = time::monotonic_ns();
+        (*local()).threads[cur].edf_deadline_ns = time::monotonic_ns();
     }
     let next = if use_edf_sched() {
         pick_edf(Event::Yield(cur)).unwrap_or(cur)
@@ -438,14 +466,14 @@ pub unsafe fn yield_current(_frame: *mut El1IrqFrame) {
         pick_next_for_syscall(cur)
     };
     if next != cur && try_request_switch(cur, next) {
-        CURRENT = next;
+        (*local()).current = next;
     }
 }
 
 /// Sleep until `deadline` (monotonic ns); thread sleeps, another runnable runs.
 pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
     clear_irq_switch_request();
-    let cur = CURRENT;
+    let cur = (*local()).current;
     /* Pick while `cur` is still runnable — otherwise [`pick_next_runnable`] skips `cur` and may return `cur` when only the idle slot is runnable, making `svc #26, x8=1` a no-op spin. */
     let next = if use_edf_sched() {
         pick_edf(Event::Sleep(cur)).unwrap_or(cur)
@@ -456,14 +484,14 @@ pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
         arch_timer::rearm();
         return;
     }
-    THREADS[cur].state = ThreadState::Sleeping;
-    THREADS[cur].wake_at = deadline;
+    (*local()).threads[cur].state = ThreadState::Sleeping;
+    (*local()).threads[cur].wake_at = deadline;
     if !try_request_switch(cur, next) {
-        THREADS[cur].state = ThreadState::Runnable;
+        (*local()).threads[cur].state = ThreadState::Runnable;
         arch_timer::rearm();
         return;
     }
-    CURRENT = next;
+    (*local()).current = next;
     arch_timer::rearm();
 }
 
@@ -508,8 +536,8 @@ pub fn yield_cpu() {
 
 #[must_use]
 pub fn ipc_current_task() -> TaskId {
-    // SAFETY: `CURRENT` is always a valid thread index < `MAX_THREADS`.
-    unsafe { TaskId::new(CURRENT as u16).unwrap() }
+    // SAFETY: `(*local()).current` is always a valid thread index < `MAX_THREADS`.
+    unsafe { TaskId::new((*local()).current as u16).unwrap() }
 }
 
 /// Log line via broker → [`ServiceId::UART_LOG`] → `async_log` (test-ipc heresy ban).
