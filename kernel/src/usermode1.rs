@@ -4,7 +4,7 @@
 //! **ustar** scan, minimal AArch64 ELF check.
 
 use crate::elf_aarch64::validate_minimal_static_aarch64_elf;
-use crate::tar_ustar::find_ustar_file_payload;
+use crate::ramfs::RamFs;
 
 #[cfg(target_os = "none")]
 const MAX_INITRD_BYTES: u64 = 256 * 1024 * 1024;
@@ -41,8 +41,7 @@ fn initrd_phys_range_ok(start: u64, end: u64) -> bool {
 
 /// Locate `/sbin/init` in a tar ramdisk and validate ELF (host unit tests).
 pub fn validate_tar_ramdisk_init(blob: &[u8]) -> Result<(), &'static str> {
-    let init =
-        find_ustar_file_payload(blob, WANT_INIT)?.ok_or("usermode-1: /sbin/init not in ramdisk")?;
+    let init = RamFs::mount(blob)?.read(WANT_INIT)?;
     validate_minimal_static_aarch64_elf(init)
 }
 
@@ -84,19 +83,32 @@ pub unsafe fn probe_usermode1_from_dtb(dtb: *const u8) {
     };
     let rd = unsafe { core::slice::from_raw_parts(base as *const u8, len) };
 
-    let init_payload = match find_ustar_file_payload(rd, WANT_INIT) {
-        Ok(Some(p)) => p,
-        Ok(None) => {
-            puts("usermode-1: /sbin/init not found in initrd (ustar)\n");
-            fail_line("usermode-1: panic (missing /sbin/init)\n");
+    let fs = RamFs::mount(rd).unwrap_or_else(|e| {
+        puts(e);
+        fail_line("\nusermode-1: panic (ramfs mount)\n");
+    });
+    let init_payload = fs.read(WANT_INIT).unwrap_or_else(|e| {
+        puts(e);
+        fail_line("\nusermode-1: panic (missing /sbin/init)\n");
+    });
+    // Boot diagnostics, not a user shell. Avoid emitting control bytes from names.
+    for path in ["/", "/sbin"] {
+        puts("ramfs: ");
+        puts(path);
+        puts(":");
+        if let Ok(entries) = fs.read_dir(path.as_bytes()) {
+            for entry in entries {
+                puts(" ");
+                for &b in entry.name {
+                    crate::bsp::uart::putb(if b.is_ascii_graphic() { b } else { b'?' });
+                }
+                if entry.is_dir {
+                    puts("/");
+                }
+            }
         }
-        Err(e) => {
-            puts("usermode-1: tar parse failed: ");
-            puts(e);
-            puts("\n");
-            fail_line("usermode-1: panic (tar)\n");
-        }
-    };
+        puts("\n");
+    }
 
     if let Err(e) = validate_minimal_static_aarch64_elf(init_payload) {
         puts("usermode-1: ELF check failed: ");

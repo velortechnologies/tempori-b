@@ -11,6 +11,7 @@ mod elf_aarch64;
 mod fdt;
 pub mod ipc;
 mod mmio;
+pub mod ramfs;
 mod tar_ustar;
 pub mod usermode1;
 

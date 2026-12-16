@@ -126,6 +126,9 @@ def check_regular(text: str) -> str | None:
         return err
     if REGULAR_BANNER_MARK not in text:
         return "regular mode: missing ASCII banner (first figlet line)"
+    for line in ("ramfs: /: bin/ dev/ etc/ sbin/", "ramfs: /sbin: init"):
+        if line not in text.splitlines():
+            return f"regular mode: missing directory listing: {line}"
     if USERMODE1_MARKER not in text:
         return "regular mode: missing usermode-1 initrd success marker"
     if "usermode-1: panic" in text:

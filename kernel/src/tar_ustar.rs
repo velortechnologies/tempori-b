@@ -5,28 +5,33 @@ const TMAGIC: &[u8] = b"ustar\0";
 const TMAGIC_ALT: &[u8] = b"ustar ";
 const TVERSION: &[u8] = b"00";
 
-/// Normalized path must match **exactly** (e.g. `/sbin/init`).
-pub fn find_ustar_file_payload<'a>(
+/// Walk the entire image, borrowing names and contents directly from the archive.
+pub(crate) fn walk<'a>(
     blob: &'a [u8],
-    want_path: &[u8],
-) -> Result<Option<&'a [u8]>, &'static str> {
+    mut visit: impl FnMut(&'a [u8], &'a [u8], Option<&'a [u8]>) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
     let mut off = 0usize;
-    while off <= blob.len() {
-        if off == blob.len() {
-            return Ok(None);
-        }
+    loop {
         let hdr_end = off.checked_add(BLOCK).ok_or("tar: offset overflow")?;
         if hdr_end > blob.len() {
             return Err("tar: truncated header");
         }
         let hdr = &blob[off..hdr_end];
         if hdr.iter().all(|&b| b == 0) {
-            return Ok(None);
+            return if blob[off..].iter().all(|&b| b == 0) {
+                Ok(())
+            } else {
+                Err("tar: data after end marker")
+            };
         }
         validate_ustar_header(hdr)?;
         let size = parse_octal_field(&hdr[124..136]).ok_or("tar: bad size field")?;
         let typeflag = hdr[156];
-        let path = full_path_from_header(hdr)?;
+        let prefix = field(&hdr[345..500])?;
+        let name = field(&hdr[..100])?;
+        if name.is_empty() {
+            return Err("tar: empty path");
+        }
         let data_start = hdr_end;
         let data_len = usize::try_from(size).map_err(|_| "tar: size too large")?;
         let padded = data_len
@@ -41,77 +46,23 @@ pub fn find_ustar_file_payload<'a>(
             return Err("tar: truncated file body");
         }
         let payload = &blob[data_start..data_start + data_len];
-        let is_reg = typeflag == 0 || typeflag == b'0';
-        if is_reg && path.as_slice() == want_path {
-            return Ok(Some(payload));
-        }
+        let data = match typeflag {
+            0 | b'0' => Some(payload),
+            b'5' if payload.is_empty() => None,
+            b'5' => return Err("tar: directory with data"),
+            _ => return Err("tar: links not supported"),
+        };
+        visit(prefix, name, data)?;
         off = data_end;
     }
-    Ok(None)
 }
 
-struct PathBuf {
-    bytes: [u8; 256],
-    len: usize,
-}
-
-impl PathBuf {
-    fn as_slice(&self) -> &[u8] {
-        &self.bytes[..self.len]
+fn field(bytes: &[u8]) -> Result<&[u8], &'static str> {
+    let n = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    if bytes[n..].iter().any(|&b| b != 0) {
+        return Err("tar: malformed path field");
     }
-}
-
-fn trim_nul_space(mut s: &[u8]) -> &[u8] {
-    while let Some((&l, r)) = s.split_last() {
-        if l == 0 || l == b' ' {
-            s = r;
-        } else {
-            break;
-        }
-    }
-    s
-}
-
-fn full_path_from_header(hdr: &[u8]) -> Result<PathBuf, &'static str> {
-    let name = trim_nul_space(&hdr[0..100]);
-    let prefix = trim_nul_space(&hdr[345..500]);
-    let mut out = PathBuf {
-        bytes: [0u8; 256],
-        len: 0,
-    };
-    if prefix.is_empty() {
-        if name.is_empty() {
-            return Err("tar: empty path");
-        }
-        if name[0] == b'/' {
-            out.len = name.len().min(out.bytes.len());
-            out.bytes[..out.len].copy_from_slice(&name[..out.len]);
-        } else {
-            if 1 + name.len() > out.bytes.len() {
-                return Err("tar: path too long");
-            }
-            out.bytes[0] = b'/';
-            out.bytes[1..1 + name.len()].copy_from_slice(name);
-            out.len = 1 + name.len();
-        }
-    } else {
-        let need = 1 + prefix.len() + 1 + name.len();
-        if need > out.bytes.len() {
-            return Err("tar: path too long");
-        }
-        out.bytes[0] = b'/';
-        let mut w = 1usize;
-        out.bytes[w..w + prefix.len()].copy_from_slice(prefix);
-        w += prefix.len();
-        out.bytes[w] = b'/';
-        w += 1;
-        if !name.is_empty() {
-            out.bytes[w..w + name.len()].copy_from_slice(name);
-            w += name.len();
-        }
-        out.len = w;
-    }
-    Ok(out)
+    Ok(&bytes[..n])
 }
 
 fn validate_ustar_header(hdr: &[u8]) -> Result<(), &'static str> {
@@ -211,6 +162,7 @@ pub(crate) fn tar_fixture_sbin_init(payload: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    use crate::ramfs::{MAX_NODES, RamFs};
     fn write_octal(dst: &mut [u8], val: u64) {
         let s = format!("{val:o}\0");
         let b = s.as_bytes();
@@ -254,19 +206,17 @@ mod tests {
     fn finds_sbin_init() {
         let elf = crate::elf_aarch64::synth_elf_exec();
         let tar = super::tar_fixture_sbin_init(&elf);
-        let got = find_ustar_file_payload(&tar, b"/sbin/init")
-            .expect("scan")
-            .expect("found");
+        let got = RamFs::mount(&tar).unwrap().read(b"/sbin/init").unwrap();
+        assert_eq!(got.as_ptr(), tar[BLOCK..].as_ptr());
         assert_eq!(got, elf.as_slice());
     }
 
     #[test]
     fn missing_file() {
         let tar = build_tar_one_file(b"other", b"", b"x");
-        assert!(
-            find_ustar_file_payload(&tar, b"/sbin/init")
-                .expect("scan")
-                .is_none()
+        assert_eq!(
+            RamFs::mount(&tar).unwrap().read(b"/sbin/init"),
+            Err("ramfs: not found")
         );
     }
 
@@ -277,7 +227,7 @@ mod tests {
         // Header (512) + padded payload (512) + zero block — cut inside padded span.
         tar.truncate(512 + 200);
         assert_eq!(
-            find_ustar_file_payload(&tar, b"/sbin/init"),
+            RamFs::mount(&tar).map(|_| ()),
             Err("tar: truncated file body")
         );
     }
@@ -287,8 +237,106 @@ mod tests {
         let mut tar = build_tar_one_file(b"sbin/init", b"", b"hi");
         tar[156] = b'x';
         assert_eq!(
-            find_ustar_file_payload(&tar, b"/sbin/init"),
+            RamFs::mount(&tar).map(|_| ()),
             Err("tar: extended/long header not supported")
         );
+    }
+
+    fn join(mut a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+        a.truncate(a.len() - BLOCK);
+        a.extend(b);
+        a
+    }
+
+    #[test]
+    fn tree_and_empty_file() {
+        let tar = join(
+            build_tar_one_file(b"bsh", b"bin", b""),
+            build_tar_one_file(b"./bin/tool", b"", b"hello"),
+        );
+        let fs = RamFs::mount(&tar).unwrap();
+        let root: Vec<_> = fs.read_dir(b"/").unwrap().collect();
+        assert_eq!(root.len(), 1);
+        assert!(root[0].is_dir);
+        assert_eq!(root[0].name, b"bin");
+        let files: Vec<_> = fs.read_dir(b"//bin/./").unwrap().collect();
+        assert_eq!(files.len(), 2);
+        assert!(!files[0].is_dir);
+        assert_eq!(files[1].size, 5);
+        assert_eq!(fs.read(b"/bin/bsh"), Ok(&b""[..]));
+        assert_eq!(fs.read(b"/bin/tool"), Ok(&b"hello"[..]));
+        assert!(fs.read_dir(b"/bin/tool").is_err());
+        for path in [
+            b"/bin".as_slice(),
+            b"bin/tool",
+            b"/bin/tool/",
+            b"/bin/../tool",
+            b"/bin/tool\0",
+        ] {
+            assert!(fs.read(path).is_err());
+        }
+    }
+
+    #[test]
+    fn directories_and_links() {
+        let mut tar = build_tar_one_file(b"empty/", b"", b"");
+        for flag in [b'5', b'1', b'2'] {
+            tar[156] = flag;
+            ustar_write_checksum((&mut tar[..BLOCK]).try_into().unwrap());
+            if flag == b'5' {
+                assert_eq!(
+                    RamFs::mount(&tar)
+                        .unwrap()
+                        .read_dir(b"/empty")
+                        .unwrap()
+                        .count(),
+                    0
+                );
+            } else {
+                assert!(RamFs::mount(&tar).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn collisions_and_traversal() {
+        for name in [b"./a".as_slice(), b"a/b", b"../bad", b"b/../bad"] {
+            let tar = join(
+                build_tar_one_file(b"a", b"", b"1"),
+                build_tar_one_file(name, b"", b"2"),
+            );
+            assert!(RamFs::mount(&tar).is_err());
+        }
+        assert!(
+            RamFs::mount(&join(
+                build_tar_one_file(b"a/b", b"", b""),
+                build_tar_one_file(b"a", b"", b"")
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn validate_after_init() {
+        let mut tar = join(
+            tar_fixture_sbin_init(b"ok"),
+            build_tar_one_file(b"file", b"", b"x"),
+        );
+        tar[2 * BLOCK] ^= 1;
+        assert!(RamFs::mount(&tar).is_err());
+    }
+
+    #[test]
+    fn bounded_node_count() {
+        let mut tar = vec![0; BLOCK];
+        for i in 1..MAX_NODES {
+            tar = join(tar, build_tar_one_file(i.to_string().as_bytes(), b"", b""));
+        }
+        assert_eq!(
+            RamFs::mount(&tar).unwrap().read_dir(b"/").unwrap().count(),
+            MAX_NODES - 1
+        );
+        let full = join(tar, build_tar_one_file(b"extra", b"", b""));
+        assert_eq!(RamFs::mount(&full).err(), Some("ramfs: node limit"));
     }
 }

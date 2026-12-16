@@ -25,6 +25,15 @@ def write_initrd_tar(path: str) -> None:
     elf = minimal_aarch64_elf64_exec()
     bio = io.BytesIO()
     with tarfile.open(fileobj=bio, mode="w:", format=tarfile.USTAR_FORMAT) as tf:
+        for name in ("bin/", "dev/"):
+            folder = tarfile.TarInfo(name)
+            folder.type = tarfile.DIRTYPE
+            folder.mode = 0o755
+            tf.addfile(folder)
+        hostname = b"tempori-b\n"
+        config = tarfile.TarInfo("etc/hostname")
+        config.size = len(hostname)
+        tf.addfile(config, io.BytesIO(hostname))
         ti = tarfile.TarInfo(name="sbin/init")
         ti.size = len(elf)
         ti.mtime = 0
