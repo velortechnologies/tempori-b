@@ -6,6 +6,7 @@
 pub mod async_log;
 mod boot_params;
 pub mod bsp;
+pub mod edf;
 mod elf_aarch64;
 mod fdt;
 pub mod ipc;

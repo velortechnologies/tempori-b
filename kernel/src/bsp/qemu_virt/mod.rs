@@ -26,6 +26,7 @@ pub const UART_FBRD: u32 = 0;
 
 #[cfg(all(target_os = "none", not(test)))]
 pub mod aspace;
+#[cfg(all(target_os = "none", not(test)))]
 pub mod gic;
 #[cfg(all(target_os = "none", not(test)))]
 pub mod mmu;

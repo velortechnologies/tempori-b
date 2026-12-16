@@ -26,6 +26,7 @@ use crate::logging;
 use crate::time;
 use kernel::BootMode;
 use kernel::bsp::{sched_resolved_ttbr0, uart};
+use kernel::edf::{self, Event};
 use kernel::ipc::{self, IpcError, Message, TaskId};
 
 /// Exported for `switch.s` — layout must match assembly loads at offsets 0, 8, 16.
@@ -47,7 +48,7 @@ pub static mut sched_irq_switch: SchedIrqSwitch = SchedIrqSwitch {
 };
 
 pub const MAX_THREADS: usize = 4;
-const _: () = assert!(MAX_THREADS == 4);
+const _: () = assert!(MAX_THREADS == ipc::IPC_MAX_TASKS);
 const _: () = assert!((8192 - size_of::<El1IrqFrame>()).is_multiple_of(16));
 
 /// Idle thread is always runnable but must lose every EDF tie against workers.
@@ -214,9 +215,9 @@ pub unsafe fn init(boot_mode: BootMode) {
         let stack_a = addr_of_mut!(STACK_A) as *const u8;
         let stack_b = addr_of_mut!(STACK_B) as *const u8;
         let stack_c = addr_of_mut!(STACK_C) as *const u8;
-        let ep_a = thread_a_main as usize;
-        let ep_b = thread_b_main as usize;
-        let ep_t = thread_time_main as usize;
+        let ep_a = thread_a_main as *const () as usize;
+        let ep_b = thread_b_main as *const () as usize;
+        let ep_t = thread_time_main as *const () as usize;
         THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
         THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
         THREADS[3].saved_sp = push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_t);
@@ -245,8 +246,8 @@ pub unsafe fn init(boot_mode: BootMode) {
             };
             let stack_a = addr_of_mut!(STACK_A) as *const u8;
             let stack_b = addr_of_mut!(STACK_B) as *const u8;
-            let ep1 = mmu_b_thread1_main as usize;
-            let ep2 = mmu_b_thread2_main as usize;
+            let ep1 = mmu_b_thread1_main as *const () as usize;
+            let ep2 = mmu_b_thread2_main as *const () as usize;
             THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep1);
             THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep2);
             THREADS[1].state = ThreadState::Runnable;
@@ -268,8 +269,8 @@ pub unsafe fn init(boot_mode: BootMode) {
     } else if boot_mode == BootMode::TestIpc {
         let stack_a = addr_of_mut!(STACK_A) as *const u8;
         let stack_b = addr_of_mut!(STACK_B) as *const u8;
-        let ep_a = thread_ipc_a_main as usize;
-        let ep_b = thread_ipc_b_main as usize;
+        let ep_a = thread_ipc_a_main as *const () as usize;
+        let ep_b = thread_ipc_b_main as *const () as usize;
         THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
         THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
         THREADS[1].state = ThreadState::Runnable;
@@ -284,8 +285,8 @@ pub unsafe fn init(boot_mode: BootMode) {
         let stack_a = addr_of_mut!(STACK_A) as *const u8;
         let stack_b = addr_of_mut!(STACK_B) as *const u8;
         let stack_c = addr_of_mut!(STACK_C) as *const u8;
-        let ep_rt = hard_realtime::thread_rt_main as usize;
-        let ep_storm = hard_realtime::thread_yield_storm as usize;
+        let ep_rt = hard_realtime::thread_rt_main as *const () as usize;
+        let ep_storm = hard_realtime::thread_yield_storm as *const () as usize;
         THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_rt);
         THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_storm);
         THREADS[3].saved_sp = push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_storm);
@@ -297,8 +298,8 @@ pub unsafe fn init(boot_mode: BootMode) {
     } else if boot_mode == BootMode::TestHardRealtimeIpc {
         let stack_a = addr_of_mut!(STACK_A) as *const u8;
         let stack_b = addr_of_mut!(STACK_B) as *const u8;
-        let ep_a = hard_realtime::thread_rt_ipc_a_main as usize;
-        let ep_b = hard_realtime::thread_rt_ipc_b_main as usize;
+        let ep_a = hard_realtime::thread_rt_ipc_a_main as *const () as usize;
+        let ep_b = hard_realtime::thread_rt_ipc_b_main as *const () as usize;
         THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
         THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
         THREADS[1].state = ThreadState::Runnable;
@@ -308,7 +309,7 @@ pub unsafe fn init(boot_mode: BootMode) {
         THREADS[3].wake_at = u64::MAX;
     } else if boot_mode == BootMode::TestIrqLatency {
         let stack_a = addr_of_mut!(STACK_A) as *const u8;
-        let ep = crate::irq_latency::thread_irq_latency_main as usize;
+        let ep = crate::irq_latency::thread_irq_latency_main as *const () as usize;
         THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep);
         THREADS[1].state = ThreadState::Runnable;
         THREADS[2].saved_sp = 0;
@@ -367,40 +368,11 @@ unsafe fn wake_sleepers(now: u64) -> Option<usize> {
     first_woken
 }
 
-unsafe fn best_runnable_edf() -> Option<usize> {
-    let mut best: Option<usize> = None;
-    for j in 0..MAX_THREADS {
-        if !THREADS[j].is_runnable() {
-            continue;
-        }
-        best = Some(match best {
-            None => j,
-            Some(b) => {
-                let dj = THREADS[j].edf_deadline_ns;
-                let db = THREADS[b].edf_deadline_ns;
-                if (dj, j) < (db, b) { j } else { b }
-            }
-        });
-    }
-    best
-}
-
-unsafe fn pick_next_edf_excluding(from: usize) -> Option<usize> {
-    let mut best: Option<usize> = None;
-    for j in 0..MAX_THREADS {
-        if j == from || !THREADS[j].is_runnable() {
-            continue;
-        }
-        best = Some(match best {
-            None => j,
-            Some(b) => {
-                let dj = THREADS[j].edf_deadline_ns;
-                let db = THREADS[b].edf_deadline_ns;
-                if (dj, j) < (db, b) { j } else { b }
-            }
-        });
-    }
-    best
+unsafe fn pick_edf(event: Event) -> Option<usize> {
+    edf::select(MAX_THREADS, event, |i| {
+        let t = &*(&raw const THREADS[i]);
+        t.is_runnable().then_some(t.edf_deadline_ns)
+    })
 }
 
 unsafe fn pick_next_runnable(from: usize) -> usize {
@@ -428,7 +400,7 @@ pub unsafe fn on_timer_tick_with_now(now: u64) {
     }
     let next = if use_edf_sched() {
         let _ = woken;
-        best_runnable_edf().unwrap_or(cur)
+        pick_edf(Event::Tick).unwrap_or(cur)
     } else {
         woken.unwrap_or_else(|| pick_next_runnable(cur))
     };
@@ -448,11 +420,11 @@ unsafe fn pick_next_for_syscall(from: usize) -> usize {
 pub unsafe fn yield_current(_frame: *mut El1IrqFrame) {
     clear_irq_switch_request();
     let cur = CURRENT;
-    if use_edf_sched() {
+    if use_edf_sched() && cur != 0 {
         THREADS[cur].edf_deadline_ns = time::monotonic_ns();
     }
     let next = if use_edf_sched() {
-        pick_next_edf_excluding(cur).unwrap_or(cur)
+        pick_edf(Event::Yield(cur)).unwrap_or(cur)
     } else {
         pick_next_for_syscall(cur)
     };
@@ -467,7 +439,7 @@ pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
     let cur = CURRENT;
     /* Pick while `cur` is still runnable — otherwise [`pick_next_runnable`] skips `cur` and may return `cur` when only the idle slot is runnable, making `svc #1` a no-op spin. */
     let next = if use_edf_sched() {
-        pick_next_edf_excluding(cur).unwrap_or(cur)
+        pick_edf(Event::Sleep(cur)).unwrap_or(cur)
     } else {
         pick_next_for_syscall(cur)
     };

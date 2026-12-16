@@ -35,5 +35,6 @@ pub const UART_FBRD_CLOCK48: u32 = 3;
 pub const UART_IBRD_CLOCK50: u32 = 27;
 pub const UART_FBRD_CLOCK50: u32 = 8;
 
+#[cfg(all(target_os = "none", not(test)))]
 pub mod gic;
 pub mod uart;

@@ -121,29 +121,24 @@ impl Message {
         receiver: TaskId,
         data: &[u8],
     ) -> Result<Self, IpcError> {
-        if data.len() > 256 {
-            return Err(IpcError::PayloadTooLarge);
-        }
-        let len = u16::try_from(data.len()).map_err(|_| IpcError::PayloadTooLarge)?;
-        let mut m = Self::new_zeroed();
-        m.sender = sender;
-        m.recv_raw = u32::from(receiver.raw());
-        m.payload_len = len;
-        m.payload[..data.len()].copy_from_slice(data);
-        Ok(m)
+        Self::with_payload(sender, u32::from(receiver.raw()), data)
     }
 
     /// Fire-and-forget log line to [`ServiceId::UART_LOG`] (bounded ring; drop-newest on overflow).
     pub fn try_build_uart_log(sender: TaskId, data: &[u8]) -> Result<Self, IpcError> {
-        if data.len() > 256 {
-            return Err(IpcError::PayloadTooLarge);
-        }
-        let len = u16::try_from(data.len()).map_err(|_| IpcError::PayloadTooLarge)?;
+        Self::with_payload(sender, ServiceId::UART_LOG.raw(), data)
+    }
+
+    fn with_payload(sender: TaskId, recv_raw: u32, data: &[u8]) -> Result<Self, IpcError> {
         let mut m = Self::new_zeroed();
+        let dst = m
+            .payload
+            .get_mut(..data.len())
+            .ok_or(IpcError::PayloadTooLarge)?;
+        dst.copy_from_slice(data);
+        m.payload_len = data.len() as u16;
         m.sender = sender;
-        m.recv_raw = ServiceId::UART_LOG.raw();
-        m.payload_len = len;
-        m.payload[..data.len()].copy_from_slice(data);
+        m.recv_raw = recv_raw;
         Ok(m)
     }
 }
@@ -210,7 +205,7 @@ impl IpcBroker {
         }
     }
 
-    /// Validation order: `flags`, `op`, `sender == current`, `receiver` exists, slot free, `payload_len`.
+    /// Validation order: `flags`, `op`, `sender == current`, `payload_len`, destination, slot availability.
     pub fn try_send(&mut self, current: TaskId, req: &Message) -> Result<(), IpcError> {
         if req.flags != MSG_FLAG_NONE {
             return Err(IpcError::UnsupportedFlags);
@@ -221,16 +216,15 @@ impl IpcBroker {
         if req.sender != current {
             return Err(IpcError::WrongSender);
         }
-        if req.payload_len > 256 {
-            return Err(IpcError::PayloadTooLarge);
-        }
+        let payload = req
+            .payload
+            .get(..usize::from(req.payload_len))
+            .ok_or(IpcError::PayloadTooLarge)?;
 
         let raw = req.recv_raw;
         if let Some(svc) = ServiceId::new(raw) {
             if svc == ServiceId::UART_LOG {
-                let n = usize::min(req.payload_len as usize, 256);
-                let slice = &req.payload[..n];
-                let _queued = crate::async_log::try_push(req.sender.raw(), slice);
+                let _queued = crate::async_log::try_push(req.sender.raw(), payload);
                 return Ok(());
             }
             return Err(IpcError::NoSuchTask);
@@ -450,6 +444,27 @@ mod tests {
         b.clear_for_task(id(1));
         assert!(b.slot_is_empty(id(1), id(2)));
         assert!(b.slot_is_empty(id(2), id(1)));
+    }
+
+    #[test]
+    fn inline_capacity_matches_for_both_routes() {
+        let bytes = [0xa5; 257];
+        for m in [
+            Message::try_build_direct(id(1), id(2), &bytes[..256]),
+            Message::try_build_uart_log(id(1), &bytes[..256]),
+        ] {
+            let m = m.unwrap();
+            assert_eq!(m.payload_len, 256);
+            assert_eq!(m.payload, bytes[..256]);
+        }
+        assert!(matches!(
+            Message::try_build_direct(id(1), id(2), &bytes),
+            Err(IpcError::PayloadTooLarge)
+        ));
+        assert!(matches!(
+            Message::try_build_uart_log(id(1), &bytes),
+            Err(IpcError::PayloadTooLarge)
+        ));
     }
 
     #[test]
