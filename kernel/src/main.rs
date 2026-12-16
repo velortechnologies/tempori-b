@@ -13,6 +13,8 @@ mod irq_latency;
 mod logging;
 mod native;
 mod sched;
+#[cfg(board = "qemu_virt")]
+mod smp;
 mod time;
 
 use core::arch::asm;
@@ -333,6 +335,13 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
             kernel::bsp::uart::puts("bootargs: FDT read failed\n");
             &[]
         };
+        #[cfg(board = "qemu_virt")]
+        if bootargs
+            .split(|b| b.is_ascii_whitespace() || *b == 0)
+            .any(|s| s == b"smp=probe")
+        {
+            smp::probe();
+        }
         let parsed = parse_boot_mode_from_bootargs(bootargs);
         if let Some(d) = parsed.diagnostic() {
             kernel::bsp::uart::puts(d);

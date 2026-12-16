@@ -240,47 +240,10 @@ pub unsafe fn init_identity_el1() {
     dsb_ishst();
     isb_step();
 
-    let mair: u64 = MAIR_ATTR0_NORMAL_WB | (MAIR_ATTR1_DEVICE_NGNRNE << 8);
-    unsafe {
-        asm!("msr MAIR_EL1, {}", in(reg) mair, options(nostack));
-    }
-
-    let tcr: u64 = TCR_T0SZ_25
-        | TCR_IPS_40BIT
-        | TCR_TG0_4K
-        | TCR_SH0_INNER
-        | TCR_ORGN0_WBWA
-        | TCR_IRGN0_WBWA
-        | TCR_EL1_EPD1_TTBR1_DISABLED;
-    unsafe {
-        asm!("msr TCR_EL1, {}", in(reg) tcr, options(nostack));
-    }
-
     let ttbr = (l1 as u64) & 0xffff_f000;
     unsafe {
-        asm!("msr TTBR0_EL1, {}", in(reg) ttbr, options(nostack));
+        activate_identity(ttbr);
     }
-
-    dsb_sy();
-    isb_step();
-
-    tlb_invalidate_local_el1();
-
-    dsb_sy();
-    isb_step();
-
-    let mut sctlr: u64;
-    unsafe {
-        asm!("mrs {}, SCTLR_EL1", out(reg) sctlr, options(nostack));
-    }
-    sctlr |= SCTLR_EL1_M | SCTLR_EL1_C | SCTLR_EL1_I;
-    unsafe {
-        asm!("msr SCTLR_EL1, {}", in(reg) sctlr, options(nostack));
-    }
-
-    dsb_sy();
-    isb_step();
-
     unsafe {
         DEFAULT_KERNEL_TTBR0 = ttbr;
     }
@@ -343,4 +306,51 @@ pub fn pte_l1_table_for_pa(pa: u64) -> u64 {
 #[inline]
 pub fn pte_l3_page_el1(map_pa: u64, ap: u64, uxn: u64) -> u64 {
     pte_l3_page(map_pa, ATTR_NORMAL, ap, 1, uxn)
+}
+
+/// Install a completed identity map on this PE without rebuilding the tables.
+///
+/// # Safety
+/// Caller runs at EL1 with translation off. The root must be live, visible to
+/// this PE and identity-map the executing code and its private stack.
+pub unsafe fn activate_identity(ttbr: u64) {
+    let mair: u64 = MAIR_ATTR0_NORMAL_WB | (MAIR_ATTR1_DEVICE_NGNRNE << 8);
+    unsafe {
+        asm!("msr MAIR_EL1, {}", in(reg) mair, options(nostack));
+    }
+
+    let tcr: u64 = TCR_T0SZ_25
+        | TCR_IPS_40BIT
+        | TCR_TG0_4K
+        | TCR_SH0_INNER
+        | TCR_ORGN0_WBWA
+        | TCR_IRGN0_WBWA
+        | TCR_EL1_EPD1_TTBR1_DISABLED;
+    unsafe {
+        asm!("msr TCR_EL1, {}", in(reg) tcr, options(nostack));
+    }
+
+    unsafe {
+        asm!("msr TTBR0_EL1, {}", in(reg) ttbr, options(nostack));
+    }
+
+    dsb_sy();
+    isb_step();
+
+    tlb_invalidate_local_el1();
+
+    dsb_sy();
+    isb_step();
+
+    let mut sctlr: u64;
+    unsafe {
+        asm!("mrs {}, SCTLR_EL1", out(reg) sctlr, options(nostack));
+    }
+    sctlr |= SCTLR_EL1_M | SCTLR_EL1_C | SCTLR_EL1_I;
+    unsafe {
+        asm!("msr SCTLR_EL1, {}", in(reg) sctlr, options(nostack));
+    }
+
+    dsb_sy();
+    isb_step();
 }

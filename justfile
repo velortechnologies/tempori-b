@@ -114,3 +114,8 @@ boot-debug *kernel_args:
 # Same as `boot-debug` but `cargo build --release` and the release ELF (see `RTOS_KERNEL_RELEASE` in `qemu-boot.py`).
 boot *kernel_args:
     RTOS_KERNEL_RELEASE=1 python3 scripts/qemu-boot.py {{ kernel_args }}
+
+# QEMU virt only: check CPU1 startup, mailbox, and single-CPU fallback.
+test-smp:
+    RTOS_BOARD=qemu-virt cargo build --locked --release -p kernel --target aarch64-unknown-none-softfloat
+    python3 scripts/smp-smoke.py
