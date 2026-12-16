@@ -23,7 +23,7 @@ Required evidence per run:
 
 - Pi 5 sample cap is 512 samples per boot.
 - QEMU sample cap is 64 samples per boot.
-- The Pi 5 `mode=test-irq-latency` path omits idle `svc #2` polling, so samples
+- The Pi 5 `mode=test-irq-latency` path omits idle `svc #26, x8=2` polling, so samples
   should come from the timer PPI path.
 - The harness records `CNTP_CVAL_EL0`, `CNTPCT_EL0` at IRQ entry, IRQ exit, and
   thread resume. It prints after completion; there is no per-sample UART in the

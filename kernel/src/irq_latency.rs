@@ -30,7 +30,7 @@ static mut SAMPLES: [Sample; SAMPLE_CAP] = [Sample {
     resume_pct: 0,
 }; SAMPLE_CAP];
 
-/// Set immediately before `svc #1` sleep; cleared after a completed sample is stamped.
+/// Set immediately before `svc #26, x8=1` sleep; cleared after a completed sample is stamped.
 static mut ARM_CAPTURE: u8 = 0;
 /// Fully completed samples (IRQ + resume stamped).
 static mut COMPLETED_COUNT: usize = 0;
@@ -56,7 +56,7 @@ fn disarm_capture() {
     }
 }
 
-/// IRQ / mirrored `svc #2` path: `deadline_cval` / `irq_entry_pct` before [`crate::sched::on_timer_tick_with_now`].
+/// IRQ / mirrored `svc #26, x8=2` path: `deadline_cval` / `irq_entry_pct` before [`crate::sched::on_timer_tick_with_now`].
 ///
 /// `now_ns` must match the snapshot passed to [`crate::sched::on_timer_tick_with_now`] for this IRQ.
 #[inline]
@@ -101,7 +101,7 @@ pub fn irq_finish_record(irq_exit_pct: u64) {
     }
 }
 
-/// First instructions after the measurement thread returns from `svc #1` sleep.
+/// First instructions after the measurement thread returns from `svc #26, x8=1` sleep.
 #[inline]
 pub fn thread_stamp_resume() {
     let pct: u64;
@@ -292,7 +292,7 @@ pub fn print_summary_and_park() {
     }
 }
 
-/// Measurement driver (thread 1): `svc #1` sleep aligned with published `CNTP_CVAL_EL0` expectation.
+/// Measurement driver (thread 1): `svc #26, x8=1` sleep aligned with published `CNTP_CVAL_EL0` expectation.
 #[unsafe(no_mangle)]
 pub extern "C" fn thread_irq_latency_main() -> ! {
     /* 50 ms: long enough vs periodic rearm; short enough for QEMU smoke wall-clock. */
@@ -301,9 +301,7 @@ pub extern "C" fn thread_irq_latency_main() -> ! {
         let now_ns = time::monotonic_ns();
         let deadline_ns = now_ns.saturating_add(DELTA_NS);
         arm_capture();
-        unsafe {
-            asm!("svc #1", in("x0") deadline_ns, options(nomem));
-        }
+        crate::native::sleep_until(deadline_ns);
         thread_stamp_resume();
         if samples_done() {
             print_summary_and_park();

@@ -1,6 +1,6 @@
 //! `mode=test-hard-realtime*` harness — `rtos/meetings/rt-1-metrics-and-claims` (histogram bins, raw counter).
 
-use core::arch::asm;
+use crate::native::{ipc_user_recv, ipc_user_send};
 use core::ptr::addr_of_mut;
 use core::slice;
 
@@ -128,9 +128,7 @@ fn run_sleeper_phase(phase: &[u8], n: usize) {
         let deadline_c = t0_c.wrapping_add(delta_ticks);
         let now_ns = time::monotonic_ns();
         let deadline_ns = now_ns.saturating_add(REQ_SLEEP_NS);
-        unsafe {
-            asm!("svc #1", in("x0") deadline_ns, options(nomem));
-        }
+        crate::native::sleep_until(deadline_ns);
         let t1_c = time::counter();
         if t1_c < deadline_c {
             early = early.saturating_add(1);
@@ -255,23 +253,6 @@ fn run_sleeper_phase(phase: &[u8], n: usize) {
     uart_print_bytes(b"  rt4: wake_lateness_p99_max_claim_ns=TBD (fill after Pi baseline)\n");
     uart_print_bytes(b"  rt4: irq_masked_window_max_us_cap=TBD\n");
     uart_print_bytes(b"  rt4: stamp_pair_adjacent_us_cap=20 (test-ipc path only)\n");
-}
-
-fn ipc_user_send(msg: &Message) -> Result<(), IpcError> {
-    let mut x0 = core::ptr::from_ref(msg) as usize as u64;
-    unsafe {
-        asm!("svc #3", inlateout("x0") x0);
-    }
-    IpcError::from_syscall_u64(x0)
-}
-
-fn ipc_user_recv(out: &mut Message, from: TaskId) -> Result<(), IpcError> {
-    let mut x0 = core::ptr::from_mut(out) as usize as u64;
-    let x1 = u64::from(from.raw());
-    unsafe {
-        asm!("svc #4", inlateout("x0") x0, in("x1") x1);
-    }
-    IpcError::from_syscall_u64(x0)
 }
 
 #[unsafe(no_mangle)]

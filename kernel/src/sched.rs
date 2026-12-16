@@ -17,7 +17,7 @@ use core::mem::size_of;
 use core::ptr::{addr_of_mut, null_mut, read_volatile, write_bytes, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 
-use core::arch::asm;
+use crate::native::{ipc_user_recv, ipc_user_send};
 
 use crate::El1IrqFrame;
 use crate::arch_timer;
@@ -107,7 +107,7 @@ static mut THREADS: [Thread; MAX_THREADS] = [
 
 static mut CURRENT: usize = 0;
 
-/// Logical timer ticks seen by [`on_timer_tick_with_now`] (PPI IRQ path + idle `svc #2` poll). Used for `mode=test-timer` dots from non-IRQ context.
+/// Logical timer ticks seen by [`on_timer_tick_with_now`] (PPI IRQ path + idle `svc #26, x8=2` poll). Used for `mode=test-timer` dots from non-IRQ context.
 ///
 /// Pi 5 lab (`ipc-pi5`): `AtomicU64::fetch_add` lowers to `ldaxr`/`stlxr`; firmware left our `.bss`
 /// such that those exclusives took **EC 0x25** (data abort) at the `ldaxr`. The Omnissiah demands
@@ -134,7 +134,7 @@ pub fn timer_tick_count() -> u64 {
 
 /// Earliest `wake_at` among sleeping threads (`None` if no finite sleepers).
 #[must_use]
-/// RT-3: measurement thread is in `svc #1` sleep (caller must already be in `mode=test-irq-latency`).
+/// RT-3: measurement thread is in `svc #26, x8=1` sleep (caller must already be in `mode=test-irq-latency`).
 #[inline]
 pub fn irq_latency_thread1_sleeping() -> bool {
     unsafe { THREADS[1].state == ThreadState::Sleeping }
@@ -437,7 +437,7 @@ pub unsafe fn yield_current(_frame: *mut El1IrqFrame) {
 pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
     clear_irq_switch_request();
     let cur = CURRENT;
-    /* Pick while `cur` is still runnable — otherwise [`pick_next_runnable`] skips `cur` and may return `cur` when only the idle slot is runnable, making `svc #1` a no-op spin. */
+    /* Pick while `cur` is still runnable — otherwise [`pick_next_runnable`] skips `cur` and may return `cur` when only the idle slot is runnable, making `svc #26, x8=1` a no-op spin. */
     let next = if use_edf_sched() {
         pick_edf(Event::Sleep(cur)).unwrap_or(cur)
     } else {
@@ -489,41 +489,18 @@ pub extern "C" fn thread_time_main() -> ! {
 pub fn sleep_for_ns(ns: u64) {
     let now = time::monotonic_ns();
     let deadline = now.saturating_add(ns);
-    unsafe {
-        asm!("svc #1", in("x0") deadline, options(nomem));
-    }
+    crate::native::sleep_until(deadline);
 }
 
 #[allow(dead_code)]
 pub fn yield_cpu() {
-    unsafe {
-        asm!("svc #0", options(nomem));
-    }
+    crate::native::yield_cpu();
 }
 
 #[must_use]
 pub fn ipc_current_task() -> TaskId {
     // SAFETY: `CURRENT` is always a valid thread index < `MAX_THREADS`.
     unsafe { TaskId::new(CURRENT as u16).unwrap() }
-}
-
-fn ipc_user_send(msg: &Message) -> Result<(), IpcError> {
-    let mut x0 = core::ptr::from_ref(msg) as usize as u64;
-    unsafe {
-        /* No `nomem`: the kernel reads `*msg` — release wrongly elided stores if we lied to LLVM. */
-        asm!("svc #3", inlateout("x0") x0);
-    }
-    IpcError::from_syscall_u64(x0)
-}
-
-fn ipc_user_recv(out: &mut Message, from: TaskId) -> Result<(), IpcError> {
-    let mut x0 = core::ptr::from_mut(out) as usize as u64;
-    let x1 = u64::from(from.raw());
-    unsafe {
-        /* No `nomem`: the kernel writes `*out` after recv. */
-        asm!("svc #4", inlateout("x0") x0, in("x1") x1);
-    }
-    IpcError::from_syscall_u64(x0)
 }
 
 /// Log line via broker → [`ServiceId::UART_LOG`] → `async_log` (test-ipc heresy ban).
@@ -544,9 +521,7 @@ fn ipc_uart_log_send(current: TaskId, payload: &[u8]) {
 const IPC_TEST_PERIOD_NS: u64 = 1_000_000_000;
 
 fn sleep_until_absolute_ns(deadline: u64) {
-    unsafe {
-        asm!("svc #1", in("x0") deadline, options(nomem));
-    }
+    crate::native::sleep_until(deadline);
 }
 
 /// Append decimal `v` into `line[p..]`; returns end index or `None` on overflow.

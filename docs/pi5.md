@@ -46,7 +46,7 @@ For **`RTOS_BOARD=rpi5`** today:
 - **`irq_dispatch_rust`** ACK/EOIs via the `GICC_IAR` / `GICC_EOIR` path (Pi) or GICv3 split-EOI path (QEMU), then rearms the one-shot physical timer.
 - **Hard-realtime (`mode=test-hard-realtime*`)** tallies **real** arch-timer IRQ/FIQ handler entries (`real_timer_irq_fiq_count=` in each phase summary). On Pi 5, **zero** deliveries ⇒ **`VERDICT: NOT_AUTHORITATIVE_INTERRUPTS_DISABLED`** (no RT-1 PASS/FAIL against thresholds until interrupts are proven on serial — see `rtos/meetings/rt-1-a-gic-etc`).
 
-Some bring-up paths may still use **`svc #2`** / **`CNTP_*_EL0`** polling where IRQs are intentionally not part of the story; do not confuse that with interrupt-driven hard-realtime evidence.
+Some bring-up paths may still use **`svc #26, x8=2`** / **`CNTP_*_EL0`** polling where IRQs are intentionally not part of the story; do not confuse that with interrupt-driven hard-realtime evidence.
 
 ## Serial smoke (first proof on wire)
 

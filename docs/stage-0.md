@@ -3,7 +3,7 @@
 ## QEMU
 
 - Use **`-M virt,gic-version=3`**: this kernel programs **GICv3** redistributors @ `0x080A_0000`. The default `virt` machine may select **GICv2**, where that range is not the redistributor — MMIO then **faults** at EL1.
-- **TCG quirk:** the arch timer may set `CNTP_CTL_EL0.ISTATUS` without raising CPU IRQ/FIQ. The **idle** thread therefore issues **`svc #2`** on a throttled spin (and when `ISTATUS` is set) so timer-driven scheduling still runs with a valid EL1 sync frame.
+- **TCG quirk:** the arch timer may set `CNTP_CTL_EL0.ISTATUS` without raising CPU IRQ/FIQ. The **idle** thread therefore issues **`svc #26, x8=2`** on a throttled spin (and when `ISTATUS` is set) so timer-driven scheduling still runs with a valid EL1 sync frame.
 
 ## Load / link
 
@@ -56,7 +56,7 @@ PPI **30** is the **non-secure physical timer**. **FIQ + SP_ELx** (`0x300`) uses
 - **Monotonic clock:** `time::counter()` / `freq()` / `monotonic_ns()` from **`CNTPCT_EL0`** / **`CNTFRQ_EL0`**. The formula is **architecturally** correct (counter × 1e9 / frequency).
 - **QEMU TCG vs wall clock:** under **TCG**, `CNTPCT_EL0` advances with **emulated instruction progress**, not host wall time. Guest “seconds” can be **much shorter or longer** than real seconds. The clock is **self-consistent** (monotone, consistent with `CNTFRQ_EL0`), but **do not expect** guest monotonic ms to track a stopwatch on the host. CI therefore checks **`T=<ms>ms` lines are strictly increasing**, not equality with wall time.
 - **Threads:** single CPU, **kernel-only**, **plain round-robin**; `Thread::weight` is **reserved** (future weighted RR). In **`mode=test-scheduler`**, demo threads **A**, **B**, and **time** print **`T=<ms>ms`** (~1 s guest sleep between lines). **`regular`** / **`test-timer`** keep those threads **asleep** so only idle runs (plus timer dots in `test-timer`).
-- **Syscalls:** `svc #0` yield, `svc #1` sleep-until (`x0` = deadline ns), `svc #2` idle timer poll (rearm + tick). `sched::on_timer_tick` bumps a **logical tick counter** used for `test-timer` dots from idle.
+- **Syscalls:** `svc #26, x8=0` yield, `svc #26, x8=1` sleep-until (`x0` = deadline ns), `svc #26, x8=2` idle timer poll (rearm + tick). `sched::on_timer_tick` bumps a **logical tick counter** used for `test-timer` dots from idle.
 
 ## Proof of work
 

@@ -18,7 +18,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 pub use boot_params::{BootArgsParse, BootMode, parse_boot_mode_from_bootargs};
 
-/// RT-4 / Pi lab: boot modes whose measured timing path must not use idle `svc #2` polling and may
+/// RT-4 / Pi lab: boot modes whose measured timing path must not use idle `svc #26, x8=2` polling and may
 /// use pure one-shot `CNTP_CVAL` rearm (see `rtos/meetings/rt-4-scheduler-precision`).
 #[inline]
 pub fn pi_rt_measurement_boot(mode: BootMode) -> bool {

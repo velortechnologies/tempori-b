@@ -11,6 +11,7 @@ mod hard_realtime;
 mod intr_count;
 mod irq_latency;
 mod logging;
+mod native;
 mod sched;
 mod time;
 
@@ -192,7 +193,7 @@ fn report_el1_sync_abort(esr: u64, ec: u64) {
     }
 }
 
-/// EL1 SVC demux: `svc #0` yield, `svc #1` sleep-until (`x0` = deadline ns), `svc #2` TCG timer poll (rearm + tick).
+/// EL1 SVC demux: `svc #26, x8=0` yield, `svc #26, x8=1` sleep-until (`x0` = deadline ns), `svc #26, x8=2` TCG timer poll (rearm + tick).
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
@@ -205,16 +206,20 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
     if ec == ESR_EC_SVC_A64 {
         let imm = esr & 0xffff;
         unsafe {
-            match imm {
-                0 => sched::yield_current(frame),
-                1 => {
+            if imm != native::GATE {
+                (*frame).gpr[0] = native::ENOSYS;
+                return;
+            }
+            match (*frame).gpr[8] {
+                native::YIELD => sched::yield_current(frame),
+                native::SLEEP => {
                     let deadline = (*frame).gpr[0];
                     sched::sleep_until_current(frame, deadline);
                 }
-                2 => {
+                native::POLL => {
                     /* QEMU TCG: ISTATUS may assert without IRQ/FIQ; idle mirrors the old CNTP poll path.
                      * RT-3: `mode=test-irq-latency` mirrors the IRQ stamp sequence here when that mode is active
-                     * (QEMU `virt` keeps idle `svc #2`; Pi 5 omits idle `svc #2` for that mode — PPI-only there).
+                     * (QEMU `virt` keeps idle `svc #26, x8=2`; Pi 5 omits idle `svc #26, x8=2` for that mode — PPI-only there).
                      */
                     let now_ns = crate::time::monotonic_ns();
                     let mut irq_lat_active = false;
@@ -238,12 +243,12 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
                         irq_latency::irq_finish_record(exit_pct);
                     }
                 }
-                3 => {
+                native::SEND => {
                     let ptr = (*frame).gpr[0] as *const kernel::ipc::Message;
                     let cur = sched::ipc_current_task();
                     (*frame).gpr[0] = kernel::ipc::syscall_send(cur, ptr);
                 }
-                4 => {
+                native::RECV => {
                     let ptr = (*frame).gpr[0] as *mut kernel::ipc::Message;
                     let from_raw64 = (*frame).gpr[1];
                     let Ok(from_raw) = u16::try_from(from_raw64) else {
@@ -257,7 +262,7 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
                     let cur = sched::ipc_current_task();
                     (*frame).gpr[0] = kernel::ipc::syscall_recv(cur, from, ptr);
                 }
-                _ => {}
+                _ => (*frame).gpr[0] = native::ENOSYS,
             }
         }
     } else if mmu_b_try_handle_user_data_abort(frame, esr, ec) {
@@ -511,9 +516,9 @@ fn pi5_serial_probe_loop(dtb: *const u8) -> ! {
     }
 }
 
-/// Pi RT measurement modes: timer ticks must not be driven through idle `svc #2` (PPI-only path).
+/// Pi RT measurement modes: timer ticks must not be driven through idle `svc #26, x8=2` (PPI-only path).
 #[inline]
-fn omit_idle_svc2_poll_for_pi_rt_measurement() -> bool {
+fn omit_idle_timer_poll_for_pi_rt_measurement() -> bool {
     #[cfg(board = "rpi5")]
     {
         kernel::pi_rt_measurement_boot(kernel::kernel_boot_mode())
@@ -524,14 +529,12 @@ fn omit_idle_svc2_poll_for_pi_rt_measurement() -> bool {
     }
 }
 
-/// Thread 0 body: drive scheduler ticks via `svc #2` so we always have a real EL1 sync frame for `switch_context` (TCG may not deliver timer IRQ/ISTATUS reliably).
+/// Thread 0 body: drive scheduler ticks via `svc #26, x8=2` so we always have a real EL1 sync frame for `switch_context` (TCG may not deliver timer IRQ/ISTATUS reliably).
 /// Pi RT measurement modes (`kernel::pi_rt_measurement_boot`) omit these polls on **Pi 5** so timer work runs only through the PPI IRQ path; QEMU `virt` keeps them for TCG liveness.
 fn idle_thread_main() -> ! {
     /* One cooperative tick before the idle throttle so thread 1/2 start without waiting for `n % stride`. */
-    if !omit_idle_svc2_poll_for_pi_rt_measurement() {
-        unsafe {
-            asm!("svc #2", options(nomem));
-        }
+    if !omit_idle_timer_poll_for_pi_rt_measurement() {
+        crate::native::poll();
     }
     let mut n: u64 = 0;
     let mut printed_ticks: u64 = 0;
@@ -550,19 +553,15 @@ fn idle_thread_main() -> ! {
         }
         /* Throttle: full `svc` every tick would melt the emulator; `arch_timer::rearm` keeps IRQs sane when they do fire. */
         n = n.wrapping_add(1);
-        if !omit_idle_svc2_poll_for_pi_rt_measurement() && n.is_multiple_of(64) {
-            unsafe {
-                asm!("svc #2", options(nomem));
-            }
+        if !omit_idle_timer_poll_for_pi_rt_measurement() && n.is_multiple_of(64) {
+            crate::native::poll();
         }
         let ctl: u64;
         unsafe {
             asm!("mrs {0}, CNTP_CTL_EL0", out(reg) ctl, options(nomem, nostack));
         }
-        if !omit_idle_svc2_poll_for_pi_rt_measurement() && (ctl & (1 << 2)) != 0 {
-            unsafe {
-                asm!("svc #2", options(nomem));
-            }
+        if !omit_idle_timer_poll_for_pi_rt_measurement() && (ctl & (1 << 2)) != 0 {
+            crate::native::poll();
         }
         core::hint::spin_loop();
     }
