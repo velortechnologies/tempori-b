@@ -1,4 +1,16 @@
-# Memory MM-1 to MM-6 · bounded first implementation
+# Memory MM-1 to MM-12
+
+## MM-7..12: QEMU virt RAM and scheduled heap growth
+
+On virt the following extensions supersede the fixed limits below.
+
+* MM-7/8: read one DTB bank at 0x40000000. Exclude the low boot window through the kernel stack, DTB, initrd, firmware reservations, reserved-memory ranges and MMU test frames from allocation. Reservation does not remove identity mappings.
+* MM-9: kernel page allocations and EL0 growth share a 96 KiB bitmap. Top-down contiguous runs, 4 KiB pages, IRQ-masked lock. Fragmentation can prevent large requests. No hard RT guarantee. The static lease pool and RT slots remain separate.
+* MM-10: extend the bootstrap identity map to bank end, using 2 MiB blocks and pages for a partial tail. The EL0 window starts at 4 GiB, so the bank is capped at 3 GiB. Other boards retain their existing policy.
+* MM-11: SVC 26 operation 30 can also allocate zeroed contiguous runs at offset +0x4000 through +0x1fffff (508 pages per job). Operation 31 unmaps these before reuse. Exit and fault teardown reclaim outstanding runs. Operation 33 reports the smaller of free physical and virtual growth bytes, not a guaranteed allocation size.
+* MM-12: TEMPORI_RAM_MIB selects 48..3072 MiB (default 64). Run scripts/ram-smoke.py with python3 for eight boots including an odd tail and a reserved top. mm=probe checks oversized refusal and reads back the highest free page.
+
+## Original bounded pools (MM-1..6)
 
 ## Scope and ownership
 
@@ -72,7 +84,8 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 static HEAP: tempori::heap::Heap = tempori::heap::Heap;
 ```
 
-Use `tempori::heap::free_bytes()` for aggregate free space. Prefer
+Use `tempori::heap::free_bytes()` for the small arena and
+`tempori::heap::growth_bytes()` for the additional page budget. Prefer
 `try_reserve_exact` for fallible growth; a resize can need both the old
 and new block. Raw `allocate(size, align)` returns null on failure;
 `unsafe release(ptr)` requires exclusive ownership of the live block.

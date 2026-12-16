@@ -10,7 +10,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-# Identity-mapped RAM on ``virt`` is 64 MiB from 0x4000_0000; keep the blob below the linked kernel.
+# Fixed 47 MiB offset from virt RAM base; validate against the chosen bank.
 INITRD_PHYS_LOAD = 0x42F00000
 
 
@@ -22,6 +22,7 @@ def merge_virt_dtb_initrd_chosen(
     initrd: Path,
     *,
     cpus: int = 1,
+    mem_mb: int = 64,
     load_addr: int = INITRD_PHYS_LOAD,
 ) -> None:
     """Patch ``/chosen`` ``linux,initrd-start`` / ``linux,initrd-end`` (needs ``fdtput`` from dtc)."""
@@ -35,7 +36,7 @@ def merge_virt_dtb_initrd_chosen(
             machine,
             "-smp", str(cpus),
             "-cpu", "cortex-a72",
-            "-m", "64",
+            "-m", str(mem_mb),
             "-display",
             "none",
             "-machine",
@@ -48,6 +49,8 @@ def merge_virt_dtb_initrd_chosen(
     shutil.copyfile(base_dtb, merged_dtb)
     sz = initrd.stat().st_size
     end = load_addr + sz
+    if end > 0x40000000 + (mem_mb << 20):
+        raise ValueError("initrd exceeds RAM")
     subprocess.run(
         [fdtput, "-t", "u", str(merged_dtb), "/chosen", "linux,initrd-start", str(load_addr)],
         check=True,

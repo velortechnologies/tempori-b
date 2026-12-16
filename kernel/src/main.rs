@@ -20,6 +20,8 @@ mod intr_count;
 mod irq_latency;
 mod logging;
 mod native;
+#[cfg(board = "qemu_virt")]
+mod ram;
 mod sched;
 #[cfg(all(board = "qemu_virt", feature = "smp"))]
 mod secondary;
@@ -375,6 +377,11 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         }
         kernel::bsp::uart::boot_init(dtb);
         #[cfg(board = "qemu_virt")]
+        unsafe {
+            ram::init(dtb);
+            ram::report();
+        }
+        #[cfg(board = "qemu_virt")]
         kernel::bsp::uart::puts("temporis stage0: mmu-a: EL1 stage-1 MMU on (identity PA==VA)\n");
 
         let mut boot_buf = [0u8; 512];
@@ -390,6 +397,13 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
             kernel::bsp::uart::puts(e);
             panic!("bad SMP configuration")
         });
+        #[cfg(board = "qemu_virt")]
+        if bootargs
+            .split(|b| b.is_ascii_whitespace() || *b == 0)
+            .any(|s| s == b"mm=probe")
+        {
+            ram::probe();
+        }
         #[cfg(board = "qemu_virt")]
         if plan.probe {
             smp::probe();

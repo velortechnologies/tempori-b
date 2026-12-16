@@ -53,19 +53,40 @@ unsafe extern "C" fn _start(args: *const u8) -> ! {
             left() < 4096 && v[0] == id + 42 && core::hint::black_box(name.as_str()) == "Temporis",
             13,
         );
-        check(v.try_reserve_exact(1024).is_err() && v[0] == id + 42, 14);
+        check(v.try_reserve_exact(8192).is_ok() && v[0] == id + 42, 14);
+        v.resize(8192, id + 77);
+        check(
+            v[8191] == id + 77 && v.try_reserve_exact(1 << 20).is_err() && v[0] == id + 42,
+            16,
+        );
     }
     check(left() == 4096, 15);
     let p = take(4096, 4096);
-    check(p == 0x1_0000_1000 && left() == 0 && take(1, 1) == 0, 2);
+    check(p == 0x1_0000_1000 && left() == 0, 2);
+    let initial = heap::growth_bytes();
+    check(initial == 508 * 4096, 17);
+    let extra = take(1, 1);
+    check(extra != 0 && free(extra), 18);
+    let large = take(8193, 4096);
+    check(
+        large != 0 && heap::growth_bytes() == initial - 3 * 4096 && !free(large + 4096),
+        19,
+    );
+    unsafe { ((large + 8192) as *mut u8).write_volatile(91) };
+    check(free(large) && !free(large), 20);
+    let reuse = take(8193, 4096);
+    check(
+        reuse == large && unsafe { ((reuse + 8192) as *const u8).read_volatile() } == 0,
+        21,
+    );
     unsafe {
         (p as *mut u64).write_volatile(0xaabb);
     }
     check(!free(p + 64) && !free(p + 1) && free(p) && !free(p), 3);
     let out = take(64, 64);
-    let input = take(64, 64);
+    let input = reuse + 4092;
     check(
-        out == p && input == p + 64 && unsafe { (out as *const u64).read_volatile() } == 0,
+        out == p && input != 0 && unsafe { (out as *const u64).read_volatile() } == 0,
         4,
     );
     check(svc(18, out, peer, 65).1 == 5, 5);
@@ -78,7 +99,7 @@ unsafe extern "C" fn _start(args: *const u8) -> ! {
             } else {
                 check(svc(20, input, peer, 8) == (8, 0), 7);
                 check(
-                    unsafe { (input as *const u64).read_volatile() } == ((peer << 32) | seq),
+                    unsafe { (input as *const u64).read_unaligned() } == ((peer << 32) | seq),
                     8,
                 )
             }
@@ -86,7 +107,8 @@ unsafe extern "C" fn _start(args: *const u8) -> ! {
         check(unsafe { (out as *const u64).read_volatile() } == own, 9);
     }
     check(free(out) && svc(18, out, peer, 8).1 == 5, 10);
-    // Deliberately leave input allocated on both exit paths.
+    // Deliberately leave a three-page region and small allocation live.
+    check(take(32, 8) != 0, 22);
     if mode == 12 && id == 1 {
         unsafe { asm!("str xzr,[x0]",in("x0")0x1_0000_0000u64) };
         exit(11)

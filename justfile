@@ -136,3 +136,4 @@ test-smp20:
 test-mm:
     cargo test --locked -p kernel
     python3 scripts/mm-smoke.py 10
+    python3 scripts/ram-smoke.py

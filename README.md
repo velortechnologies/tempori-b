@@ -164,6 +164,6 @@ scheduler probe, not the scheduled QEMU EL0 ABI. QEMU TCG validates behavior, no
 
 ### Memory
 
-See [MM-1…6](docs/memory.md) for the bounded frame allocator, kernel
+See [MM-1…12](docs/memory.md) for the DTB-backed virt frame allocator, kernel
 heap, per-CPU caches, independent RT slots and scheduled EL0 heap ABI.
 Run `just test-mm` or `./run smp=3 user=heap` on the QEMU development host.

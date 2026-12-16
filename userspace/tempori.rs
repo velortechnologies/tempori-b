@@ -78,7 +78,11 @@ pub mod heap {
 
     pub struct Heap;
 
-    /// Aggregate free bytes, not necessarily contiguous.
+    /// Available growth budget, not a contiguous allocation guarantee.
+    pub fn growth_bytes() -> usize {
+        call(33, 0, 0, 0, 0, 0) as usize
+    }
+    /// Aggregate free bytes in the original small allocation page.
     pub fn free_bytes() -> usize {
         call(32, 0, 0, 0, 0, 0) as usize
     }

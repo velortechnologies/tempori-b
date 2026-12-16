@@ -1353,6 +1353,83 @@ mod tests {
         assert_eq!(buf[0].label_bytes(), b"stdout-path");
     }
 
+    #[test]
+    fn virt_reservations_and_limits() {
+        let (strings, o) = strings_block(&[
+            "#address-cells",
+            "#size-cells",
+            "reg",
+            "linux,initrd-start",
+            "linux,initrd-end",
+        ]);
+        let mut st = Vec::new();
+        push_begin(&mut st, "");
+        for k in 0..2 {
+            push_prop(&mut st, o[k], &2u32.to_be_bytes());
+        }
+        push_begin(&mut st, "memory@40000000");
+        push_prop(
+            &mut st,
+            o[2],
+            &[0x40000000u64.to_be_bytes(), 0x08000000u64.to_be_bytes()].concat(),
+        );
+        push_end(&mut st);
+        push_begin(&mut st, "reserved-memory");
+        push_begin(&mut st, "carveout@42000000");
+        push_prop(
+            &mut st,
+            o[2],
+            &[0x42000000u64.to_be_bytes(), 4097u64.to_be_bytes()].concat(),
+        );
+        push_end(&mut st);
+        push_end(&mut st);
+        push_begin(&mut st, "chosen");
+        push_prop(&mut st, o[3], &0x43000000u32.to_be_bytes());
+        push_prop(&mut st, o[4], &0x43004000u32.to_be_bytes());
+        push_end(&mut st);
+        push_end(&mut st);
+        st.extend_from_slice(&FDT_END.to_be_bytes());
+        let mut b = Vec::new();
+        for v in [
+            FDT_MAGIC,
+            (72 + st.len() + strings.len()) as u32,
+            72,
+            72 + st.len() as u32,
+            40,
+            17,
+            16,
+            0,
+            strings.len() as u32,
+            st.len() as u32,
+        ] {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+        for v in [0x41000000u64, 4096, 0, 0] {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+        b.extend(st);
+        b.extend(strings);
+        let info = virt_ram(&b).unwrap();
+        assert_eq!(info.bytes, 128 << 20);
+        assert_eq!(
+            &info.reserved[..3],
+            &[
+                (0x41000000, 0x41001000),
+                (0x42000000, 0x42001001),
+                (0x43000000, 0x43004000)
+            ]
+        );
+        let at = b
+            .windows(8)
+            .position(|w| w == 0x08000000u64.to_be_bytes())
+            .unwrap();
+        b[at..at + 8].copy_from_slice(&(4u64 << 30).to_be_bytes());
+        assert!(virt_ram(&b).is_none());
+        b[at..at + 8].copy_from_slice(&0x08000000u64.to_be_bytes());
+        b[40..48].copy_from_slice(&u64::MAX.to_be_bytes());
+        assert!(virt_ram(&b).is_none());
+        assert!(virt_ram(&b[..b.len() - 1]).is_none());
+    }
     fn minimal_dtb_chosen_initrd(start: u64, end: u64) -> Vec<u8> {
         let keys = ["linux,initrd-start", "linux,initrd-end"];
         let (strings, o) = strings_block(&keys);
@@ -1405,4 +1482,191 @@ mod tests {
         let dtb = minimal_dtb_chosen_initrd(start, end);
         assert_eq!(chosen_linux_initrd_bounds(&dtb), Some((start, end)));
     }
+}
+
+/// Boot profile for virt: a single contiguous bank and fixed reservations.
+/// Unsupported layouts fail closed rather than exposing unverified pages.
+#[derive(Clone, Copy, Debug)]
+pub struct VirtRam {
+    pub bytes: u64,
+    pub reserved: [(u64, u64); 64],
+    count: usize,
+}
+impl VirtRam {
+    fn reserve(&mut self, addr: u64, size: u64) -> Option<()> {
+        if size != 0 {
+            *self.reserved.get_mut(self.count)? = (addr, addr.checked_add(size)?);
+            self.count += 1;
+        }
+        Some(())
+    }
+}
+pub fn virt_ram(blob: &[u8]) -> Option<VirtRam> {
+    if be_u32(blob, 0)? != FDT_MAGIC || be_u32(blob, 4)? as usize != blob.len() {
+        return None;
+    }
+    let l = fdt_layout(blob)?;
+    let mut ram = VirtRam {
+        bytes: 0,
+        reserved: [(0, 0); 64],
+        count: 0,
+    };
+    let mut off = be_u32(blob, 16)? as usize;
+    if off < 40 || off % 8 != 0 {
+        return None;
+    }
+    loop {
+        if off + 16 > l.struct_off {
+            return None;
+        }
+        let (a, b) = (be_u64(blob, off)?, be_u64(blob, off + 8)?);
+        if a == 0 && b == 0 {
+            break;
+        }
+        ram.reserve(a, b)?;
+        off += 16;
+    }
+    let mut cur = l.struct_off;
+    let mut depth = 0usize;
+    let (mut ac, mut sc) = (0, 0);
+    let (mut mem, mut reserved, mut chosen) = (false, false, false);
+    let (mut start, mut end) = (None, None);
+    let mut reg = false;
+    let mut root = false;
+    while cur + 4 <= l.struct_end {
+        let token = be_u32(blob, cur)?;
+        cur += 4;
+        match token {
+            FDT_BEGIN_NODE => {
+                let (name, next) = read_cstr(blob, cur, l.struct_end)?;
+                cur = next;
+                depth += 1;
+                if depth == 1 {
+                    if root || !name.is_empty() {
+                        return None;
+                    }
+                    root = true;
+                }
+                if depth == 2 {
+                    mem = name == b"memory" || name.starts_with(b"memory@");
+                    reserved = name == b"reserved-memory";
+                    chosen = name == b"chosen";
+                    reg = false;
+                }
+                if reserved && depth == 3 {
+                    reg = false;
+                }
+                if reserved && depth > 3 {
+                    return None;
+                }
+            }
+            FDT_END_NODE => {
+                if ((mem && depth == 2) || (reserved && depth == 3)) && !reg {
+                    return None;
+                }
+                if depth == 2 {
+                    mem = false;
+                    reserved = false;
+                    chosen = false;
+                }
+                depth = depth.checked_sub(1)?;
+            }
+            FDT_PROP => {
+                if depth == 0 {
+                    return None;
+                }
+                let len = be_u32(blob, cur)? as usize;
+                let key = cstr_name_in_strings(
+                    blob,
+                    l.strings_off,
+                    l.strings_end,
+                    be_u32(blob, cur + 4)? as usize,
+                )?;
+                cur += 8;
+                if cur + len > l.struct_end {
+                    return None;
+                }
+                let v = &blob[cur..cur + len];
+                cur = align4(cur + len);
+                if depth == 1 {
+                    match key {
+                        b"#address-cells" => ac = be_u32(v, 0)?,
+                        b"#size-cells" => sc = be_u32(v, 0)?,
+                        _ => {}
+                    }
+                }
+                if chosen && depth == 2 {
+                    match key {
+                        b"linux,initrd-start" => {
+                            if start.replace(fdt_prop_phys_u64(v)?).is_some() {
+                                return None;
+                            }
+                        }
+                        b"linux,initrd-end" => {
+                            if end.replace(fdt_prop_phys_u64(v)?).is_some() {
+                                return None;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if reserved && depth == 2 {
+                    match key {
+                        b"#address-cells" | b"#size-cells" if be_u32(v, 0)? != 2 => return None,
+                        b"ranges" if !v.is_empty() => return None,
+                        _ => {}
+                    }
+                }
+                if mem && depth == 2 && key == b"status" && !matches!(trim_nul(v), b"ok" | b"okay")
+                {
+                    return None;
+                }
+                if key == b"reg" && ((mem && depth == 2) || (reserved && depth == 3)) {
+                    if reg || len == 0 || len % 16 != 0 {
+                        return None;
+                    }
+                    reg = true;
+                    for pair in v.chunks_exact(16) {
+                        let (a, n) = (be_u64(pair, 0)?, be_u64(pair, 8)?);
+                        if n == 0 {
+                            return None;
+                        }
+                        if mem {
+                            if ram.bytes != 0
+                                || a != QEMU_VIRT_DTB_RAM_BASE
+                                || n < 16 << 20
+                                || n > 3 << 30
+                                || n % 4096 != 0
+                            {
+                                return None;
+                            }
+                            ram.bytes = n;
+                        } else {
+                            ram.reserve(a, n)?
+                        }
+                    }
+                }
+            }
+            FDT_NOP => {}
+            FDT_END => {
+                if depth != 0 || ac != 2 || sc != 2 || ram.bytes == 0 {
+                    return None;
+                }
+                match (start, end) {
+                    (Some(a), Some(b))
+                        if a >= QEMU_VIRT_DTB_RAM_BASE
+                            && a < b
+                            && b <= QEMU_VIRT_DTB_RAM_BASE + ram.bytes =>
+                    {
+                        ram.reserve(a, b - a)?
+                    }
+                    (None, None) => {}
+                    _ => return None,
+                }
+                return Some(ram);
+            }
+            _ => return None,
+        }
+    }
+    None
 }

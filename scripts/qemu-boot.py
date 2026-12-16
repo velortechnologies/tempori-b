@@ -6,7 +6,7 @@ Extra CLI arguments are joined with spaces and passed to QEMU as **`-append`** (
 
 Always supplies a **ustar initrd** at fixed PA (see ``qemu_virt_initrd.INITRD_PHYS_LOAD``) with
 ``/chosen/linux,initrd-*`` merged into the DTB (bare ELF does not get that from QEMU ``-initrd``
-alone). ``-m 64`` matches the kernel identity-map carve-out. Requires ``fdtput`` (dtc) on ``PATH``.
+alone). TEMPORI_RAM_MIB selects both DTB and guest RAM (default 64). Requires ``fdtput`` (dtc) on ``PATH``.
 
 Env:
   NO_BUILD=1 — skip `cargo build`
@@ -33,6 +33,9 @@ from usermode1_common import write_initrd_tar
 
 
 def main() -> int:
+    mem_mb = int(os.environ.get("TEMPORI_RAM_MIB", "64"))
+    if not 48 <= mem_mb <= 3072:
+        raise SystemExit("TEMPORI_RAM_MIB must be 48..3072")
     root = repo_root()
     qemu = find_qemu()
     if qemu is None:
@@ -104,9 +107,14 @@ def main() -> int:
             base_dtb,
             merged_dtb,
             initrd_path,
-            load_addr=INITRD_PHYS_LOAD, cpus=cpus,
+            load_addr=INITRD_PHYS_LOAD, cpus=cpus, mem_mb=mem_mb,
         )
-    except (FileNotFoundError, subprocess.CalledProcessError, OSError) as e:
+        if os.environ.get("TEMPORI_TEST_RESERVE_TOP") == "1":
+            start = 0x40000000 + (mem_mb << 20) - 8192
+            node = f"/reserved-memory/test@{start:x}"
+            subprocess.run(["fdtput", "-p", "-t", "x", str(merged_dtb), node, "reg",
+                            "0", f"{start:x}", "0", "2000"], check=True)
+    except (FileNotFoundError, subprocess.CalledProcessError, OSError, ValueError) as e:
         print(f"qemu-boot: initrd DTB merge failed: {e}", file=sys.stderr)
         initrd_path.unlink(missing_ok=True)
         base_dtb.unlink(missing_ok=True)
@@ -118,7 +126,7 @@ def main() -> int:
         "-M",
         machine,
         "-m",
-        "64",
+        str(mem_mb),
         "-cpu",
         "cortex-a72",
         "-smp", str(cpus),

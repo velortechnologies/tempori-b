@@ -299,6 +299,69 @@ mod jobs {
     // across a yield. A peer can only enqueue a packet, not touch this map.
     static mut MAPS: [UserMap; JOBS] = [const { UserMap::new() }; JOBS];
     static HEAPS: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
+    const EXT: u64 = BASE + 4 * PAGE as u64;
+    const N: usize = 512 - 4;
+    #[derive(Clone, Copy)]
+    struct Run {
+        pa: usize,
+        bytes: usize,
+    }
+    const EMPTY: Run = Run { pa: 0, bytes: 0 };
+    static mut RUNS: [[Run; N]; JOBS] = [[EMPTY; N]; JOBS];
+    fn flush(i: usize) {
+        let tag = ((i + 1) as u64) << 48;
+        unsafe {
+            asm!("dsb ishst","tlbi aside1is, {}","dsb ish","isb",in(reg)tag,options(nostack));
+        }
+    }
+    fn grow(i: usize, size: usize) -> u64 {
+        let n = size.div_ceil(PAGE);
+        if n == 0 || n > N {
+            return 0;
+        }
+        let runs = unsafe { &mut *ptr::addr_of_mut!(RUNS[i]) };
+        let (mut at, mut gap) = (0, 0);
+        while at < N {
+            if runs[at].bytes != 0 {
+                gap = 0;
+                at += runs[at].bytes.div_ceil(PAGE);
+                continue;
+            }
+            gap += 1;
+            at += 1;
+            if gap == n {
+                let first = at - n;
+                let Some(pa) = crate::ram::take(n) else {
+                    return 0;
+                };
+                unsafe {
+                    (pa as *mut u8).write_bytes(0, n * PAGE);
+                    aspace::heap_run(ROOTS[i].load(Acquire), 4 + first, n, Some(pa as u64));
+                }
+                runs[first] = Run { pa, bytes: size };
+                flush(i);
+                return EXT + (first * PAGE) as u64;
+            }
+        }
+        0
+    }
+    fn shrink(i: usize, k: usize) -> bool {
+        if k >= N {
+            return false;
+        }
+        let entry = unsafe { &mut *ptr::addr_of_mut!(RUNS[i][k]) };
+        let n = entry.bytes.div_ceil(PAGE);
+        if n == 0 {
+            return false;
+        }
+        unsafe {
+            aspace::heap_run(ROOTS[i].load(Acquire), 4 + k, n, None);
+            flush(i);
+            crate::ram::give(entry.pa, n);
+        }
+        *entry = EMPTY;
+        true
+    }
     pub fn heap_call(i: usize, op: u64, arg: u64, align: u64) -> u64 {
         let map = unsafe { &mut *ptr::addr_of_mut!(MAPS[i]) };
         let base = HEAPS[i].load(Acquire);
@@ -306,22 +369,42 @@ mod jobs {
             return 0;
         }
         match op {
-            30 => match map.reserve(arg as usize, align as usize) {
-                None => 0,
-                Some(off) => {
-                    unsafe { (base as *mut u8).add(off).write_bytes(0, arg as usize) };
-                    HEAP_BASE + off as u64
+            30 if arg != 0 && align.is_power_of_two() && align <= PAGE as u64 => {
+                match map.reserve(arg as usize, align as usize) {
+                    None => grow(i, arg as usize),
+                    Some(off) => {
+                        unsafe { (base as *mut u8).add(off).write_bytes(0, arg as usize) };
+                        HEAP_BASE + off as u64
+                    }
                 }
-            },
+            }
+            31 if arg >= EXT => {
+                u64::from(arg % 4096 == 0 && shrink(i, ((arg - EXT) / 4096) as usize))
+            }
             31 => u64::from(
                 arg.checked_sub(HEAP_BASE)
                     .is_some_and(|off| map.release(off as usize)),
             ),
             32 => map.free_bytes() as u64,
+            33 => {
+                let runs = unsafe { &*ptr::addr_of!(RUNS[i]) };
+                let used: usize = runs.iter().map(|r| r.bytes.div_ceil(PAGE)).sum();
+                ((N - used).min(crate::ram::free()) * PAGE) as u64
+            }
             _ => 0,
         }
     }
     fn heap_buffer(i: usize, va: u64, n: usize) -> Option<*mut u8> {
+        if va >= EXT {
+            let offset = (va - EXT) as usize;
+            if offset >= N * PAGE {
+                return None;
+            }
+            let runs = unsafe { &*ptr::addr_of!(RUNS[i]) };
+            let k = (0..=offset / PAGE).rev().find(|&k| runs[k].bytes != 0)?;
+            let off = offset - k * PAGE;
+            return (off.checked_add(n)? <= runs[k].bytes).then(|| (runs[k].pa + off) as *mut u8);
+        }
         let off = va.checked_sub(HEAP_BASE)? as usize;
         let map = unsafe { &*ptr::addr_of!(MAPS[i]) };
         let base = HEAPS[i].load(Acquire);
@@ -408,6 +491,9 @@ mod jobs {
             asm!("dsb ishst","msr ttbr0_el1, {}","isb",in(reg)tagged,options(nostack));
             let result = enter_init(entry, aspace::USER_TEST_LIMIT - 512, ptr::null());
             crate::sched::current_root(0);
+            for k in 0..N {
+                shrink(i, k);
+            }
             HEAPS[i].store(0, Release);
             aspace::heap_leaf(root, None);
             // Switch away before invalidating; publish exit only after all

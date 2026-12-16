@@ -11,6 +11,7 @@ pub mod edf;
 mod elf_aarch64;
 pub use elf_aarch64::init_segment;
 mod fdt;
+pub use fdt::{VirtRam, virt_ram};
 pub mod ipc;
 #[cfg(any(test, feature = "smp"))]
 pub mod job_policy;
@@ -18,6 +19,7 @@ pub mod job_policy;
 pub mod mail;
 pub mod memory;
 mod mmio;
+pub mod phys;
 pub mod ramfs;
 mod tar_ustar;
 #[cfg(test)]

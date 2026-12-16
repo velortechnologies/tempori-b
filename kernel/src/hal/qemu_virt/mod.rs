@@ -19,7 +19,12 @@ pub const GIC_MMIO_SIZE: u64 = 2 * 1024 * 1024;
 /// UART 2 MiB slot (aligned block used by the stage-1 mapper).
 pub const UART_SLOT_SIZE: u64 = 2 * 1024 * 1024;
 /// Flat RAM carve-out from [`DTB_RAM_BASE`] for DTB, image, `.bss`, stacks, and the page-table pool.
-pub const RAM_IDENTITY_SIZE: u64 = 64 * 1024 * 1024;
+pub const RAM_IDENTITY_SIZE: u64 = 16 * 1024 * 1024;
+static RAM_BYTES: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(RAM_IDENTITY_SIZE);
+pub fn ram_bytes() -> u64 {
+    RAM_BYTES.load(core::sync::atomic::Ordering::Acquire)
+}
 /// PL011 reference clock implied by `IBRD=1`, `FBRD=0` @ 115200 on this target (see `uart.rs`).
 pub const UART_IBRD: u32 = 1;
 pub const UART_FBRD: u32 = 0;

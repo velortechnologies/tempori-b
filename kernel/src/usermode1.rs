@@ -25,7 +25,7 @@ fn initrd_phys_range_ok(start: u64, end: u64) -> bool {
     #[cfg(board = "qemu_virt")]
     {
         let b = crate::bsp::DTB_RAM_BASE;
-        let hi = b.saturating_add(crate::bsp::RAM_IDENTITY_SIZE);
+        let hi = b.saturating_add(crate::bsp::ram_bytes());
         start >= b && end <= hi
     }
     #[cfg(board = "odroid_n2")]

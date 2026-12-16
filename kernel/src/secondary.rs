@@ -692,7 +692,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
             return if regs[0] == 0 { 1 } else { 3 };
         }
         16 if DEMO.load(Acquire) != 0 => TICKS[0].load(Acquire),
-        30..=32 => crate::el0::heap_call(i, regs[8], regs[0], regs[1]),
+        30..=33 => crate::el0::heap_call(i, regs[8], regs[0], regs[1]),
         26 => time::monotonic_ns(),
         27 => u64::from(GRAPH.effective(BASE.load(Acquire))[i]),
         23..=25 => {
@@ -872,6 +872,7 @@ fn verify_pair() {
             assert_eq!(RECEIVED[i].load(Acquire), 256);
         }
         assert_eq!(crate::heap::RAM.used_pages(), 0);
+        assert_eq!(crate::ram::free(), crate::ram::initial());
         assert_eq!(crate::heap::RAM.cached_live(), 0);
         uart::puts(if mode == 11 {
             "mm: four jobs reclaimed\n"

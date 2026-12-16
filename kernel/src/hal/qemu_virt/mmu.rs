@@ -360,3 +360,47 @@ pub(super) fn user_leaf(pa: u64, code: bool) -> u64 {
     let ap = if code { 3 << 6 } else { 1 << 6 };
     pte_l3_page(pa, ATTR_NORMAL, ap, 1, u64::from(!code)) | (1 << 11) // nG: ASID-local
 }
+
+/// Extend the low bootstrap map exactly to the end of the DT bank.
+/// # Safety
+/// CPU0 only, before cloning roots, once. Never replace a live descriptor.
+pub unsafe fn configure_ram(bytes: u64) {
+    const BLOCK: u64 = 2 << 20;
+    assert!(bytes >= RAM_IDENTITY_SIZE && bytes <= 3 << 30 && bytes % 4096 == 0);
+    unsafe {
+        let root = default_kernel_ttbr0() as *mut u64;
+        let mut table = root.add(2 * 512);
+        for i in RAM_IDENTITY_SIZE / BLOCK..bytes.div_ceil(BLOCK) {
+            if i % 512 == 0 {
+                table = alloc_pt_page().expect("L2") as *mut u64;
+                table.write_bytes(0, 512);
+                dsb_ishst();
+                root.add(1 + (i / 512) as usize)
+                    .write_volatile(pte_l1_table(table as u64));
+            }
+            let pa = DTB_RAM_BASE + i * BLOCK;
+            let left = bytes - i * BLOCK;
+            let desc = if left >= BLOCK {
+                pte_l2_block(pa, ATTR_NORMAL, AP_RW_EL1, 1, 1, 3)
+            } else {
+                let tail = alloc_pt_page().expect("tail") as *mut u64;
+                tail.write_bytes(0, 512);
+                for k in 0..left / 4096 {
+                    tail.add(k as usize).write(pte_l3_page(
+                        pa + k * 4096,
+                        ATTR_NORMAL,
+                        AP_RW_EL1,
+                        1,
+                        1,
+                    ));
+                }
+                dsb_ishst();
+                pte_l2_table(tail as u64)
+            };
+            table.add((i % 512) as usize).write_volatile(desc);
+        }
+        dsb_ishst();
+        tlb_invalidate_local_el1();
+    }
+    super::RAM_BYTES.store(bytes, core::sync::atomic::Ordering::Release);
+}

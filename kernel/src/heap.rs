@@ -9,9 +9,26 @@ static HEAP: KernelHeap = KernelHeap;
 // no logging, recursive allocation or locks in either operation.
 unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        RAM.alloc(crate::sched::cpu_id(), l)
+        #[cfg(board = "qemu_virt")]
+        if l.size() > 1024 {
+            if l.align() > 4096 {
+                return core::ptr::null_mut();
+            }
+            return crate::ram::take(l.size().div_ceil(4096)).unwrap_or(0) as *mut u8;
+        }
+        let p = RAM.alloc(crate::sched::cpu_id(), l);
+        #[cfg(board = "qemu_virt")]
+        if p.is_null() && l.align() <= 4096 {
+            return crate::ram::take(1).unwrap_or(0) as *mut u8;
+        }
+        p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        #[cfg(board = "qemu_virt")]
+        if crate::ram::owns(p as usize) {
+            unsafe { crate::ram::give(p as usize, l.size().div_ceil(4096)) };
+            return;
+        }
         unsafe { RAM.free(p, l) }
     }
 }
@@ -26,7 +43,7 @@ pub fn smoke() {
         v.push(n + *b);
     }
     assert_eq!(core::hint::black_box(&v)[1023], 1146);
-    assert!(v.try_reserve_exact(65536).is_err());
+    assert!(v.try_reserve_exact(usize::MAX).is_err());
     let mut rt = RAM
         .rt_slot(cpu, crate::sched::ipc_current_task().raw() as usize)
         .unwrap();
