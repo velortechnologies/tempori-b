@@ -88,6 +88,10 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
         unsafe { sched::clear_irq_switch_request() };
         return;
     }
+    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    if id == kernel::bsp::gic::MAIL_SGI {
+        secondary::on_mail();
+    }
     if id == PPI_ARCH_TIMER {
         intr_count::note_arch_timer_interrupt();
         let mut irq_lat_active = false;

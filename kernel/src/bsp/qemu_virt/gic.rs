@@ -101,3 +101,28 @@ pub fn dir(id: u32) {
         asm!("msr ICC_DIR_EL1, {0}", in(reg) id64, options(nomem, nostack));
     }
 }
+
+#[cfg(feature = "smp")]
+pub const MAIL_SGI: u32 = 1;
+#[cfg(feature = "smp")]
+pub fn enable_mail() {
+    let mpidr: u64;
+    unsafe {
+        asm!("mrs {}, mpidr_el1",out(reg)mpidr,options(nostack));
+    }
+    let frame = sgi_frame(mpidr & 0xff);
+    let pri = frame + 0x400;
+    mmio::write32(pri, (mmio::read32(pri) & !0xff00) | 0x8000);
+    mmio::write32(frame + 0x100, 1 << MAIL_SGI);
+    unsafe {
+        asm!("dsb sy", "isb", options(nostack));
+    }
+}
+#[cfg(feature = "smp")]
+pub fn send_mail(cpu: usize) {
+    // QEMU virt: one affinity group, target list bit = Aff0.
+    let value = (u64::from(MAIL_SGI) << 24) | (1u64 << cpu);
+    unsafe {
+        asm!("dsb ishst","msr ICC_SGI1R_EL1, {}","isb",in(reg)value,options(nostack));
+    }
+}

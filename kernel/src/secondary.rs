@@ -12,6 +12,7 @@ use kernel::{
 
 #[repr(align(128))]
 struct Report {
+    ipis: AtomicU64,
     role: core::sync::atomic::AtomicU8,
     checked: core::sync::atomic::AtomicBool,
     busy: AtomicU64,
@@ -19,6 +20,7 @@ struct Report {
 }
 static REPORTS: [Report; MAX_CPUS] = [const {
     Report {
+        ipis: AtomicU64::new(0),
         role: core::sync::atomic::AtomicU8::new(0),
         checked: core::sync::atomic::AtomicBool::new(false),
         busy: AtomicU64::new(0),
@@ -155,6 +157,9 @@ extern "C" fn pe_rust(id: usize) -> ! {
         }
     }
     kernel::bsp::gic::init_local(id);
+    if role == Role::Shared {
+        kernel::bsp::gic::enable_mail();
+    }
     // Dispatch the first job via SVC, not a periodic kick.
     unsafe {
         asm!("msr daifclr, #3", "isb", options(nostack));
@@ -245,4 +250,39 @@ pub fn start(plan: &Plan) {
             core::hint::spin_loop();
         }
     }
+    check_ipi(plan);
+}
+
+pub fn notify(cpu: usize) -> bool {
+    if cpu >= MAX_CPUS || ONLINE[cpu].load(Acquire) == 0 || REPORTS[cpu].role.load(Acquire) != 1 {
+        return false;
+    }
+    kernel::bsp::gic::send_mail(cpu);
+    true
+}
+pub fn on_mail() {
+    let r = &REPORTS[sched::cpu_id()];
+    r.ipis.fetch_add(1, Release);
+}
+fn check_ipi(plan: &Plan) {
+    for id in 1..plan.count {
+        let shared = plan.roles[id] == Role::Shared;
+        if notify(id) != shared {
+            panic!()
+        }
+        let deadline = time::monotonic_ns() + 1_000_000_000;
+        while shared && REPORTS[id].ipis.load(Acquire) == 0 {
+            if time::monotonic_ns() > deadline {
+                uart::puts("smp: IPI timeout\n");
+                panic!()
+            }
+            core::hint::spin_loop();
+        }
+    }
+    for id in 1..plan.count {
+        if REPORTS[id].ipis.load(Acquire) != u64::from(plan.roles[id] == Role::Shared) {
+            panic!()
+        }
+    }
+    uart::puts("smp: targeted SGI OK\n");
 }
