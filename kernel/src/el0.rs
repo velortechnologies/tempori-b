@@ -8,8 +8,12 @@ const BASE: u64 = aspace::USER_GIB4_BASE;
 const PAGE: usize = 4096;
 #[repr(align(4096))]
 struct Frame([u8; PAGE]);
-static mut CODE: [Frame; 2] = [const { Frame([0; PAGE]) }; 2];
-static mut STACK: [Frame; 2] = [const { Frame([0; PAGE]) }; 2];
+#[cfg(feature = "smp")]
+const FRAMES: usize = kernel::topology::JOBS;
+#[cfg(not(feature = "smp"))]
+const FRAMES: usize = 2;
+static mut CODE: [Frame; FRAMES] = [const { Frame([0; PAGE]) }; FRAMES];
+static mut STACK: [Frame; FRAMES] = [const { Frame([0; PAGE]) }; FRAMES];
 #[derive(Clone, Copy)]
 struct Slot {
     code: *mut u8,
@@ -281,39 +285,43 @@ unsafe fn prepare(slot: Slot, image: &[u8], args: &[u8; 256], env: &[u8; 256]) -
     Some(entry)
 }
 #[cfg(feature = "smp")]
-mod pair {
+mod jobs {
     use super::*;
     use core::sync::atomic::{
         AtomicU64,
         Ordering::{Acquire, Release},
     };
-    static ROOTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-    static ENTRY: AtomicU64 = AtomicU64::new(0);
-    static FAULT: AtomicU64 = AtomicU64::new(0);
-    pub fn pair_enabled() -> bool {
-        ENTRY.load(Acquire) != 0
+    use kernel::topology::JOBS;
+    static ROOTS: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
+    static ENTRY: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
+
+    // Called by CPU0 only, before CPU_ON; slots are never reused during SMP jobs.
+    pub unsafe fn prepare_job(i: usize, image: &[u8], args: &[u8; 256]) {
+        let slot = unsafe { Slot::new(i) }.expect("job tables");
+        let entry = unsafe { prepare(slot, image, args, &[0; 256]) }.expect("job ELF");
+        ROOTS[i].store(slot.root, Release);
+        ENTRY[i].store(entry, Release);
     }
-    pub fn fault_expected() -> bool {
-        FAULT.load(Acquire) != 0
-    }
-    // CPU0 exclusively prepares both frames before either secondary starts.
-    pub unsafe fn prepare_pair(image: &[u8], fault: bool) {
-        let mut entry = 0;
-        for (i, root) in ROOTS.iter().enumerate() {
-            let slot = unsafe { Slot::new(i) }.expect("pair tables");
-            let mut args = [0; 256];
-            args[0] = (i + 1) as u8;
-            args[1] = fault as u8;
-            entry = unsafe { prepare(slot, image, &args, &[0; 256]) }.expect("pair ELF");
-            root.store(slot.root, Release);
+    pub fn job_write(i: usize, addr: u64, len: u64) -> u64 {
+        let slot = unsafe {
+            Slot {
+                code: ptr::addr_of_mut!(CODE[i].0).cast(),
+                stack: ptr::addr_of_mut!(STACK[i].0).cast(),
+                root: ROOTS[i].load(Acquire),
+            }
+        };
+        // Never spin on another CPU in the exception path.
+        static CONSOLE: AtomicU64 = AtomicU64::new(0);
+        if CONSOLE.compare_exchange(0, 1, Acquire, Acquire).is_err() {
+            return (-11i64) as u64;
         }
-        assert_ne!(ROOTS[0].load(Acquire), ROOTS[1].load(Acquire));
-        FAULT.store(fault as u64, Release);
-        ENTRY.store(entry, Release);
+        let result = write(slot, addr, len);
+        CONSOLE.store(0, Release);
+        result
     }
-    pub unsafe fn run_pair(id: usize) -> u64 {
-        let entry = ENTRY.load(Acquire);
-        let root = ROOTS[id - 1].load(Acquire);
+    pub unsafe fn run_job(i: usize) -> u64 {
+        let entry = ENTRY[i].load(Acquire);
+        let root = ROOTS[i].load(Acquire);
         let saved: u64;
         unsafe {
             asm!("mrs {}, daif","msr daifset,#0xf","ic iallu","dsb ish","isb",out(reg)saved);
@@ -328,4 +336,4 @@ mod pair {
     }
 }
 #[cfg(feature = "smp")]
-pub use pair::*;
+pub use jobs::*;

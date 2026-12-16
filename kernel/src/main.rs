@@ -114,6 +114,10 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
             } else {
                 crate::time::monotonic_ns()
             };
+        #[cfg(all(board = "qemu_virt", feature = "smp"))]
+        if unsafe { (*_frame).spsr_el1 } & 15 == 0 {
+            secondary::note_user_tick();
+        }
         unsafe { sched::on_timer_tick_with_now(now_ns) };
         arch_timer::rearm();
         if sched::cpu_id() == 0
@@ -444,17 +448,17 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                     .filter(|s| s.starts_with(b"user="));
                 let user = users.next();
                 assert!(users.next().is_none(), "only one user mode allowed");
-                if matches!(user, Some(b"user=pi" | b"user=pi-fault")) {
-                    assert!(
-                        plan.count >= 3 && boot_mode == BootMode::Regular,
-                        "pi requires smp=3..8 and regular mode"
-                    );
+                let jobs = bootargs
+                    .split(|b| b.is_ascii_whitespace() || *b == 0)
+                    .any(|s| s.starts_with(b"job="));
+                if jobs || matches!(user, Some(b"user=pi" | b"user=pi-fault" | b"user=preempt")) {
+                    assert!((!jobs || user.is_none()) && boot_mode == BootMode::Regular);
                     unsafe {
-                        kernel::usermode1::probe_usermode1_from_dtb(dtb, |image, _| {
-                            el0::prepare_pair(image, user == Some(b"user=pi-fault"));
+                        kernel::usermode1::probe_usermode1_from_dtb(dtb, |_, fs| {
+                            secondary::prepare_jobs(&plan, bootargs, user, fs);
                         });
                     }
-                    assert!(el0::pair_enabled());
+                    assert!(secondary::has_jobs());
                 }
                 secondary::start(&plan);
             }
@@ -508,6 +512,8 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         arch_timer::uart_report_cntp_line(b"temporis stage0: arch-timer-post-rearm");
         logging::task_puts(kernel::ipc::TaskId::new(0).unwrap(), "ready\n");
         logging::enable_async_uart_queue();
+        #[cfg(all(board = "qemu_virt", feature = "smp"))]
+        secondary::release_jobs();
         unsafe {
             /* Kernel stack must use SP_EL1 for IRQ SPx vectors (offset 0x280). */
             asm!("msr SPSel, #1", options(nomem, nostack));

@@ -30,6 +30,17 @@ fn send(word: u64) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start(args: *const u8) -> ! {
     let (id, fault) = unsafe { (*args, *args.add(1)) };
+    if unsafe { *args.add(2) } != 0 {
+        if id == 1 {
+            loop {
+                core::hint::spin_loop()
+            }
+        }
+        while call(16, 0) == 0 {
+            core::hint::spin_loop()
+        }
+        exit(0)
+    }
     for n in 1..=1000u64 {
         let q = (n << 32) | u32::from_le_bytes(*b"\xd0\xbf\xd1\x96") as u64;
         let reply = q | (1 << 63);

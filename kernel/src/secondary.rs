@@ -88,6 +88,7 @@ extern "C" fn sleeper(id: usize) -> ! {
             park()
         }
         if REPORTS[id].checked.load(Acquire) {
+            run_assigned(id, 2);
             crate::native::sleep_until(u64::MAX);
             park()
         }
@@ -258,7 +259,8 @@ pub fn start(plan: &Plan) {
     }
     check_ipi(plan);
     check_mail(plan);
-    if crate::el0::pair_enabled() {
+    if DEMO.load(Acquire) != 0 {
+        release_jobs();
         verify_pair();
     }
 }
@@ -365,10 +367,7 @@ fn echo(id: usize) -> ! {
             park()
         }
     }
-    if id <= 2 && crate::el0::pair_enabled() {
-        let status = unsafe { crate::el0::run_pair(id) };
-        RESULTS[id - 1].store(status, Release);
-    }
+    run_assigned(id, 1);
     // No workload after this bounded bring-up demo.
     crate::native::sleep_until(u64::MAX);
     park()
@@ -433,15 +432,89 @@ fn check_mail(plan: &Plan) {
     }
 }
 
-static RESULTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-static RECEIVED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+use kernel::topology::JOBS;
+static ROUTE: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
+static RESULTS: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
+static RECEIVED: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
+static DEMO: AtomicU64 = AtomicU64::new(0);
+static GO: AtomicU64 = AtomicU64::new(0);
+static TICKS: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
+pub fn release_jobs() {
+    GO.store(1, Release);
+}
+pub fn has_jobs() -> bool {
+    ROUTE[0].load(Acquire) != 0
+}
+pub unsafe fn prepare_jobs(
+    plan: &Plan,
+    boot: &[u8],
+    user: Option<&[u8]>,
+    fs: &kernel::ramfs::RamFs<'_>,
+) {
+    let (demo, args): (u64, &[u8]) = match user {
+        Some(b"user=pi") => (1, b"job=1:/sbin/init job=2:/sbin/init"),
+        Some(b"user=pi-fault") => (2, b"job=1:/sbin/init job=2:/sbin/init"),
+        Some(b"user=preempt") => (3, b"job=1:/sbin/init job=1:/sbin/init"),
+        _ => (0, boot),
+    };
+    DEMO.store(demo, Release);
+    let list = kernel::topology::jobs(plan, args).unwrap_or_else(|_| {
+        uart::puts("smp: invalid job placement\n");
+        panic!()
+    });
+    for (i, j) in list.iter().flatten().enumerate() {
+        let image = fs.read(j.path).expect("job not found");
+        let mut block = [0; 256];
+        if demo != 0 {
+            block[0] = i as u8 + 1;
+            block[1] = (demo == 2) as u8;
+            block[2] = (demo == 3) as u8;
+        } else {
+            block[..j.path.len()].copy_from_slice(j.path);
+        }
+        unsafe {
+            crate::el0::prepare_job(i, image, &block);
+        }
+        ROUTE[i].store((j.cpu * 4 + j.local) as u64, Release);
+        uart::puts("smp: TaskId=");
+        uart::put_u64_decimal(i as u64);
+        uart::puts(" CPU");
+        uart::put_u64_decimal(j.cpu as u64);
+        uart::puts("\n");
+    }
+}
+fn assigned(cpu: usize, local: usize) -> Option<usize> {
+    ROUTE
+        .iter()
+        .position(|v| v.load(Acquire) == (cpu * 4 + local) as u64)
+}
+fn current() -> usize {
+    assigned(sched::cpu_id(), sched::ipc_current_task().raw() as usize).unwrap()
+}
+pub fn note_user_tick() {
+    if sched::cpu_id() != 0 {
+        TICKS[current()].fetch_add(1, Release);
+    }
+}
+fn run_assigned(cpu: usize, local: usize) {
+    let Some(i) = assigned(cpu, local) else {
+        return;
+    };
+    while GO.load(Acquire) == 0 {
+        crate::native::sleep_until(time::monotonic_ns() + 1_000_000);
+    }
+    let status = unsafe { crate::el0::run_job(i) };
+    RESULTS[i].store(status, Release);
+}
 // Demo only: fixed peers, one word by value. No EL0 pointers or EL1 mail frames.
 pub fn pair_call(regs: &mut [u64; 20], esr: u64) -> u64 {
-    let id = sched::cpu_id();
-    if !(1..=2).contains(&id) {
-        return 3;
+    let i = current();
+    if regs[8] == 5 && esr >> 26 == 0x15 && esr & 0xffff == crate::native::GATE {
+        regs[0] = crate::el0::job_write(i, regs[0], regs[1]);
+        return 0;
     }
-    let peer = 3 - id;
+    let id = i + 1;
+    let peer = 3usize.wrapping_sub(id);
     if esr >> 26 != 0x15 {
         let far: u64;
         unsafe {
@@ -458,6 +531,8 @@ pub fn pair_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     }
     regs[0] = match regs[8] {
         6 => return if regs[0] == 0 { 1 } else { 3 },
+        16 => TICKS[0].load(Acquire),
+        12 | 13 if DEMO.load(Acquire) == 0 => return 3,
         12 => {
             let mut p = Packet::EMPTY;
             p.len = 8;
@@ -481,12 +556,24 @@ pub fn pair_call(regs: &mut [u64; 20], esr: u64) -> u64 {
 }
 fn verify_pair() {
     let deadline = time::monotonic_ns() + 5_000_000_000;
+    if DEMO.load(Acquire) == 3 {
+        while RESULTS[1].load(Acquire) == 0 {
+            assert!(time::monotonic_ns() < deadline);
+        }
+        assert!(
+            RESULTS[1].load(Acquire) == 1
+                && TICKS[0].load(Acquire) > 0
+                && RESULTS[0].load(Acquire) == 0
+        );
+        uart::puts("smp: EL0 spinner preempted, witness exited\n");
+        return;
+    }
     for i in 0..2 {
         while RESULTS[i].load(Acquire) == 0 {
             assert!(time::monotonic_ns() < deadline, "EL0 pair timeout");
             core::hint::spin_loop();
         }
-        let expected = if i == 1 && crate::el0::fault_expected() {
+        let expected = if i == 1 && DEMO.load(Acquire) == 2 {
             2
         } else {
             1
@@ -495,7 +582,7 @@ fn verify_pair() {
         assert_eq!(RECEIVED[i].load(Acquire), 1000);
     }
     uart::puts("smp: EL0 CPU1 Dorian <-> CPU2 Kira: пі rounds=1000\n");
-    if crate::el0::fault_expected() {
+    if DEMO.load(Acquire) == 2 {
         uart::puts("smp: CPU2 RX fault contained\n");
     }
 }

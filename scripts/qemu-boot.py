@@ -52,6 +52,10 @@ def main() -> int:
     if any(w in ("user=pi", "user=pi-fault") for w in users):
         if cpus < 3 or len(users) != 1 or any(w.startswith("mode=") for w in words):
             raise SystemExit("use ./run smp=3..8 user=pi or user=pi-fault without mode=")
+    jobs = [w for w in words if w.startswith("job=")]
+    if jobs or "user=preempt" in users:
+        if count == "probe" or cpus < 2 or (jobs and users) or len(users)>1 or any(w.startswith("mode=") for w in words):
+            raise SystemExit("use smp=2..8 and either job=CPU:/path or user=preempt")
     release = os.environ.get("RTOS_KERNEL_RELEASE") == "1"
     if os.environ.get("NO_BUILD") != "1":
         cmd = [

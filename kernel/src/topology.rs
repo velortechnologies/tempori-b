@@ -146,3 +146,67 @@ fn affinity() {
     assert!(!admits(Dedicated, 3, None, 0));
     assert!(!admits(Dedicated, 3, Some(3), 1));
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Job<'a> {
+    pub cpu: usize,
+    pub local: usize,
+    pub path: &'a [u8],
+}
+pub const JOBS: usize = crate::ipc::IPC_MAX_TASKS;
+pub fn jobs<'a>(plan: &Plan, args: &'a [u8]) -> Result<[Option<Job<'a>>; JOBS], &'static str> {
+    let mut list = [None; JOBS];
+    let mut used = [0; MAX_CPUS];
+    for (i, s) in args
+        .split(|b| b.is_ascii_whitespace() || *b == 0)
+        .filter_map(|s| s.strip_prefix(b"job="))
+        .enumerate()
+    {
+        let [digit, b':', b'/', ..] = s else {
+            return Err("expected job=CPU:/path");
+        };
+        let cpu = number(core::slice::from_ref(digit))?;
+        if i >= JOBS
+            || cpu == 0
+            || cpu >= plan.count
+            || used[cpu] >= 2
+            || !admits(plan.roles[cpu], cpu, Some(cpu), used[cpu])
+        {
+            return Err("invalid job placement");
+        }
+        let path = &s[2..];
+        if path.len() > 255 || path.len() == 1 {
+            return Err("invalid job path");
+        }
+        used[cpu] += 1;
+        list[i] = Some(Job {
+            cpu,
+            local: used[cpu],
+            path,
+        });
+    }
+    Ok(list)
+}
+#[test]
+fn placements() {
+    let plan = parse(b"smp=4 isolated=2 dedicated=3").unwrap();
+    let list = jobs(&plan, b"job=2:/a job=3:/b job=2:/c").unwrap();
+    assert_eq!(
+        list[2],
+        Some(Job {
+            cpu: 2,
+            local: 2,
+            path: b"/c"
+        })
+    );
+    for args in [
+        "job=0:/x",
+        "job=4:/x",
+        "job=1:x",
+        "job=3:/a job=3:/b",
+        "job=2:/a job=2:/b job=2:/c",
+        "job=1:/a job=1:/b job=2:/c job=2:/d job=3:/e",
+    ] {
+        assert!(jobs(&plan, args.as_bytes()).is_err())
+    }
+}
