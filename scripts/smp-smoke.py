@@ -50,6 +50,11 @@ for cpus, policy, roles in [
                 (int(match[1]) == 1 and int(match[2]) == 0) if role == "dedicated" else (int(match[1]) >= 5 and int(match[2]) >= 3)
             ):
                 raise SystemExit(text[-1200:])
+            transfer = re.search(rf"smp: CPU0 <-> CPU{cpu} пі rounds=256 SGI=(\d+)", text)
+            if not transfer or ((int(transfer[1]) > 1) if role == "shared" else (int(transfer[1]) == 0)) is False:
+                raise SystemExit(text[-1200:])
+    if text.count("dedicated quiet=20ms ticks=0 deadline_irqs=1") != roles.count("dedicated"):
+        raise SystemExit(text[-1200:])
     print(f"{cpus} CPUs: roles, timer preemption and scheduler OK", flush=True)
 
 for args, marker in [

@@ -54,6 +54,8 @@ fn use_edf_sched() -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum ThreadState {
+    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    MailWait,
     Runnable,
     Sleeping,
 }
@@ -818,4 +820,26 @@ pub unsafe fn install_job(
     (*cpu).threads[i] = Thread::new(i as u8);
     (*cpu).threads[i].saved_sp = sp;
     true
+}
+
+// One mailbox consumer per secondary PE (job 1). Local IRQs are masked
+// during both the empty check in the SVC and the transition to sleep.
+#[cfg(all(board = "qemu_virt", feature = "smp"))]
+pub unsafe fn wait_mail(frame: *mut El1IrqFrame) {
+    sleep_until_current(frame, u64::MAX);
+    if (*local()).current != 1 {
+        (*local()).threads[1].state = ThreadState::MailWait;
+    }
+}
+
+#[cfg(all(board = "qemu_virt", feature = "smp"))]
+pub unsafe fn wake_mail() {
+    let t = addr_of_mut!((*local()).threads[1]);
+    if (*t).state == ThreadState::MailWait {
+        (*t).state = ThreadState::Runnable;
+        if (*local()).current == 0 && try_request_switch(0, 1) {
+            (*local()).current = 1;
+        }
+        arch_timer::rearm();
+    }
 }

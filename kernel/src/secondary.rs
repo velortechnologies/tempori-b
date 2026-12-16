@@ -12,6 +12,7 @@ use kernel::{
 
 #[repr(align(128))]
 struct Report {
+    waits: AtomicU64,
     ipis: AtomicU64,
     role: core::sync::atomic::AtomicU8,
     checked: core::sync::atomic::AtomicBool,
@@ -20,6 +21,7 @@ struct Report {
 }
 static REPORTS: [Report; MAX_CPUS] = [const {
     Report {
+        waits: AtomicU64::new(0),
         ipis: AtomicU64::new(0),
         role: core::sync::atomic::AtomicU8::new(0),
         checked: core::sync::atomic::AtomicBool::new(false),
@@ -59,7 +61,7 @@ extern "C" fn busy(id: usize) -> ! {
             park()
         }
         REPORTS[id].busy.store(1, Release);
-        park()
+        echo(id)
     }
     let mut last = 0;
     loop {
@@ -71,7 +73,7 @@ extern "C" fn busy(id: usize) -> ! {
             REPORTS[id].busy.store(irq, Release);
             last = irq;
             if REPORTS[id].checked.load(Acquire) {
-                crate::native::sleep_until(time::monotonic_ns() + 10_000_000);
+                echo(id);
             }
         }
         core::hint::spin_loop();
@@ -83,6 +85,10 @@ extern "C" fn sleeper(id: usize) -> ! {
         let deadline = time::monotonic_ns() + 2_000_000;
         crate::native::sleep_until(deadline);
         if !pinned(id) || time::monotonic_ns() < deadline {
+            park()
+        }
+        if REPORTS[id].checked.load(Acquire) {
+            crate::native::sleep_until(u64::MAX);
             park()
         }
         n += 1;
@@ -251,6 +257,7 @@ pub fn start(plan: &Plan) {
         }
     }
     check_ipi(plan);
+    check_mail(plan);
 }
 
 pub fn notify(cpu: usize) -> bool {
@@ -263,6 +270,9 @@ pub fn notify(cpu: usize) -> bool {
 pub fn on_mail() {
     let r = &REPORTS[sched::cpu_id()];
     r.ipis.fetch_add(1, Release);
+    unsafe {
+        sched::wake_mail();
+    }
 }
 fn check_ipi(plan: &Plan) {
     for id in 1..plan.count {
@@ -285,4 +295,133 @@ fn check_ipi(plan: &Plan) {
         }
     }
     uart::puts("smp: targeted SGI OK\n");
+}
+
+use crate::native::mail;
+use kernel::{
+    ipc::IpcError,
+    mail::{Packet, Slot},
+};
+static LANES: [[Slot; MAX_CPUS]; MAX_CPUS] =
+    [const { [const { Slot::empty() }; MAX_CPUS] }; MAX_CPUS];
+
+// Trusted EL1 only. The caller never supplies its own identity.
+pub unsafe fn mail_call(frame: *mut crate::El1IrqFrame) -> Result<(), IpcError> {
+    let me = sched::cpu_id();
+    let regs = unsafe { &mut (*frame).gpr };
+    let peer = regs[0] as usize;
+    if peer >= MAX_CPUS || peer == me || (peer != 0 && ONLINE[peer].load(Acquire) == 0) {
+        return Err(IpcError::NoSuchTask);
+    }
+    if regs[8] == mail::WAIT {
+        if REPORTS[me].role.load(Acquire) != 1 || sched::ipc_current_task().raw() != 1 {
+            return Err(IpcError::NoSuchTask);
+        }
+        if !LANES[peer][me].ready() {
+            unsafe {
+                sched::wait_mail(frame);
+                REPORTS[me].waits.fetch_add(1, Release);
+            }
+        }
+        return Ok(());
+    }
+    let p = regs[1] as *mut Packet;
+    if p.is_null() || !p.is_aligned() {
+        return Err(IpcError::BadPointer);
+    }
+    if regs[8] == mail::SEND {
+        LANES[me][peer].send(unsafe { &*p })?;
+        notify(peer);
+    } else {
+        unsafe {
+            p.write(LANES[peer][me].recv()?);
+        }
+    }
+    Ok(())
+}
+
+const ROUNDS: u64 = 256;
+fn echo(id: usize) -> ! {
+    let shared = REPORTS[id].role.load(Acquire) == 1;
+    let mut p = Packet::EMPTY;
+    for _ in 0..ROUNDS {
+        loop {
+            match mail::recv(0, &mut p) {
+                Ok(()) => break,
+                Err(IpcError::Empty) if shared => mail::wait(),
+                Err(IpcError::Empty) => core::hint::spin_loop(),
+                _ => park(),
+            }
+        }
+        if !pinned(id) {
+            park()
+        }
+        // Distinguish the return path from an echo of stale request data.
+        p.data[255] ^= id as u8;
+        if mail::send(0, &p).is_err() {
+            park()
+        }
+    }
+    // No workload after this bounded bring-up demo.
+    crate::native::sleep_until(u64::MAX);
+    park()
+}
+fn check_mail(plan: &Plan) {
+    let mut response = Packet::EMPTY;
+    for id in 1..plan.count {
+        let deadline = time::monotonic_ns() + 3_000_000_000;
+        if plan.roles[id] == Role::Shared {
+            while REPORTS[id].waits.load(Acquire) == 0 {
+                if time::monotonic_ns() >= deadline {
+                    uart::puts("smp: wait timeout\n");
+                    panic!()
+                }
+                core::hint::spin_loop();
+            }
+        }
+        for n in 0..ROUNDS {
+            let mut p = Packet {
+                len: 256,
+                data: [n as u8; 256],
+            };
+            p.data[..8].copy_from_slice(&n.to_le_bytes());
+            p.data[8..12].copy_from_slice("пі".as_bytes());
+            if mail::send(id, &p).is_err() {
+                uart::puts("smp: mail send failed\n");
+                panic!()
+            }
+            p.data[255] ^= id as u8;
+            loop {
+                match mail::recv(id, &mut response) {
+                    Ok(()) if response == p => break,
+                    Err(IpcError::Empty) if time::monotonic_ns() < deadline => {
+                        core::hint::spin_loop()
+                    }
+                    _ => {
+                        uart::puts("smp: mail timeout or mismatch CPU");
+                        uart::put_u64_decimal(id as u64);
+                        uart::puts("\n");
+                        panic!()
+                    }
+                }
+            }
+        }
+        let ipis = REPORTS[id].ipis.load(Acquire);
+        if (plan.roles[id] == Role::Shared && ipis <= 1)
+            || (plan.roles[id] != Role::Shared && ipis != 0)
+        {
+            panic!()
+        }
+        uart::puts("smp: CPU0 <-> CPU");
+        uart::put_u64_decimal(id as u64);
+        uart::puts(" ");
+        for &b in &response.data[8..12] {
+            uart::putb(b);
+        }
+        uart::puts(" rounds=");
+        uart::put_u64_decimal(ROUNDS);
+        uart::puts(" SGI=");
+        uart::put_u64_decimal(ipis);
+        uart::puts("\n");
+    }
 }

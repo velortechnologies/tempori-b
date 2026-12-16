@@ -11,6 +11,8 @@ mod elf_aarch64;
 pub use elf_aarch64::init_segment;
 mod fdt;
 pub mod ipc;
+#[cfg(any(test, feature = "smp"))]
+pub mod mail;
 mod mmio;
 pub mod ramfs;
 mod tar_ustar;

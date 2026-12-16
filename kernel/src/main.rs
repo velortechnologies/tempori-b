@@ -270,6 +270,12 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
                         irq_latency::irq_finish_record(exit_pct);
                     }
                 }
+                #[cfg(all(board = "qemu_virt", feature = "smp"))]
+                native::mail::SEND | native::mail::RECV | native::mail::WAIT => {
+                    (*frame).gpr[0] = secondary::mail_call(frame)
+                        .err()
+                        .map_or(0, kernel::ipc::IpcError::to_syscall_u64);
+                }
                 native::SEND => {
                     let ptr = (*frame).gpr[0] as *const kernel::ipc::Message;
                     let cur = sched::ipc_current_task();

@@ -46,3 +46,27 @@ pub fn ipc_user_recv(out: &mut Message, from: TaskId) -> Result<(), IpcError> {
         invoke(RECV, core::ptr::from_mut(out) as u64, u64::from(from.raw()))
     })
 }
+
+#[cfg(all(board = "qemu_virt", feature = "smp"))]
+pub mod mail {
+    use super::invoke;
+    use kernel::{ipc::IpcError, mail::Packet};
+    pub const SEND: u64 = 12;
+    pub const RECV: u64 = 13;
+    pub const WAIT: u64 = 14;
+    pub fn send(cpu: usize, p: &Packet) -> Result<(), IpcError> {
+        IpcError::from_syscall_u64(unsafe {
+            invoke(SEND, cpu as u64, core::ptr::from_ref(p) as u64)
+        })
+    }
+    pub fn recv(cpu: usize, p: &mut Packet) -> Result<(), IpcError> {
+        IpcError::from_syscall_u64(unsafe {
+            invoke(RECV, cpu as u64, core::ptr::from_mut(p) as u64)
+        })
+    }
+    pub fn wait() {
+        unsafe {
+            invoke(WAIT, 0, 0);
+        }
+    }
+}
