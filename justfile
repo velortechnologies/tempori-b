@@ -115,7 +115,7 @@ boot-debug *kernel_args:
 boot *kernel_args:
     RTOS_KERNEL_RELEASE=1 python3 scripts/qemu-boot.py {{ kernel_args }}
 
-# QEMU virt only: check CPU1 startup, mailbox, and single-CPU fallback.
+# QEMU virt: probe, static CPU roles, timer preemption and affinity.
 test-smp:
     RTOS_BOARD=qemu-virt cargo build --locked --release -p kernel --target aarch64-unknown-none-softfloat
     python3 scripts/smp-smoke.py

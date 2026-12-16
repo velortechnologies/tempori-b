@@ -423,6 +423,16 @@ unsafe fn pick_edf(event: Event) -> Option<usize> {
 }
 
 unsafe fn pick_next_runnable(from: usize) -> usize {
+    // On secondary PEs idle is a fallback, not a time slice.
+    if cpu_id() != 0 {
+        for step in 1..=MAX_THREADS {
+            let j = (from + step) % MAX_THREADS;
+            if j != 0 && (*local()).threads[j].is_runnable() {
+                return j;
+            }
+        }
+        return 0;
+    }
     for step in 1..=MAX_THREADS {
         let j = (from + step) % MAX_THREADS;
         if (*local()).threads[j].is_runnable() {
@@ -772,4 +782,27 @@ pub extern "C" fn mmu_b_thread2_main() -> ! {
         uart::puts("\n");
         sleep_for_ns(1_000_000_000);
     }
+}
+
+/// Install jobs before enabling local IRQs. Each saved frame belongs to
+/// exactly one PE; neither task stacks nor run queues are shared.
+#[cfg(all(board = "qemu_virt", feature = "smp"))]
+pub unsafe fn install_job(
+    role: kernel::topology::Role,
+    pin: Option<usize>,
+    stack: *mut [u8; 8192],
+    entry: extern "C" fn(usize) -> !,
+) -> bool {
+    let cpu = local();
+    let Some(i) = (1..MAX_THREADS).find(|&i| (*cpu).threads[i].saved_sp == 0) else {
+        return false;
+    };
+    if !kernel::topology::admits(role, cpu_id(), pin, i - 1) {
+        return false;
+    }
+    let sp = push_synthetic_frame(stack.cast(), 8192, entry as *const () as usize);
+    (*(sp as *mut El1IrqFrame)).gpr[0] = cpu_id() as u64;
+    (*cpu).threads[i] = Thread::new(i as u8);
+    (*cpu).threads[i].saved_sp = sp;
+    true
 }

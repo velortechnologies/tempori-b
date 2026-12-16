@@ -87,3 +87,37 @@ For manual builds of mode=test-hard-realtime, test-hard-realtime-smoke
 or test-hard-realtime-ipc, pass --features rt-bench to cargo build.
 The QEMU boot and smoke scripts and the Pi 5 build helper select it
 automatically for these modes. Prebuilt images must already include it.
+
+### Static SMP (AArch64 QEMU virt, GICv3)
+
+    ./run smp=4 isolated=2 dedicated=3
+    ./run smp=8 isolated=2-4,6 dedicated=5,7 mode=test-scheduler
+    just test-smp
+
+The launcher passes the same CPU count to the DTB builder and QEMU. It
+enables Cargo feature `smp` for 2–8 CPUs. A normal ./run remains a one-CPU
+shell without secondary stacks. With explicit user=bsh, exit the early EL0
+shell with Ctrl+D before the schedulers start. smp=probe is the older
+two-PE mailbox test, not the scheduler mode.
+
+CPU0 owns the console, external interrupts and the existing IPC broker.
+The kernel accepts dense Aff0 IDs only. CPU0 stays shared. Duplicate,
+overlapping and out-of-range role assignments stop boot. Each secondary
+has a boot stack, an IRQ stack, two static job stacks, its own run queue,
+timer PPI and GIC redistributor. The SMP build reserves all seven sets
+regardless of the requested count. No migration or cross-CPU queue writes.
+
+* shared: accepts unbound or explicitly pinned jobs.
+* isolated: accepts only jobs pinned to this CPU.
+* dedicated: at most one explicitly pinned job, plus idle when it sleeps.
+
+The current jobs are **kernel test tasks**, not PLC programs. A busy task
+cannot yield during the startup check; the second task must wake, check
+its deadline and yield repeatedly. Dedicated rejects the second task.
+CPU0 verifies progress after all PEs are online. After verification the
+busy task sleeps between samples. A failed check halts boot; reset the
+guest rather than assuming a degraded configuration is safe.
+
+This is static placement, not temporal isolation: local periodic timer
+interrupts remain enabled. No IPI, cross-core IPC, EL0 scheduling, device
+passthrough or hardware RT guarantees yet. Pi 5 and ODROID remain UP.

@@ -16,7 +16,7 @@ selectors return -ENOSYS in x0 in the current EL1 handler.
 Only IPC uses the existing IpcError result codes in x0. Pointers are trusted
 kernel addresses; there is no EL0 pointer validation or Linux ABI yet.
 
-## CPU1 milestone
+## Legacy CPU1 mailbox probe
 
 Run `just test-smp` with QEMU virt, GICv3 and Cortex-A72. The probe is opt-in
 via `smp=probe`, independent of the usual `mode=`. The test uses two CPUs,
@@ -30,6 +30,10 @@ page tables. Its only work is 10,000 acquire/release mailbox exchanges
 with CPU0, after which it parks. This is not a throughput benchmark.
 Interrupts stay masked on CPU1. CPU0 runs the normal scheduler after the probe.
 
-Before scheduling tasks on CPU1: make current-task and switch records,
-IRQ stacks, timers and run queues per-CPU; synchronize the broker and
-logging ring across cores; then introduce remote wakeups via SGI.
+## Static SMP
+
+For `smp=N` use the static SMP section in the [README](../README.md).
+This is a separate PSCI entry point with per-PE TPIDR_EL1, IRQ stacks,
+run queues, GICv3 redistributors and CNTP. Unlike the probe, it keeps
+secondary CPUs running. Only CPU0 owns the broker and logging ring.
+Secondary EL1 SEND/RECV calls return ENOSYS until cross-core IPC exists.

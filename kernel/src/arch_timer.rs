@@ -105,7 +105,7 @@ pub fn uart_report_cntp_line(prefix: &[u8]) {
 }
 
 /// Continuation only (caller printed its own prefix) — hard-realtime phase-start on Pi5.
-#[cfg(board = "rpi5")]
+#[cfg(all(board = "rpi5", feature = "rt-bench"))]
 pub fn uart_report_cntp_continuation() {
     let (ctl, cval, pct) = read_cntp_triple();
     uart_put_cntp_suffix(ctl, cval, pct);

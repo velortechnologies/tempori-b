@@ -7,20 +7,77 @@ use core::sync::atomic::{
 };
 use kernel::{
     bsp::{mmu, uart},
-    topology::{MAX_CPUS, Plan},
+    topology::{MAX_CPUS, Plan, Role},
 };
+
+#[repr(align(128))]
+struct Report {
+    role: core::sync::atomic::AtomicU8,
+    checked: core::sync::atomic::AtomicBool,
+    busy: AtomicU64,
+    sleeper: AtomicU64,
+}
+static REPORTS: [Report; MAX_CPUS] = [const {
+    Report {
+        role: core::sync::atomic::AtomicU8::new(0),
+        checked: core::sync::atomic::AtomicBool::new(false),
+        busy: AtomicU64::new(0),
+        sleeper: AtomicU64::new(0),
+    }
+}; MAX_CPUS];
+
+fn pinned(id: usize) -> bool {
+    let mpidr: u64;
+    unsafe {
+        asm!("mrs {}, mpidr_el1",out(reg)mpidr,options(nostack));
+    }
+    sched::cpu_id() == id && mpidr & 0x00ff_00ff_ffff == id as u64
+}
+// CPU-bound worker: never calls yield. Publish once per timer interval.
+extern "C" fn busy(id: usize) -> ! {
+    let mut last = 0;
+    loop {
+        let irq = crate::intr_count::arch_timer_interrupt_count();
+        if irq != last {
+            if !pinned(id) {
+                park()
+            }
+            REPORTS[id].busy.store(irq, Release);
+            last = irq;
+            if REPORTS[id].checked.load(Acquire) {
+                crate::native::sleep_until(time::monotonic_ns() + 10_000_000);
+            }
+        }
+        core::hint::spin_loop();
+    }
+}
+extern "C" fn sleeper(id: usize) -> ! {
+    let mut n = 0;
+    loop {
+        let deadline = time::monotonic_ns() + 2_000_000;
+        crate::native::sleep_until(deadline);
+        if !pinned(id) || time::monotonic_ns() < deadline {
+            park()
+        }
+        n += 1;
+        REPORTS[id].sleeper.store(n, Release);
+        crate::native::yield_cpu();
+    }
+}
 
 static ONLINE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 #[repr(C, align(128))]
 struct Stacks {
     boot: [u8; 16384],
     irq: [u8; 8192],
+    jobs: [[u8; 8192]; 2],
 }
 #[unsafe(no_mangle)]
 static mut PE_STACKS: [Stacks; MAX_CPUS - 1] = [const {
     Stacks {
         boot: [0; 16384],
         irq: [0; 8192],
+        jobs: [[0; 8192]; 2],
     }
 }; MAX_CPUS - 1];
 global_asm!(r#"
@@ -56,20 +113,29 @@ extern "C" fn pe_rust(id: usize) -> ! {
         sched::bind(id, irq as usize);
         asm!("msr VBAR_EL1, {}","isb",in(reg)core::ptr::addr_of!(crate::vectors),options(nostack));
     }
+    let role = match REPORTS[id].role.load(Acquire) {
+        1 => Role::Shared,
+        2 => Role::Isolated,
+        3 => Role::Dedicated,
+        _ => park(),
+    };
     unsafe {
         sched::init_idle();
+        let jobs = core::ptr::addr_of_mut!(PE_STACKS[id - 1].jobs).cast::<[u8; 8192]>();
+        let placement = if role == Role::Shared { None } else { Some(id) };
+        if !sched::install_job(role, placement, jobs, busy) {
+            park()
+        }
+        if sched::install_job(role, Some(id), jobs.add(1), sleeper) != (role != Role::Dedicated) {
+            park()
+        }
     }
     kernel::bsp::gic::init_local(id);
     crate::arch_timer::rearm();
     unsafe {
         asm!("msr daifclr, #3", "isb", options(nostack));
     }
-    while crate::intr_count::arch_timer_interrupt_count() < 3 {
-        unsafe {
-            asm!("wfi", options(nostack));
-        }
-    }
-    ONLINE[id].store(crate::intr_count::arch_timer_interrupt_count(), Release);
+    ONLINE[id].store(1, Release);
     loop {
         unsafe {
             asm!("wfi", options(nostack));
@@ -84,6 +150,14 @@ fn park() -> ! {
 
 pub fn start(plan: &Plan) {
     for id in 1..plan.count {
+        REPORTS[id].role.store(
+            match plan.roles[id] {
+                Role::Shared => 1,
+                Role::Isolated => 2,
+                Role::Dedicated => 3,
+            },
+            Release,
+        );
         let status: u64;
         unsafe {
             asm!("dsb sy","hvc #0",
@@ -103,8 +177,48 @@ pub fn start(plan: &Plan) {
             }
             core::hint::spin_loop();
         }
-        uart::puts(" online timer_irqs=");
-        uart::put_u64_decimal(ONLINE[id].load(Acquire));
-        uart::puts("\n");
+        uart::puts(" online\n");
+    }
+    // Observe progress across all PEs after the last CPU_ON, not just
+    // individual boot acknowledgements. Only CPU0 writes the console.
+    let before = REPORTS
+        .each_ref()
+        .map(|r| (r.busy.load(Acquire), r.sleeper.load(Acquire)));
+    let deadline = time::monotonic_ns() + 2_000_000_000;
+    for id in 1..plan.count {
+        let r = &REPORTS[id];
+        let paired = plan.roles[id] != Role::Dedicated;
+        loop {
+            let ticks = r.busy.load(Acquire);
+            let wakes = r.sleeper.load(Acquire);
+            if ticks >= before[id].0 + 5
+                && (if paired {
+                    wakes >= before[id].1 + 3
+                } else {
+                    wakes == 0
+                })
+            {
+                uart::puts("smp: CPU");
+                uart::put_u64_decimal(id as u64);
+                uart::puts(" timer_irqs=");
+                uart::put_u64_decimal(ticks);
+                uart::puts(" wakes=");
+                uart::put_u64_decimal(wakes);
+                uart::puts(" affinity OK\n");
+                r.checked.store(true, Release);
+                break;
+            }
+            if time::monotonic_ns() > deadline {
+                uart::puts("smp: no progress CPU");
+                uart::put_u64_decimal(id as u64);
+                uart::puts(" timer_irqs=");
+                uart::put_u64_decimal(ticks);
+                uart::puts(" wakes=");
+                uart::put_u64_decimal(wakes);
+                uart::puts("\n");
+                panic!()
+            }
+            core::hint::spin_loop();
+        }
     }
 }

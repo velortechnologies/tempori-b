@@ -122,3 +122,27 @@ mod tests {
         }
     }
 }
+
+/// Static admission: an unbound task may be placed only on a shared PE.
+/// The idle context is not a job. Jobs never move after installation.
+pub fn admits(role: Role, cpu: usize, pin: Option<usize>, jobs: usize) -> bool {
+    if role == Role::Dedicated && jobs != 0 {
+        return false;
+    }
+    match pin {
+        Some(target) => target == cpu,
+        None => role == Role::Shared,
+    }
+}
+
+#[test]
+fn affinity() {
+    use Role::*;
+    assert!(admits(Shared, 1, None, 0));
+    assert!(!admits(Isolated, 2, None, 0));
+    assert!(admits(Isolated, 2, Some(2), 1));
+    assert!(!admits(Isolated, 2, Some(3), 0));
+    assert!(admits(Dedicated, 3, Some(3), 0));
+    assert!(!admits(Dedicated, 3, None, 0));
+    assert!(!admits(Dedicated, 3, Some(3), 1));
+}
