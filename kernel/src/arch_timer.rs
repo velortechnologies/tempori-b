@@ -62,8 +62,8 @@ pub fn rearm() {
         asm!(
             "msr CNTP_CTL_EL0, xzr",
             "msr CNTP_CVAL_EL0, {cval}",
-            "mov w0, #1",
-            "msr CNTP_CTL_EL0, x0",
+            "msr CNTP_CTL_EL0, {enable}",
+            enable = in(reg) 1u64,
             cval = in(reg) next_c,
             options(nostack),
         );

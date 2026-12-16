@@ -39,12 +39,8 @@ pub fn ns_interval_to_counter_ticks(delta_ns: u64, freq_hz: u64) -> u64 {
 /// Physical counter ticks → nanoseconds (floor).
 #[inline]
 pub fn counter_ticks_to_ns(ticks: u64, freq_hz: u64) -> u64 {
-    let f = freq_hz.max(1);
-    let hi = u128::from(ticks >> 32) * 1_000_000_000u128;
-    let lo = u128::from(ticks & 0xffff_ffff) * 1_000_000_000u128;
-    let num = hi + lo;
     #[allow(clippy::cast_possible_truncation)]
-    let ns = (num / u128::from(f)) as u64;
+    let ns = (u128::from(ticks) * 1_000_000_000 / u128::from(freq_hz.max(1))) as u64;
     ns
 }
 
@@ -55,12 +51,18 @@ pub fn monotonic_ns() -> u64 {
     if f == 0 {
         return 0;
     }
-    let c = counter();
-    // (c * 1_000_000_000) / f — do 128-bit mul to avoid overflow for large c.
-    let hi = u128::from(c >> 32) * 1_000_000_000u128;
-    let lo = u128::from(c & 0xffff_ffff) * 1_000_000_000u128;
-    let num = hi + lo;
-    #[allow(clippy::cast_possible_truncation)]
-    let ns = (num / u128::from(f)) as u64;
-    ns
+    counter_ticks_to_ns(counter(), f)
+}
+
+#[test]
+fn full_width_counter_at_24mhz() {
+    let edge = 1u64 << 32;
+    assert_eq!(counter_ticks_to_ns(edge - 1, 24_000_000), 178_956_970_625);
+    assert_eq!(counter_ticks_to_ns(edge, 24_000_000), 178_956_970_666);
+    assert_eq!(counter_ticks_to_ns(edge + 1, 24_000_000), 178_956_970_708);
+    assert_eq!(counter_ticks_to_ns(edge * 2, 24_000_000), 357_913_941_333);
+    assert_eq!(
+        counter_ticks_to_ns(24_000_000_000, 24_000_000),
+        1_000_000_000_000
+    );
 }

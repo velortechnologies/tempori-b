@@ -16,6 +16,9 @@ pub mod mail;
 mod mmio;
 pub mod ramfs;
 mod tar_ustar;
+#[cfg(test)]
+#[allow(dead_code)]
+mod time;
 pub mod topology;
 pub mod usermode1;
 

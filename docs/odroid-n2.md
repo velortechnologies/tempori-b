@@ -66,3 +66,21 @@ manual recovery. PASS six-core bring-up; FAIL 120 s soak. Next separate
 UART silence from CPU0 scheduler stalls with independent secondary
 heartbeat. Compare absolute counter and wall time across repeated boots.
 No claim of full physical IPC, EL0, isolation or long-run stability.
+
+## 2026-12-16: physical scheduler rollover retest
+
+The previous implementation added the low and high words instead of
+weighting the high word by 2^32. At 24 MHz monotonic time therefore went
+from 178956970625 ns to 41 ns. Convert the entire u64 via u128 instead.
+A time-only warm kexec reached ready at 20158.695711 s but emitted no
+A/B/T. Also remove an undeclared x0 write in CNTP rearm. The subsequent
+run used a fresh power cycle; the warm-start issue is not isolated.
+
+Jetson /root/tx-arm/bird16-time.log (second Temporis boot), 24 MHz,
+mode=test-scheduler, SMP, physical entry 0x01680000, Image SHA256
+64cafa67ed4f6f82352b3ff71d86e6249b175a2d1bedf4bff5e34d51d668a537.
+158 consecutive T samples, 52174..209178 ms, including 178177 -> 179177.
+One IRQ row at 172177 ms interleaved with A; other complete rows show
+progress on all six CPUs. Last captured counts: 57797 62844 62832 62824
+62816 62804. PASS 120 s scheduler and first low-word rollover, not a
+long-term RT qualification. Linux stays on SD; kexec test only.
