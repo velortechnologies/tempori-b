@@ -14,6 +14,7 @@ pub mod ipc;
 mod mmio;
 pub mod ramfs;
 mod tar_ustar;
+pub mod topology;
 pub mod usermode1;
 
 use core::sync::atomic::{AtomicU8, Ordering};
