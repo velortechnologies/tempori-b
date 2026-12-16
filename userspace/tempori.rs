@@ -115,7 +115,7 @@ pub mod heap {
 pub mod caps {
     use core::arch::asm;
     pub type Handle = u64;
-    fn invoke(op: u64, mut a: u64, mut b: u64, c: u64) -> Result<u64, u64> {
+    pub(super) fn invoke(op: u64, mut a: u64, mut b: u64, c: u64) -> Result<u64, u64> {
         unsafe {
             asm!("svc #26",in("x8")op,inlateout("x0")a,inlateout("x1")b,inlateout("x2")c=>_);
         }
@@ -145,5 +145,45 @@ pub mod caps {
     }
     pub fn control_recv(peer: u64) -> Result<u64, u64> {
         invoke(14, 0, peer, 0)
+    }
+}
+
+/// Bounded process pools; absolute monotonic deadlines in nanoseconds.
+pub mod process {
+    use super::caps::invoke;
+    pub type Pid = u64;
+    pub const FAULT: u64 = 1 << 32;
+    pub const KILLED: u64 = 2 << 32;
+    pub fn now() -> u64 {
+        super::call(26, 0, 0, 0, 0, 0) as u64
+    }
+    pub fn spawn_with_signal(path: &[u8], arg: u64, target: Pid) -> Result<Pid, u64> {
+        let mut a = path.as_ptr() as u64;
+        let mut b = path.len() as u64;
+        unsafe {
+            core::arch::asm!("svc #26",in("x8")50u64,inlateout("x0")a,inlateout("x1")b,in("x2")arg,in("x3")target);
+        }
+        if b == 0 { Ok(a) } else { Err(b) }
+    }
+    pub fn spawn(path: &[u8], arg: u64) -> Result<Pid, u64> {
+        spawn_with_signal(path, arg, 0)
+    }
+    pub fn kill(pid: Pid) -> Result<(), u64> {
+        invoke(51, pid, 0, 0).map(|_| ())
+    }
+    pub fn wait(pid: Pid, end: u64) -> Result<u64, u64> {
+        invoke(52, pid, end, 0)
+    }
+    pub fn signal(pid: Pid, bits: u64) -> Result<(), u64> {
+        invoke(53, pid, bits, 0).map(|_| ())
+    }
+    pub fn wait_signal(mask: u64, end: u64) -> Result<u64, u64> {
+        invoke(54, mask, end, 0)
+    }
+    pub fn poll_signal(mask: u64) -> Result<u64, u64> {
+        wait_signal(mask, 0)
+    }
+    pub fn pid() -> Result<Pid, u64> {
+        invoke(55, 0, 0, 0)
     }
 }

@@ -31,7 +31,7 @@ try:
     cases = [
         (b"ls", b"bin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
         (b"ls /bin", b"bsh\r\nls\r\nenv\r\ncat\r\n"),
-        (b"ls /sbin", b"init\r\ncapd\r\n"),
+        (b"ls /sbin", b"init\r\ncapd\r\nprocd\r\n"),
         (b"ls /etx\x7fc", b"hostname\r\n"),
         (b"ls /dev", b""),
         (b"ls /missing", b"ls: no such directory\r\n"),
@@ -47,7 +47,7 @@ try:
         (b"/bin/ls /etc", b"hostname\r\n"),
         (b"/bin/env", b"BIRD=Pi\r\n"),
         (b"PATH=/missing:/bin", b""),
-        (b"ls /sbin", b"init\r\ncapd\r\n"),
+        (b"ls /sbin", b"init\r\ncapd\r\nprocd\r\n"),
         (b"9BAD=no", b"bsh: invalid name\r\n"),
         (b"EMPTY=", b""),
         (b"/etc/hostname", b"bsh: not executable\r\n"),

@@ -65,8 +65,14 @@ el0_sync_vector:
     ldp x18,x30,[sp,#144]
     add sp,sp,#176
     eret
+// Both paths have the saved enter_init frame at SP_EL1 after trap unwind.
+.global killed_job
+killed_job:
+    mov x0,#4
+    b restore_init
 init_done:
     add sp,sp,#176
+restore_init:
     ldp x2,x3,[sp,#96]
     msr sp_el0,x2
     ldp x21,x22,[sp,#16]

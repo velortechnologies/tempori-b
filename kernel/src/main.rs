@@ -96,6 +96,12 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
         return;
     }
     #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    if unsafe { (*_frame).spsr_el1 } & 15 == 0
+        && (id == PPI_ARCH_TIMER || id == kernel::bsp::gic::MAIL_SGI)
+    {
+        secondary::kill_on_irq(unsafe { &mut *_frame });
+    }
+    #[cfg(all(board = "qemu_virt", feature = "smp"))]
     if id == kernel::bsp::gic::MAIL_SGI {
         secondary::on_mail();
     }
@@ -492,6 +498,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                                 | b"user=cycle"
                                 | b"user=load"
                                 | b"user=heap"
+                                | b"user=proc"
                                 | b"user=caps"
                                 | b"user=heap-fault"
                         )

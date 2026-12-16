@@ -171,3 +171,7 @@ Run `just test-mm` or `./run smp=3 user=heap` on the QEMU development host.
 ### IPC capabilities
 
 See [capd and the scheduled ABI](docs/caps.md). Run `./run smp=3 user=caps`.
+
+### Process pools
+
+See [lifecycle and native signals](docs/process.md). Run `./run smp=3 user=proc`.

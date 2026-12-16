@@ -413,12 +413,18 @@ mod jobs {
     static ROOTS: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
     static ENTRY: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
 
-    // Called by CPU0 only, before CPU_ON; slots are never reused during SMP jobs.
+    // Called by CPU0 only, before CPU_ON; the pinned runner may reload after full teardown.
     pub unsafe fn prepare_job(i: usize, image: &[u8], args: &[u8; 256]) {
         let slot = unsafe { Slot::new(i) }.expect("job tables");
         let entry = unsafe { prepare(slot, image, args, &[0; 256]) }.expect("job ELF");
         ROOTS[i].store(slot.root, Release);
         ENTRY[i].store(entry, Release);
+    }
+    // Runner owns this dormant address space; run_job flushed the previous ASID.
+    pub unsafe fn reload_job(i: usize, image: &[u8], args: &[u8; 256]) {
+        let entry = unsafe { prepare(job_slot(i), image, args, &[0; 256]) }
+            .expect("validated initrd image");
+        ENTRY[i].store(entry, Release)
     }
     fn job_slot(i: usize) -> Slot {
         unsafe {
@@ -489,7 +495,11 @@ mod jobs {
             let tagged = root | tag;
             crate::sched::current_root(tagged);
             asm!("dsb ishst","msr ttbr0_el1, {}","isb",in(reg)tagged,options(nostack));
-            let result = enter_init(entry, aspace::USER_TEST_LIMIT - 512, ptr::null());
+            let result = if crate::secondary::process::stopping(i) {
+                4
+            } else {
+                enter_init(entry, aspace::USER_TEST_LIMIT - 512, ptr::null())
+            };
             crate::sched::current_root(0);
             for k in 0..N {
                 shrink(i, k);

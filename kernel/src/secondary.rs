@@ -1,5 +1,16 @@
 //! QEMU virt only: dense Aff0 CPU IDs, PSCI via HVC, no hotplug.
+pub(crate) mod process;
 use crate::{sched, time};
+pub fn kill_on_irq(f: &mut crate::El1IrqFrame) {
+    if sched::cpu_id() != 0 && process::enabled() && process::stopping(current()) {
+        unsafe extern "C" {
+            fn killed_job();
+        }
+        // Return to the fixed kernel continuation on the original EL1 stack.
+        f.elr_el1 = killed_job as *const () as u64;
+        f.spsr_el1 = 0x3c5;
+    }
+}
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{
     AtomicU64,
@@ -482,6 +493,10 @@ pub unsafe fn prepare_jobs(
         Some(b"user=local") => (5, b"job=1:/sbin/init job=1:/sbin/init"),
         Some(b"user=contract") => (7, b"job=1:/sbin/init job=2:/sbin/init"),
         Some(b"user=donate") => (8, b"job=1:/sbin/init job=2:/sbin/init job=2:/sbin/init"),
+        Some(b"user=proc") => (
+            14,
+            b"job=1:/sbin/procd job=2:/sbin/pltest job=1:/sbin/pltest",
+        ),
         Some(b"user=caps") => (
             13,
             b"job=1:/sbin/capd job=2:/sbin/captest job=1:/sbin/captest",
@@ -510,7 +525,20 @@ pub unsafe fn prepare_jobs(
     } else {
         Policy::default()
     };
-    if demo == 13 {
+    let pool = demo == 14
+        || (demo == 0
+            && boot
+                .split(|b| b.is_ascii_whitespace())
+                .any(|w| w == b"procroot=0"));
+    if pool {
+        assert!(
+            list.iter()
+                .flatten()
+                .all(|j| plan.roles[j.cpu] == Role::Shared)
+        );
+        assert!(policy.send | policy.cancel | policy.observe | policy.priorities == 0);
+        process::boot(count);
+    } else if demo == 13 {
         policy = Policy::parse(b"grant=0:1 grant=1:0 grant=2:1", count).unwrap();
         CAPS.bootstrap(0);
     } else if demo == 7 {
@@ -532,7 +560,8 @@ pub unsafe fn prepare_jobs(
             policy.send |= bit(i, i ^ 1);
         }
     }
-    if demo == 0
+    if !pool
+        && demo == 0
         && boot
             .split(|b| b.is_ascii_whitespace())
             .any(|w| w == b"caproot=0")
@@ -552,9 +581,17 @@ pub unsafe fn prepare_jobs(
             block[2] = demo as u8;
         } else {
             block[..j.path.len()].copy_from_slice(j.path);
+            if pool && i == 0 {
+                let path = list[1].unwrap().path;
+                block.fill(0);
+                block[..path.len()].copy_from_slice(path);
+            }
         }
         unsafe {
             crate::el0::prepare_job(i, image, &block);
+            if pool && i != 0 {
+                process::register(i, j.path, image);
+            }
         }
         ROUTE[i].store((j.cpu * 4 + j.local) as u64, Release);
         uart::puts("smp: TaskId=");
@@ -588,9 +625,15 @@ fn run_assigned(cpu: usize, local: usize) {
     if matches!(DEMO.load(Acquire), 11 | 12) {
         crate::heap::smoke();
     }
+    if process::enabled() && i != 0 {
+        return process::runner(i);
+    }
     let status = unsafe { crate::el0::run_job(i) };
     CAPS.exit(i);
     RESULTS[i].store(status, Release);
+    if process::enabled() {
+        process::shutdown()
+    }
     for cpu in 1..MAX_CPUS {
         if ROUTE.iter().any(|r| r.load(Acquire) / 4 == cpu as u64) {
             notify(cpu);
@@ -700,6 +743,9 @@ pub fn can_wake(local: usize, source: Option<TaskId>) -> bool {
     };
     let src = t.raw() as usize;
     let dst = assigned(sched::cpu_id(), local).unwrap();
+    if process::enabled() {
+        return process::ready(dst, src);
+    }
     GRAPH.cancelled(dst) || RESULTS[src].load(Acquire) != 0 || BOXES[src][dst].ready()
 }
 // Only register values cross the EL0 boundary. Caller identity is never supplied by EL0.
@@ -707,6 +753,9 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     let i = current();
     if cfg!(debug_assertions) || DEMO.load(Acquire) != 0 {
         assert_asid(i);
+    }
+    if process::stopping(i) {
+        return 4;
     }
     if regs[8] == 5 && esr >> 26 == 0x15 && esr & 0xffff == crate::native::GATE {
         regs[0] = crate::el0::job_write(i, regs[0], regs[1]);
@@ -727,17 +776,36 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     if esr & 0xffff != crate::native::GATE {
         return 3;
     }
+    if process::enabled() && matches!(regs[8],12..=14|18..=25|40..=44) {
+        regs[0] = 0;
+        regs[1] = DENIED;
+        return 0;
+    }
     regs[0] = match regs[8] {
+        50..=55 => match process::invoke(i, regs[8], regs[0], regs[1], regs[2], regs[3]) {
+            Ok(v) => {
+                regs[1] = 0;
+                v
+            }
+            Err(e) => {
+                regs[1] = e;
+                0
+            }
+        },
         6 => {
             EXIT_CODE[i].store(regs[0], Release);
-            if regs[0] != 0 && DEMO.load(Acquire) != 0 {
+            if regs[0] != 0 && DEMO.load(Acquire) != 0 && (!process::enabled() || i == 0) {
                 uart::puts("job exit ");
                 uart::put_u64_decimal(i as u64);
                 uart::puts(" code ");
                 uart::put_u64_decimal(regs[0]);
                 uart::puts("\n");
             }
-            return if regs[0] == 0 { 1 } else { 3 };
+            return if regs[0] == 0 || (process::enabled() && i != 0) {
+                1
+            } else {
+                3
+            };
         }
         16 if DEMO.load(Acquire) != 0 => TICKS[0].load(Acquire),
         40..=44 => {
@@ -894,7 +962,7 @@ fn assert_asid(i: usize) {
 }
 fn verify_pair() {
     let deadline = time::monotonic_ns()
-        + if DEMO.load(Acquire) == 10 {
+        + if matches!(DEMO.load(Acquire), 10 | 14) {
             25_000_000_000
         } else {
             5_000_000_000
@@ -912,6 +980,15 @@ fn verify_pair() {
         return;
     }
     let mode = DEMO.load(Acquire);
+    if mode == 14 {
+        while RESULTS[0].load(Acquire) == 0 {
+            assert!(time::monotonic_ns() < deadline)
+        }
+        assert_eq!(RESULTS[0].load(Acquire), 1);
+        assert_eq!(crate::ram::free(), crate::ram::initial());
+        uart::puts("proc: lifecycle OK\n");
+        return;
+    }
     if mode == 13 {
         for result in RESULTS.iter().take(3) {
             while result.load(Acquire) == 0 {

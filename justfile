@@ -142,3 +142,7 @@ test-mm:
 test-caps:
     cargo test --locked -p kernel caps::
     python3 scripts/caps-smoke.py
+
+# Process pool lifecycle, kill, native notifications and slot reuse.
+test-process:
+    python3 scripts/process-smoke.py
