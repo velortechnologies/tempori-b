@@ -386,13 +386,20 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         if boot_mode == BootMode::Regular {
             kernel::bsp::uart::puts(NUCLEUS_PARATUS_ASCII);
             unsafe {
-                kernel::usermode1::probe_usermode1_from_dtb(dtb, |_image| {
+                kernel::usermode1::probe_usermode1_from_dtb(dtb, |_image, _fs| {
                     #[cfg(board = "qemu_virt")]
-                    if bootargs
-                        .split(|b| b.is_ascii_whitespace() || *b == 0)
-                        .any(|s| s == b"user=init")
-                    {
-                        el0::run(_image);
+                    for token in bootargs.split(|b| b.is_ascii_whitespace() || *b == 0) {
+                        let program = match token {
+                            b"user=init" => Some(_image),
+                            b"user=bsh" => _fs.read(b"/bin/bsh").ok(),
+                            _ => continue,
+                        };
+                        if let Some(elf) = program {
+                            el0::run(elf, _fs);
+                        } else {
+                            kernel::bsp::uart::puts("el0: missing /bin/bsh\n");
+                        }
+                        break;
                     }
                 });
             }

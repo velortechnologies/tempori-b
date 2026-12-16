@@ -2,12 +2,14 @@
 .global enter_init
 enter_init:
     // Preserve the kernel call frame on SP_EL1, never the EL0 stack.
-    stp x19,x20,[sp,#-112]!
+    stp x19,x20,[sp,#-128]!
     stp x21,x22,[sp,#16]
     stp x23,x24,[sp,#32]
     stp x25,x26,[sp,#48]
     stp x27,x28,[sp,#64]
     stp x29,x30,[sp,#80]
+    // Keep the RAMFS context on the private EL1 stack across eret.
+    str x2,[sp,#112]
     mrs x2, sp_el0
     mrs x3, daif
     stp x2,x3,[sp,#96]
@@ -35,6 +37,7 @@ el0_sync_vector:
     stp x18,x30,[sp,#144]
     mov x0,sp
     mrs x1,esr_el1
+    ldr x2,[sp,#272] // 160-byte trap frame + 112
     bl dispatch_init
     cbnz x0,init_done
     ldp x0,x1,[sp]
@@ -58,6 +61,6 @@ init_done:
     ldp x25,x26,[sp,#48]
     ldp x27,x28,[sp,#64]
     ldp x29,x30,[sp,#80]
-    ldp x19,x20,[sp],#112
+    ldp x19,x20,[sp],#128
     msr daif,x3
     ret

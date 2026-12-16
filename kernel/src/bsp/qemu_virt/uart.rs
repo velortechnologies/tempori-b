@@ -45,3 +45,11 @@ pub fn put_u64_decimal(mut n: u64) {
         putb(*b);
     }
 }
+
+/// Polled boot console only. RXFE is high while the receive FIFO is empty.
+pub fn read_byte() -> u8 {
+    while crate::mmio::read32(PL011_BASE + pl011::UARTFR) & (1 << 4) != 0 {
+        core::hint::spin_loop();
+    }
+    crate::mmio::read32(PL011_BASE + pl011::UARTDR) as u8
+}

@@ -20,7 +20,7 @@ def minimal_aarch64_elf64_exec() -> bytes:
     return bytes(b)
 
 
-def write_initrd_tar(path: str, init: bytes | None = None) -> None:
+def write_initrd_tar(path: str, init: bytes | None = None, bsh: bytes | None = None) -> None:
     """Write an uncompressed ustar containing `sbin/init` (→ `/sbin/init`) with a tiny valid ELF."""
     elf = minimal_aarch64_elf64_exec() if init is None else init
     bio = io.BytesIO()
@@ -30,6 +30,11 @@ def write_initrd_tar(path: str, init: bytes | None = None) -> None:
             folder.type = tarfile.DIRTYPE
             folder.mode = 0o755
             tf.addfile(folder)
+        if bsh is not None:
+            shell = tarfile.TarInfo("bin/bsh")
+            shell.mode = 0o755
+            shell.size = len(bsh)
+            tf.addfile(shell, io.BytesIO(bsh))
         hostname = b"tempori-b\n"
         config = tarfile.TarInfo("etc/hostname")
         config.size = len(hostname)

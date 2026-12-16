@@ -37,8 +37,21 @@ just test                     # adds QEMU smoke when QEMU is available
 
 ### ki-dev console (AArch64 via QEMU TCG on x86_64)
 
-Run `./run` for the EL0 init greeting or `./run mode=test-scheduler` for
+Run `./run` for Bird Shell, `./run user=init` for the EL0 init greeting or `./run mode=test-scheduler` for
 continuous A/B/T output. Exit with Ctrl+A, then x. From a root session use
 `runuser -u kira -- /src/tempori-b/run` to drop privileges before running
 checkout code. The launcher also drops privileges when invoked as root.
 No hardware KVM acceleration for this cross-architecture guest.
+
+### Bird Shell (QEMU virt, EL0 prototype)
+
+The launcher packs both Rust ELFs in RAMFS and directly starts /bin/bsh
+instead of /sbin/init by default. Try `ls`, `ls /bin`, `ls /etc`, or
+`ls /sbin`. Backspace edits a line; Ctrl+D on an empty line returns to
+kernel boot, not the host. Exit QEMU with Ctrl+A then x.
+
+This is still the single trusted, non-preemptible boot path. Input polls
+the PL011 before scheduler startup. Native SVC 26 adds x8=7 (one input byte)
+and x8=8 (directory entry: x0/x1 path, x2 index, x3/x4 stack buffer).
+Result: name length with bit 16 marking a directory, 0 at EOF, or negative
+errno. Local bindings: userspace/tempori.rs. Run python3 scripts/bsh-smoke.py.
