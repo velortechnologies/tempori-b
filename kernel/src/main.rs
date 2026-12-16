@@ -395,7 +395,15 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                             _ => continue,
                         };
                         if let Some(elf) = program {
-                            el0::run(elf, _fs);
+                            el0::run(
+                                elf,
+                                _fs,
+                                if token == b"user=bsh" {
+                                    b"bsh"
+                                } else {
+                                    b"init"
+                                },
+                            );
                         } else {
                             kernel::bsp::uart::puts("el0: missing /bin/bsh\n");
                         }

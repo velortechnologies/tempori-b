@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import io
 import struct
 import tarfile
@@ -20,7 +21,7 @@ def minimal_aarch64_elf64_exec() -> bytes:
     return bytes(b)
 
 
-def write_initrd_tar(path: str, init: bytes | None = None, bsh: bytes | None = None) -> None:
+def write_initrd_tar(path: str, init: bytes | None = None, bindir: Path | None = None) -> None:
     """Write an uncompressed ustar containing `sbin/init` (→ `/sbin/init`) with a tiny valid ELF."""
     elf = minimal_aarch64_elf64_exec() if init is None else init
     bio = io.BytesIO()
@@ -30,11 +31,13 @@ def write_initrd_tar(path: str, init: bytes | None = None, bsh: bytes | None = N
             folder.type = tarfile.DIRTYPE
             folder.mode = 0o755
             tf.addfile(folder)
-        if bsh is not None:
-            shell = tarfile.TarInfo("bin/bsh")
-            shell.mode = 0o755
-            shell.size = len(bsh)
-            tf.addfile(shell, io.BytesIO(bsh))
+        if bindir is not None:
+            for name in ("bsh", "ls", "env"):
+                program = (bindir / name).read_bytes()
+                item = tarfile.TarInfo("bin/" + name)
+                item.mode = 0o755
+                item.size = len(program)
+                tf.addfile(item, io.BytesIO(program))
         hostname = b"tempori-b\n"
         config = tarfile.TarInfo("etc/hostname")
         config.size = len(hostname)

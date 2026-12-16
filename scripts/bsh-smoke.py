@@ -23,9 +23,9 @@ def expect(marker):
 
 try:
     expect(b"Bird Shell\r\nbsh> ")
-    for cmd, reply in [
+    cases = [
         (b"ls", b"bin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
-        (b"ls /bin", b"bsh\r\n"),
+        (b"ls /bin", b"bsh\r\nls\r\nenv\r\n"),
         (b"ls /sbin", b"init\r\n"),
         (b"ls /etx\x7fc", b"hostname\r\n"),
         (b"ls /dev", b""),
@@ -33,7 +33,28 @@ try:
         (b"ls /bin/bsh", b"ls: not a directory\r\n"),
         (b"ls /bin /etc", b"usage: ls [/path]\r\n"),
         (b"unknown", b"bsh: unknown command\r\n"),
-    ]:
+        (b"env", b"PATH=/bin\r\n"),
+        (b"BIRD=Kira", b""),
+        (b"env", b"PATH=/bin\r\nBIRD=Kira\r\n"),
+        (b"BIRD=Pi", b""),
+        (b"unset PATH", b""),
+        (b"ls", b"bsh: unknown command\r\n"),
+        (b"/bin/ls /etc", b"hostname\r\n"),
+        (b"/bin/env", b"BIRD=Pi\r\n"),
+        (b"PATH=/missing:/bin", b""),
+        (b"ls /sbin", b"init\r\n"),
+        (b"9BAD=no", b"bsh: invalid name\r\n"),
+        (b"EMPTY=", b""),
+        (b"/etc/hostname", b"bsh: not executable\r\n"),
+        (b"A=" + b"x"*240, b"bsh: environment full\r\n"),
+    ]
+    cases += [(b"ls /etc", b"hostname\r\n")] * 100
+    cases += [
+        (b"env", b"BIRD=Pi\r\nPATH=/missing:/bin\r\nEMPTY=\r\n"),
+        (b"unset BIRD", b""),
+        (b"env", b"PATH=/missing:/bin\r\nEMPTY=\r\n"),
+    ]
+    for cmd, reply in cases:
         p.stdin.write(cmd + b"\r")
         p.stdin.flush()
         output = expect(b"bsh> ")
@@ -42,7 +63,7 @@ try:
     p.stdin.write(b"\x04")
     p.stdin.flush()
     expect(b"] 0: ready")
-    print("bsh: 9 commands and Ctrl+D passed")
+    print(f"bsh: {len(cases)} commands and Ctrl+D passed")
 finally:
     if p.poll() is None:
         try:

@@ -55,3 +55,19 @@ the PL011 before scheduler startup. Native SVC 26 adds x8=7 (one input byte)
 and x8=8 (directory entry: x0/x1 path, x2 index, x3/x4 stack buffer).
 Result: name length with bit 16 marking a directory, 0 at EOF, or negative
 errno. Local bindings: userspace/tempori.rs. Run python3 scripts/bsh-smoke.py.
+
+### Environment and external commands
+
+The default RAMFS includes three independent EL0 binaries: /bin/bsh,
+/bin/ls and /bin/env. Try NAME=Bird, env, unset NAME, PATH=/missing:/bin,
+ls /bin, unset PATH, /bin/ls /etc, PATH=/bin. Assignments are exported
+automatically; no quoting, whitespace in values, or variable expansion yet.
+Only absolute search directories and absolute explicit paths are supported.
+Shell changes live for this session; every child inherits a private copy.
+
+Native SVC 26 operation 9 is synchronous spawn_wait: x0/x1 specify the
+absolute path and its byte length, x2 and x3 point to argv and environment
+blocks (256 bytes each, NUL-separated, zero-padded). At program entry x0
+points to both blocks consecutively above SP. Each program has one RX page
+and one RW/NX stack page. There is one reusable child slot, no recursive
+spawning, preemption, or general POSIX process model. Boot code is trusted.

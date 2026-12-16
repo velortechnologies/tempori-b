@@ -1,4 +1,4 @@
-//! One trusted, non-preemptible boot probe, before GIC/scheduler initialization.
+//! Trusted, synchronous boot programs before GIC/scheduler initialization.
 use crate::native;
 use core::{arch::asm, ptr};
 use kernel::bsp::{aspace, mmu, uart};
@@ -7,13 +7,37 @@ const BASE: u64 = aspace::USER_GIB4_BASE;
 const PAGE: usize = 4096;
 #[repr(align(4096))]
 struct Frame([u8; PAGE]);
-static mut CODE: Frame = Frame([0; PAGE]);
-static mut STACK: Frame = Frame([0; PAGE]);
+static mut CODE: [Frame; 2] = [const { Frame([0; PAGE]) }; 2];
+static mut STACK: [Frame; 2] = [const { Frame([0; PAGE]) }; 2];
+#[derive(Clone, Copy)]
+struct Slot {
+    code: *mut u8,
+    stack: *mut u8,
+    root: u64,
+}
+impl Slot {
+    unsafe fn new(i: usize) -> Option<Self> {
+        unsafe {
+            let code = ptr::addr_of_mut!(CODE[i].0).cast::<u8>();
+            let stack = ptr::addr_of_mut!(STACK[i].0).cast::<u8>();
+            Some(Self {
+                code,
+                stack,
+                root: aspace::init_root(code as u64, stack as u64)?,
+            })
+        }
+    }
+}
+struct Context<'a> {
+    fs: &'a RamFs<'a>,
+    slot: Slot,
+    child: Option<Slot>,
+}
 unsafe extern "C" {
     fn enter_init(pc: u64, sp: u64, fs: *const ()) -> u64;
 }
 
-fn copy_in(addr: u64, len: u64, dst: &mut [u8; 256]) -> Result<usize, u64> {
+fn copy_in(slot: Slot, addr: u64, len: u64, dst: &mut [u8; 256]) -> Result<usize, u64> {
     if len > 256 {
         return Err((-22i64) as u64);
     }
@@ -22,25 +46,20 @@ fn copy_in(addr: u64, len: u64, dst: &mut [u8; 256]) -> Result<usize, u64> {
         return Err((-14i64) as u64);
     }
     let page = match addr & !4095 {
-        BASE => ptr::addr_of!(CODE),
-        v if v == BASE + 3 * 4096 => ptr::addr_of!(STACK),
+        BASE => slot.code,
+        v if v == BASE + 3 * 4096 => slot.stack,
         _ => return Err((-14i64) as u64),
     };
     // Read via EL1's known identity alias only. Never dereference a caller VA.
     for (i, b) in dst[..len as usize].iter_mut().enumerate() {
-        *b = unsafe {
-            ptr::addr_of!((*page).0)
-                .cast::<u8>()
-                .add(offset + i)
-                .read_volatile()
-        };
+        *b = unsafe { page.add(offset + i).read_volatile() };
     }
     Ok(len as usize)
 }
 
-fn write(addr: u64, len: u64) -> u64 {
+fn write(slot: Slot, addr: u64, len: u64) -> u64 {
     let mut buf = [0; 256];
-    match copy_in(addr, len, &mut buf) {
+    match copy_in(slot, addr, len, &mut buf) {
         Ok(n) => {
             for &b in &buf[..n] {
                 uart::putb(b);
@@ -53,13 +72,13 @@ fn write(addr: u64, len: u64) -> u64 {
 
 // One child per call. Only stack memory is writable. Return byte count, zero
 // at EOF or negative errno. The bit 16 of the result marks a dir.
-fn readdir(fs: &RamFs<'_>, regs: &[u64; 20]) -> u64 {
+fn readdir(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
     let mut buf = [0; 256];
-    let len = match copy_in(regs[0], regs[1], &mut buf) {
+    let len = match copy_in(ctx.slot, regs[0], regs[1], &mut buf) {
         Ok(n) => n,
         Err(e) => return e,
     };
-    let mut entries = match fs.read_dir(&buf[..len]) {
+    let mut entries = match ctx.fs.read_dir(&buf[..len]) {
         Ok(it) => it,
         Err("ramfs: not a directory") => return (-20i64) as u64,
         Err(_) => return (-2i64) as u64,
@@ -82,7 +101,7 @@ fn readdir(fs: &RamFs<'_>, regs: &[u64; 20]) -> u64 {
     unsafe {
         ptr::copy_nonoverlapping(
             entry.name.as_ptr(),
-            ptr::addr_of_mut!(STACK).cast::<u8>().add(off as usize),
+            ctx.slot.stack.add(off as usize),
             entry.name.len(),
         );
     }
@@ -91,7 +110,7 @@ fn readdir(fs: &RamFs<'_>, regs: &[u64; 20]) -> u64 {
 
 // x19..x29 are preserved by AAPCS. Nonzero result unwinds to enter_init's caller.
 #[unsafe(no_mangle)]
-extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, fs: &RamFs<'_>) -> u64 {
+extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, ctx: &Context<'_>) -> u64 {
     if esr >> 26 != 0x15 {
         uart::puts("el0: exception ESR=");
         uart::put_u64_decimal(esr);
@@ -99,10 +118,11 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, fs: &RamFs<'_>) -> u
         return 2;
     }
     regs[0] = match (esr & 0xffff, regs[8]) {
-        (native::GATE, 5) => write(regs[0], regs[1]),
+        (native::GATE, 5) => write(ctx.slot, regs[0], regs[1]),
         (native::GATE, 6) => return if regs[0] == 0 { 1 } else { 3 },
         (native::GATE, 7) => u64::from(uart::read_byte()),
-        (native::GATE, 8) => readdir(fs, regs),
+        (native::GATE, 8) => readdir(ctx, regs),
+        (native::GATE, 9) => spawn_wait(ctx, regs),
         _ => native::ENOSYS,
     };
     0
@@ -114,23 +134,55 @@ unsafe fn install(root: u64) {
     }
 }
 
-/// # Safety
-/// Only once on CPU0 with interrupts masked, before scheduler initialization.
-pub unsafe fn run(image: &[u8], fs: &RamFs<'_>) {
-    let Ok((entry, bytes)) = kernel::init_segment(image) else {
-        uart::puts("el0: unsupported ELF\n");
-        return;
+// argv and env are separate NUL-delimited 256-byte blocks. No user pointer
+// survives the switch. A child cannot recursively consume another slot.
+fn spawn_wait(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
+    let Some(slot) = ctx.child else {
+        return (-11i64) as u64;
     };
-    let code = ptr::addr_of_mut!(CODE).cast::<u8>();
-    let stack = ptr::addr_of_mut!(STACK).cast::<u8>();
+    let mut path = [0u8; 256];
+    let mut args = [0u8; 256];
+    let mut env = [0u8; 256];
+    let len = match copy_in(ctx.slot, regs[0], regs[1], &mut path) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    if copy_in(ctx.slot, regs[2], 256, &mut args).is_err()
+        || copy_in(ctx.slot, regs[3], 256, &mut env).is_err()
+    {
+        return (-14i64) as u64;
+    }
+    if args[255] != 0 || env[255] != 0 || args[0] == 0 {
+        return (-22i64) as u64;
+    }
+    let Ok(image) = ctx.fs.read(&path[..len]) else {
+        return (-2i64) as u64;
+    };
+    let child = Context {
+        fs: ctx.fs,
+        slot,
+        child: None,
+    };
+    unsafe { launch(&child, image, &args, &env, ctx.slot.root) }
+}
+
+unsafe fn launch(
+    ctx: &Context<'_>,
+    image: &[u8],
+    args: &[u8; 256],
+    env: &[u8; 256],
+    restore: u64,
+) -> u64 {
+    let Ok((entry, bytes)) = kernel::init_segment(image) else {
+        return (-8i64) as u64;
+    };
+    let Slot { code, stack, root } = ctx.slot;
     unsafe {
-        let Some(root) = aspace::init_root(code as u64, stack as u64) else {
-            uart::puts("el0: no page tables\n");
-            return;
-        };
         ptr::write_bytes(code, 0, PAGE);
         ptr::write_bytes(stack, 0, PAGE);
         ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len());
+        ptr::copy_nonoverlapping(args.as_ptr(), stack.add(PAGE - 512), 256);
+        ptr::copy_nonoverlapping(env.as_ptr(), stack.add(PAGE - 256), 256);
         let ctr: u64;
         asm!("mrs {}, ctr_el0",out(reg)ctr);
         let line = 4usize << ((ctr >> 16) & 15);
@@ -139,12 +191,41 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>) {
         }
         asm!("dsb ish", "ic iallu", "dsb ish", "isb");
         install(root);
-        let status = enter_init(entry, aspace::USER_TEST_LIMIT, ptr::from_ref(fs).cast());
-        install(mmu::default_kernel_ttbr0());
-        uart::puts(match status {
-            1 => "el0: init exit 0\n",
-            2 => "el0: fault contained\n",
-            _ => "el0: init failed\n",
-        });
+        let status = enter_init(
+            entry,
+            aspace::USER_TEST_LIMIT - 512,
+            ptr::from_ref(ctx).cast(),
+        );
+        install(restore);
+        match status {
+            1 => 0,
+            2 => 139,
+            _ => 1,
+        }
     }
+}
+
+/// # Safety
+/// Only once on CPU0 with interrupts masked, before scheduler initialization.
+pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
+    let (Some(slot), Some(child)) = (unsafe { Slot::new(0) }, unsafe { Slot::new(1) }) else {
+        uart::puts("el0: no page tables\n");
+        return;
+    };
+    let ctx = Context {
+        fs,
+        slot,
+        child: Some(child),
+    };
+    let mut args = [0; 256];
+    args[..name.len()].copy_from_slice(name);
+    let mut env = [0; 256];
+    let defaults = b"PATH=/bin\0";
+    env[..defaults.len()].copy_from_slice(defaults);
+    let status = unsafe { launch(&ctx, image, &args, &env, mmu::default_kernel_ttbr0()) };
+    uart::puts(match status {
+        0 => "el0: init exit 0\n",
+        139 => "el0: fault contained\n",
+        _ => "el0: init failed\n",
+    });
 }

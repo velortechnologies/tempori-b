@@ -5,57 +5,114 @@
 mod tempori;
 use tempori::{exit, write};
 
-fn ls(path: &[u8]) {
-    let mut name = [0u8; 256];
-    for index in 0..64 {
-        let result = tempori::read_dir(path, index, &mut name);
-        match result {
-            0 => break,
-            -20 => {
-                write(b"ls: not a directory\r\n");
-                return;
-            }
-            -2 => {
-                write(b"ls: no such directory\r\n");
-                return;
-            }
-            n if n < 0 => {
-                write(b"ls: read error\r\n");
-                return;
-            }
-            _ => {}
-        }
-        let bytes = &mut name[..(result as usize & 0xffff)];
-        for b in bytes.iter_mut() {
-            if !b.is_ascii_graphic() {
-                *b = b'?';
-            }
-        }
-        write(bytes);
-        if result & 0x10000 != 0 {
-            write(b"/");
-        }
-        write(b"\r\n");
+use tempori::{getenv, spawn_wait, strings};
+
+fn append(block: &mut [u8; 256], used: &mut usize, s: &[u8]) -> bool {
+    let end = *used + s.len();
+    if end >= block.len() {
+        return false;
     }
+    block[*used..end].copy_from_slice(s);
+    *used = end + 1;
+    true
 }
-fn execute(line: &[u8]) {
-    let mut args = line
+
+fn update(env: &mut [u8; 256], key: &[u8], assignment: Option<&[u8]>) {
+    if key.is_empty()
+        || key[0].is_ascii_digit()
+        || !key.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    {
+        write(b"bsh: invalid name\r\n");
+        return;
+    }
+    let mut next = [0; 256];
+    let mut used = 0;
+    for entry in strings(env) {
+        if !entry.strip_prefix(key).is_some_and(|s| s.starts_with(b"=")) {
+            append(&mut next, &mut used, entry);
+        }
+    }
+    if let Some(item) = assignment {
+        if !append(&mut next, &mut used, item) {
+            write(b"bsh: environment full\r\n");
+            return;
+        }
+    }
+    *env = next;
+}
+
+fn search(cmd: &[u8], args: &[u8; 256], env: &[u8; 256]) -> i64 {
+    if cmd.contains(&b'/') {
+        return if cmd.starts_with(b"/") {
+            spawn_wait(cmd, args, env)
+        } else {
+            -2
+        };
+    }
+    let Some(path) = getenv(env, b"PATH") else {
+        return -2;
+    };
+    let mut buf = [0; 256];
+    for dir in path.split(|&b| b == b':') {
+        if !dir.starts_with(b"/") {
+            continue;
+        }
+        let n = dir.len();
+        let end = n + 1 + cmd.len();
+        if end > buf.len() {
+            continue;
+        }
+        buf[..n].copy_from_slice(dir);
+        buf[n] = b'/';
+        buf[n + 1..end].copy_from_slice(cmd);
+        let rc = spawn_wait(&buf[..end], args, env);
+        if rc != -2 {
+            return rc;
+        }
+    }
+    -2
+}
+fn execute(line: &[u8], env: &mut [u8; 256]) {
+    let mut words = line
         .split(|b| b.is_ascii_whitespace())
         .filter(|s| !s.is_empty());
-    let Some(cmd) = args.next() else { return };
-    if cmd != b"ls" {
-        write(b"bsh: unknown command\r\n");
+    let Some(cmd) = words.next() else { return };
+    if cmd == b"unset" {
+        let key = words.next().unwrap_or(b"");
+        if words.next().is_some() {
+            write(b"usage: unset NAME\r\n");
+            return;
+        }
+        update(env, key, None);
         return;
     }
-    let path = args.next().unwrap_or(b"/");
-    if args.next().is_some() || !path.starts_with(b"/") {
-        write(b"usage: ls [/path]\r\n");
+    if let Some(i) = cmd.iter().position(|&b| b == b'=') {
+        if words.next().is_some() {
+            write(b"usage: NAME=value\r\n");
+            return;
+        }
+        update(env, &cmd[..i], Some(cmd));
         return;
     }
-    ls(path);
+    let mut args = [0; 256];
+    let mut used = 0;
+    for word in core::iter::once(cmd).chain(words) {
+        if !append(&mut args, &mut used, word) {
+            write(b"bsh: argv too long\r\n");
+            return;
+        }
+    }
+    match search(cmd, &args, env) {
+        -2 => write(b"bsh: unknown command\r\n"),
+        -8 => write(b"bsh: not executable\r\n"),
+        -11 => write(b"bsh: child slot busy\r\n"),
+        139 => write(b"bsh: child fault\r\n"),
+        n if n < 0 => write(b"bsh: launch failed\r\n"),
+        _ => {}
+    }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn _start(start: &mut tempori::Start) -> ! {
     write(b"Bird Shell\r\n");
     let mut line = [0u8; 256];
     let mut cr = false;
@@ -73,7 +130,7 @@ pub extern "C" fn _start() -> ! {
                 b'\r' | b'\n' => {
                     cr = b == b'\r';
                     write(b"\r\n");
-                    execute(&line[..len]);
+                    execute(&line[..len], &mut start.env);
                     break;
                 }
                 4 if len == 0 => {

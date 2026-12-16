@@ -17,14 +17,15 @@ enter_init:
     msr sp_el0,x1
     mov x2,#0x3c0
     msr spsr_el1,x2
-    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30
+    mov x0,x1 // startup block above the initial SP
+    .irp n,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30
     mov x\n,xzr
     .endr
     eret
 
 .global el0_sync_vector
 el0_sync_vector:
-    sub sp,sp,#160
+    sub sp,sp,#176
     stp x0,x1,[sp]
     stp x2,x3,[sp,#16]
     stp x4,x5,[sp,#32]
@@ -35,11 +36,18 @@ el0_sync_vector:
     stp x14,x15,[sp,#112]
     stp x16,x17,[sp,#128]
     stp x18,x30,[sp,#144]
+    // A synchronous child may overwrite both exception-return registers.
+    mrs x0,elr_el1
+    mrs x1,spsr_el1
+    stp x0,x1,[sp,#160]
     mov x0,sp
     mrs x1,esr_el1
-    ldr x2,[sp,#272] // 160-byte trap frame + 112
+    ldr x2,[sp,#288] // 176-byte trap frame + 112
     bl dispatch_init
     cbnz x0,init_done
+    ldp x0,x1,[sp,#160]
+    msr elr_el1,x0
+    msr spsr_el1,x1
     ldp x0,x1,[sp]
     ldp x2,x3,[sp,#16]
     ldp x4,x5,[sp,#32]
@@ -50,10 +58,10 @@ el0_sync_vector:
     ldp x14,x15,[sp,#112]
     ldp x16,x17,[sp,#128]
     ldp x18,x30,[sp,#144]
-    add sp,sp,#160
+    add sp,sp,#176
     eret
 init_done:
-    add sp,sp,#160
+    add sp,sp,#176
     ldp x2,x3,[sp,#96]
     msr sp_el0,x2
     ldp x21,x22,[sp,#16]

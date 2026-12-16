@@ -12,12 +12,12 @@ fi
 export RTOS_BOARD=qemu-virt RTOS_KERNEL_RELEASE=1
 unset CARGO_TARGET_DIR
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/init" "$tmp/bsh"; rmdir "$tmp"' EXIT
-for app in init bsh; do
+trap 'rm -f "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env"; rmdir "$tmp"' EXIT
+for app in init bsh ls env; do
     rustc --edition 2024 --target aarch64-unknown-none-softfloat -C panic=abort -C opt-level=z -C lto=fat \
     -C link-arg=-Tuserspace/init/init.ld -C link-arg=-zmax-page-size=4096 userspace/"$app"/main.rs -o "$tmp/$app"
 done
-export TEMPORI_BSH="$tmp/bsh"
+export TEMPORI_BIN="$tmp"
 export TEMPORI_INIT="$tmp/init"
 if [ "$#" = 0 ]; then set -- user=bsh; fi
 echo 'Tempori-B | QEMU AArch64 | exit: Ctrl+A then X'
