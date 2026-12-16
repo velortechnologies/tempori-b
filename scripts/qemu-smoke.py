@@ -356,7 +356,13 @@ def main() -> int:
             if p is not None:
                 p.unlink(missing_ok=True)
 
+    with_bench = False
     for name, append, check, use_initrd in scenarios:
+        needs_bench = name.startswith("test-hard-realtime")
+        if needs_bench != with_bench:
+            flags = ["--features", "rt-bench"] if needs_bench else []
+            subprocess.run(cargo_cmd + flags, cwd=root, check=True)
+            with_bench = needs_bench
         timeout = scenario_timeout(default_timeout, name)
         text = run_capture(
             qemu,

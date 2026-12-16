@@ -9,6 +9,7 @@ mod arch_timer;
 mod asm;
 #[cfg(board = "qemu_virt")]
 mod el0;
+#[cfg(feature = "rt-bench")]
 mod hard_realtime;
 mod intr_count;
 mod irq_latency;

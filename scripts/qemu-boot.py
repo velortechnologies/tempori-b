@@ -54,6 +54,8 @@ def main() -> int:
         ]
         if release:
             cmd.append("--release")
+        if any(arg.startswith("mode=test-hard-realtime") for arg in " ".join(sys.argv[1:]).split()):
+            cmd.extend(["--features", "rt-bench"])
         subprocess.run(cmd, cwd=root, check=True)
 
     elf = kernel_elf(root, release=release)

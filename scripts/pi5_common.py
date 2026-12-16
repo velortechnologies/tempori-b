@@ -599,6 +599,10 @@ def maybe_build_rpi5(root: Path) -> None:
         cmd.append("--release")
     if os.environ.get("PI5_PROBE_BUILD") == "1":
         cmd.extend(["--features", "pi5-probe"])
+    elif (env.get("PI5_CMDLINE_MODE", "").strip().startswith("test-hard-realtime")
+          or env.get("PI5_EXPECT_TEST_HARD_REALTIME_SMOKE") == "1"
+          or env.get("PI5_EXPECT_TEST_HARD_REALTIME_IPC") == "1"):
+        cmd.extend(["--features", "rt-bench"])
     subprocess.run(cmd, cwd=root, check=True, env=env)
 
 

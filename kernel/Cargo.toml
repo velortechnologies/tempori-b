@@ -5,6 +5,8 @@ edition = "2024"
 
 [features]
 default = []
+# Latency harness and 100,000 u64 samples.
+rt-bench = []
 # Pi 5 only: minimal UART spam loop for first-byte-on-wire bring-up (see `docs/pi5.md`).
 pi5-probe = []
 

@@ -79,3 +79,11 @@ Each child inherits its own working directory index, independent of env.
 SVC 26 operations 10 (chdir) and 11 (read_at) take path pointer/length
 in x0/x1. read_at takes offset, writable stack buffer and capacity in
 x2..x4 and returns at most 256 bytes per call, zero at EOF or negative errno.
+
+### Optional RT benchmarks
+
+Default builds omit the latency harness and its 100,000-sample buffer.
+For manual builds of mode=test-hard-realtime, test-hard-realtime-smoke
+or test-hard-realtime-ipc, pass --features rt-bench to cargo build.
+The QEMU boot and smoke scripts and the Pi 5 build helper select it
+automatically for these modes. Prebuilt images must already include it.

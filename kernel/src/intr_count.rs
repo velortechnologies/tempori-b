@@ -23,6 +23,7 @@ impl VolatileIntrCounter {
 static ARCH_TIMER_INTR_COUNT: VolatileIntrCounter = VolatileIntrCounter::new();
 
 #[inline]
+#[cfg(feature = "rt-bench")]
 pub fn reset_arch_timer_intr_count() {
     unsafe {
         write_volatile(ARCH_TIMER_INTR_COUNT.ptr(), 0);

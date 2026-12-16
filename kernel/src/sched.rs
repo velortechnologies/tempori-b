@@ -21,6 +21,7 @@ use crate::native::{ipc_user_recv, ipc_user_send};
 
 use crate::El1IrqFrame;
 use crate::arch_timer;
+#[cfg(feature = "rt-bench")]
 use crate::hard_realtime;
 use crate::logging;
 use crate::time;
@@ -172,6 +173,7 @@ pub fn earliest_sleep_deadline_ns() -> Option<u64> {
 /// Call from the benchmark driver (thread 1) between phases, not while threads 2/3 are executing
 /// this driver's stack assumptions — stage-0 is cooperative enough if the driver runs alone after
 /// parking (idle phase: storm threads are parked before they were ever run).
+#[cfg(feature = "rt-bench")]
 pub unsafe fn rt_set_yield_storm_active(active: bool) {
     if active {
         THREADS[2].state = ThreadState::Runnable;
@@ -280,33 +282,40 @@ pub unsafe fn init(boot_mode: BootMode) {
         THREADS[3].wake_at = u64::MAX;
     } else if matches!(
         boot_mode,
-        BootMode::TestHardRealtimeSmoke | BootMode::TestHardRealtime
+        BootMode::TestHardRealtimeSmoke
+            | BootMode::TestHardRealtime
+            | BootMode::TestHardRealtimeIpc
     ) {
-        let stack_a = addr_of_mut!(STACK_A) as *const u8;
-        let stack_b = addr_of_mut!(STACK_B) as *const u8;
-        let stack_c = addr_of_mut!(STACK_C) as *const u8;
-        let ep_rt = hard_realtime::thread_rt_main as *const () as usize;
-        let ep_storm = hard_realtime::thread_yield_storm as *const () as usize;
-        THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_rt);
-        THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_storm);
-        THREADS[3].saved_sp = push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_storm);
-        THREADS[1].state = ThreadState::Runnable;
-        THREADS[2].state = ThreadState::Sleeping;
-        THREADS[2].wake_at = u64::MAX;
-        THREADS[3].state = ThreadState::Sleeping;
-        THREADS[3].wake_at = u64::MAX;
-    } else if boot_mode == BootMode::TestHardRealtimeIpc {
-        let stack_a = addr_of_mut!(STACK_A) as *const u8;
-        let stack_b = addr_of_mut!(STACK_B) as *const u8;
-        let ep_a = hard_realtime::thread_rt_ipc_a_main as *const () as usize;
-        let ep_b = hard_realtime::thread_rt_ipc_b_main as *const () as usize;
-        THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
-        THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
-        THREADS[1].state = ThreadState::Runnable;
-        THREADS[2].state = ThreadState::Runnable;
-        THREADS[3].saved_sp = 0;
-        THREADS[3].state = ThreadState::Sleeping;
-        THREADS[3].wake_at = u64::MAX;
+        #[cfg(not(feature = "rt-bench"))]
+        panic!("test-hard-realtime modes require --features rt-bench");
+        #[cfg(feature = "rt-bench")]
+        if boot_mode != BootMode::TestHardRealtimeIpc {
+            let stack_a = addr_of_mut!(STACK_A) as *const u8;
+            let stack_b = addr_of_mut!(STACK_B) as *const u8;
+            let stack_c = addr_of_mut!(STACK_C) as *const u8;
+            let ep_rt = hard_realtime::thread_rt_main as *const () as usize;
+            let ep_storm = hard_realtime::thread_yield_storm as *const () as usize;
+            THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_rt);
+            THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_storm);
+            THREADS[3].saved_sp = push_synthetic_frame(stack_c, size_of::<Stack8k>(), ep_storm);
+            THREADS[1].state = ThreadState::Runnable;
+            THREADS[2].state = ThreadState::Sleeping;
+            THREADS[2].wake_at = u64::MAX;
+            THREADS[3].state = ThreadState::Sleeping;
+            THREADS[3].wake_at = u64::MAX;
+        } else {
+            let stack_a = addr_of_mut!(STACK_A) as *const u8;
+            let stack_b = addr_of_mut!(STACK_B) as *const u8;
+            let ep_a = hard_realtime::thread_rt_ipc_a_main as *const () as usize;
+            let ep_b = hard_realtime::thread_rt_ipc_b_main as *const () as usize;
+            THREADS[1].saved_sp = push_synthetic_frame(stack_a, size_of::<Stack8k>(), ep_a);
+            THREADS[2].saved_sp = push_synthetic_frame(stack_b, size_of::<Stack8k>(), ep_b);
+            THREADS[1].state = ThreadState::Runnable;
+            THREADS[2].state = ThreadState::Runnable;
+            THREADS[3].saved_sp = 0;
+            THREADS[3].state = ThreadState::Sleeping;
+            THREADS[3].wake_at = u64::MAX;
+        }
     } else if boot_mode == BootMode::TestIrqLatency {
         let stack_a = addr_of_mut!(STACK_A) as *const u8;
         let ep = crate::irq_latency::thread_irq_latency_main as *const () as usize;
