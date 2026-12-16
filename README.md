@@ -111,13 +111,22 @@ regardless of the requested count. No migration or cross-CPU queue writes.
 * isolated: accepts only jobs pinned to this CPU.
 * dedicated: at most one explicitly pinned job, plus idle when it sleeps.
 
-The current jobs are **kernel test tasks**, not PLC programs. A busy task
-cannot yield during the startup check; the second task must wake, check
-its deadline and yield repeatedly. Dedicated rejects the second task.
-CPU0 verifies progress after all PEs are online. After verification the
-busy task sleeps between samples. A failed check halts boot; reset the
-guest rather than assuming a degraded configuration is safe.
+Startup verifies timer preemption and affinity on each secondary. Dedicated
+CPUs instead verify a 20 ms quiet interval without timer ticks and one
+deadline wake. With no competing job, the local timer is programmed for
+the earliest finite deadline or disabled. CPU0 keeps periodic ticks in
+test modes. Only shared secondary CPUs receive mailbox SGI 1; isolated and
+dedicated CPUs poll during the bounded self-test. Each CPU exchanges 256
+full packets with CPU0 before its test job sleeps. A failed check halts boot.
 
-This is static placement, not temporal isolation: local periodic timer
-interrupts remain enabled. No IPI, cross-core IPC, EL0 scheduling, device
-passthrough or hardware RT guarantees yet. Pi 5 and ODROID remain UP.
+    ./run smp=3 user=pi
+    ./run smp=8 isolated=2 dedicated=3 user=pi-fault
+    python3 scripts/smp-pair.py
+
+These optional demos replace /sbin/init with a trusted test ELF. CPU1
+and CPU2 run separate copies with private mappings and stacks, exchanging
+1000 numbered words via SVC 26. The fault variant checks a CPU2 write
+permission fault on RX text and CPU0 returning to ready. The pair polls
+with IRQs masked; this is not preemptible EL0 scheduling. Do not run
+untrusted images. No migration, general process routing, device passthrough
+or hardware RT guarantees. Pi 5 and ODROID remain UP.
