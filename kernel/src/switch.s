@@ -27,6 +27,9 @@ irq_dispatch_asm_tail:
     cbz     x4, 2f
     msr     TTBR0_EL1, x4
     isb
+    /* Static tagged roots have private non-global user mappings. */
+    lsr     x5, x4, #48
+    cbnz    x5, 2f
     dsb     ish
     tlbi    vmalle1
     dsb     ish

@@ -16,7 +16,7 @@ trap 'rm -f "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat"; rmdir "$tmp"
 for app in init bsh ls env cat; do
     src=$app
     if [ "$app" = init ]; then
-        for word do case "$word" in user=quad|user=local|user=gone|user=preempt|user=pi|user=pi-fault) src=pi;; esac; done
+        for word do case "$word" in user=load|user=contract|user=donate|user=cycle) src=contract;; user=quad|user=local|user=gone|user=preempt|user=pi|user=pi-fault) src=pi;; esac; done
     fi
     rustc --edition 2024 --target aarch64-unknown-none-softfloat -C panic=abort -C opt-level=z -C lto=fat \
     -C link-arg=-Tuserspace/init/init.ld -C link-arg=-zmax-page-size=4096 userspace/"$src"/main.rs -o "$tmp/$app"

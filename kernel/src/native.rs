@@ -55,9 +55,9 @@ pub mod mail {
     pub const RECV: u64 = 13;
     pub const WAIT: u64 = 14;
     pub const WAIT_TASK: u64 = 15;
-    pub fn wait_task(source: kernel::ipc::TaskId) {
+    pub fn wait_task(source: kernel::ipc::TaskId, deadline: u64) {
         unsafe {
-            invoke(WAIT_TASK, u64::from(source.raw()), 0);
+            invoke(WAIT_TASK, u64::from(source.raw()), deadline);
         }
     }
     pub fn send(cpu: usize, p: &Packet) -> Result<(), IpcError> {

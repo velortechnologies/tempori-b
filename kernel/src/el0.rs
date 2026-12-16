@@ -338,11 +338,16 @@ mod jobs {
         let saved: u64;
         unsafe {
             asm!("mrs {}, daif","msr daifset,#0xf","ic iallu","dsb ish","isb",out(reg)saved);
-            crate::sched::current_root(root);
-            install(root);
+            // TCR.AS=0: eight ASID bits. Zero remains the untagged kernel/shell.
+            let tag = ((i + 1) as u64) << 48;
+            let tagged = root | tag;
+            crate::sched::current_root(tagged);
+            asm!("dsb ishst","msr ttbr0_el1, {}","isb",in(reg)tagged,options(nostack));
             let result = enter_init(entry, aspace::USER_TEST_LIMIT - 512, ptr::null());
             crate::sched::current_root(0);
-            install(mmu::default_kernel_ttbr0());
+            // Switch away before invalidating; publish exit only after all
+            // inner-shareable PEs have completed the ASID invalidation.
+            asm!("dsb ishst","msr ttbr0_el1, {root}","isb","tlbi aside1is, {tag}","dsb ish","isb",root=in(reg)mmu::default_kernel_ttbr0(),tag=in(reg)tag,options(nostack));
             asm!("msr daif, {}",in(reg)saved);
             result
         }

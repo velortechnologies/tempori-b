@@ -47,9 +47,9 @@ for polling, role restrictions and the optional EL0 pair test.
 
 The normal shell is still synchronous. Scheduled jobs run with IRQ/FIQ
 enabled; the IRQ frame contains SP_EL0 at offset 264. A local context
-switch restores TTBR0 with local invalidation. The kernel saves the
+switch restores TTBR0 with the job ASID (see SMP-18 below). The kernel saves the
 exception return registers on the task stack before a nested blocking
-SVC. No ASID allocation or remote page-table mutation yet.
+SVC. No live remote page-table mutation.
 
 On entry x0 points at a zero-padded 256-byte path, followed by 256 zero
 bytes (test images get a private role block instead). SVC 26 selects
@@ -75,5 +75,93 @@ before reporting peer exit. Success means queued, not acknowledged.
 The local scheduler checks source readiness with IRQs masked before
 sleep. SGI 1 wakes matching shared waiters; isolated/dedicated jobs
 instead recheck after a 50 us timer sleep (not a latency guarantee).
-A blocking receive has no deadline if a live peer never sends.
-There is no capability filtering or priority inheritance yet.
+Legacy blocking receive has no deadline; use 21/22 for bounded waits.
+
+## SMP-15 to SMP-19: static EL0 jobs on QEMU virt
+
+Only the scheduled native SVC 26 ABI uses these extensions. x8 selects
+the call. For 21–25, x1 supplies the peer TaskId and returns status.
+Errors 6 timeout, 7 cancelled, 8 denied, 9 cycle, 10 no pending wait
+extend the existing statuses; ignore x0 on error.
+
+| x8 | Operation | Inputs beyond x1 | Output x0 |
+|---|---|---|---|
+| 21 | timed receive word | x3 absolute monotonic ns | word |
+| 22 | timed receive bytes | x0 stack VA, x2 capacity, x3 absolute ns | length |
+| 23 | cancel another job's current wait | none | 0 |
+| 24 | inspect peer | none | lifecycle state |
+| 25 | join until deadline | x0 absolute monotonic ns | terminal state |
+| 26 | read monotonic clock | no peer | ns |
+| 27 | own effective priority | no peer | 0..9 |
+
+**SMP-15.** Deadlines bound waiting, not availability: a queued packet
+wins over expiry; an empty queue on a completed peer reports peer exit.
+An expired empty live receive returns timeout. No timeout or cancellation
+consumes the pending packet. Cancellation atomically marks an active
+wait, not a future wait or the whole task. Between polling intervals
+a cancellation may return 10. A successful cancellation wins before
+the next dequeue. Shared receivers use SGI plus the earliest timer;
+isolated and dedicated receivers recheck at min(deadline, now+50 us).
+Join uses the latter polling strategy on all roles. These are timer
+requests, not guaranteed maximum latencies.
+
+**SMP-16.** prio=I:P gives TaskId I a base priority of 1..9 (higher wins,
+default 0). At each secondary scheduling decision, runnable tasks are
+compared at the maximum priority donated along all active receive and
+join chains. Equal levels rotate. No cross-CPU run queue writes or
+immediate remote preemption guarantee. Donation ends on edge removal;
+an accepted cancel stops donation. One CAS graph handles four jobs,
+including multi-hop inheritance and cycle rejection. A ready packet
+can cut a stale receive edge but not a join. This is IPC inheritance,
+not a general mutex protocol. Starvation under strict priorities remains
+possible.
+
+**SMP-17.** Explicit job= launches deny peer access unless granted at
+boot. Repeat grant=I:J to allow I to send to J and J to receive from I;
+cancel=I:J authorizes I to interrupt a wait of J; observe=I:J permits
+status/join by I on J. No implied reverse grants. IDs are single decimal
+digits within the configured set. Bad endpoints, self grants, duplicate
+priorities or malformed fields reject the policy. Built-in user demos
+use fixed policies. Trusted images only: not a security sandbox.
+
+**SMP-18.** Jobs have immutable roots with non-global EL0 leaves and
+distinct 8-bit ASIDs (TaskId+1). ASID 0 remains for kernel/legacy
+roots with local invalidation. Before terminal publication the owner
+switches to the default root, issues TLBI ASIDE1IS and completes DSB ISH
+and ISB. This covers retirement, not concurrent live remap, ASID
+rollover or dynamic recycling. Demo SVCs check the active ASID.
+
+**SMP-19.** State 0 prepared, 1 started (including waiting), 2 clean exit,
+3 contained RX write fault, 4 nonzero exit or other failure. On a
+terminal observation x2 returns the exit argument, zero for faults;
+declare x2 clobbered for 24/25. Join is repeatable and non-consuming.
+Boot-static identities and pages are never recycled. A terminal peer
+cannot accept a new send; previously queued packets can be drained.
+There is no dynamic spawn/kill API.
+
+## SMP-20: reproducible checks
+
+Run `just test-smp20`: cargo test --locked -p kernel, just test-smp, python3 scripts/smp-pair.py,
+then python3 scripts/smp-contract.py 10. The last suite starts six QEMU
+guests per pass. It checks timeout/cancel and access denial on shared
+and isolated roles, cyclic waits, four-job load and cross-CPU priority
+donation against a runnable competitor. The guest records 32 deadline
+expirations per contract boot and 512 round trips per load boot. RTT is
+guest elapsed time including scheduling and two clock reads. Report
+min/mean/max and peak-to-peak spread; TCG is not an RT qualification.
+
+### ki-dev, 2026-12-16 · QEMU TCG evidence
+
+Base 67f321d with this change. A first quad run failed on 8 PEs with
+CPU2 isolated. A deterministic host test reproduced a stale cycle
+decision when a peer completed its wait during a readiness check.
+Validate the negative decision by CAS too. After correction: 10/10
+targeted quad repeats, 75 host tests, SMP smoke including RT/IPC,
+27 pair-suite boots and 60/60 contract boots passed.
+
+Under load (two competing tasks, 10 x 512 exchanges), guest RTT
+min/mean/max was 0.398/2.259/5.804 ms, overall spread 5.406 ms.
+20 contract boots each requested 32 timed word waits; largest reported
+overshoot 269472 ns. The overshoot statistic also includes an expired
+byte receive. Not a hardware bound. Pi 5 and N2 base/SMP builds checked;
+physical validation and extended hardware soak remain open.

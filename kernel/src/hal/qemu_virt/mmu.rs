@@ -358,5 +358,5 @@ pub unsafe fn activate_identity(ttbr: u64) {
 pub(super) fn user_leaf(pa: u64, code: bool) -> u64 {
     // AP=11: user RO. AP=01: user RW. Never execute via EL1.
     let ap = if code { 3 << 6 } else { 1 << 6 };
-    pte_l3_page(pa, ATTR_NORMAL, ap, 1, u64::from(!code))
+    pte_l3_page(pa, ATTR_NORMAL, ap, 1, u64::from(!code)) | (1 << 11) // nG: ASID-local
 }

@@ -13,6 +13,8 @@ pub use elf_aarch64::init_segment;
 mod fdt;
 pub mod ipc;
 #[cfg(any(test, feature = "smp"))]
+pub mod job_policy;
+#[cfg(any(test, feature = "smp"))]
 pub mod mail;
 mod mmio;
 pub mod ramfs;

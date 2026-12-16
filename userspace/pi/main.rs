@@ -94,9 +94,14 @@ pub unsafe extern "C" fn _start(args: *const u8) -> ! {
                     if n == 1 && packet(20, ptr, peer, 255).1 != 5 {
                         exit(11)
                     }
-                    if packet(20, ptr, peer, 256) != (256, 0)
-                        || buf.iter().any(|b| *b != tag ^ (k as u8))
-                    {
+                    let (len, status) = packet(20, ptr, peer, 256);
+                    if status != 0 {
+                        exit(40 + status)
+                    }
+                    if len != 256 {
+                        exit(39)
+                    }
+                    if buf.iter().any(|b| *b != tag ^ (k as u8)) {
                         exit(12)
                     }
                 }

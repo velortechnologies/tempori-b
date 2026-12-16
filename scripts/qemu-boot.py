@@ -49,7 +49,7 @@ def main() -> int:
         raise SystemExit("use smp=1..8 or smp=probe")
     cpus = 2 if count == "probe" else int(count)
     users = [w for w in words if w.startswith("user=")]
-    if any(w in ("user=pi", "user=pi-fault", "user=quad", "user=gone") for w in users):
+    if any(w in ("user=load", "user=contract", "user=cycle", "user=donate", "user=pi", "user=pi-fault", "user=quad", "user=gone") for w in users):
         if cpus < 3 or len(users) != 1 or any(w.startswith("mode=") for w in words):
             raise SystemExit("use ./run smp=3..8 user=pi or user=pi-fault without mode=")
     jobs = [w for w in words if w.startswith("job=")]

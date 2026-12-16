@@ -471,6 +471,10 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                                 | b"user=quad"
                                 | b"user=local"
                                 | b"user=gone"
+                                | b"user=contract"
+                                | b"user=donate"
+                                | b"user=cycle"
+                                | b"user=load"
                         )
                     )
                 {

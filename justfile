@@ -124,3 +124,10 @@ test-smp:
 test-el0:
     RTOS_BOARD=qemu-virt cargo build --locked --release -p kernel --target aarch64-unknown-none-softfloat
     python3 scripts/el0-smoke.py
+
+# QEMU static SMP acceptance; keep release ELF builds sequential.
+test-smp20:
+    cargo test --locked -p kernel
+    just test-smp
+    python3 scripts/smp-pair.py
+    python3 scripts/smp-contract.py 10

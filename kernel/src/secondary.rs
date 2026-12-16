@@ -324,11 +324,11 @@ pub unsafe fn mail_call(frame: *mut crate::El1IrqFrame) -> Result<(), IpcError> 
             BLOCKS.fetch_add(1, Release);
             if REPORTS[me].role.load(Acquire) == 1 {
                 unsafe {
-                    sched::wait_mail(frame, Some(source));
+                    sched::wait_mail(frame, Some(source), regs[1]);
                 }
             } else {
                 unsafe {
-                    sched::sleep_until_current(frame, time::monotonic_ns() + 50_000);
+                    sched::sleep_until_current(frame, regs[1].min(time::monotonic_ns() + 50_000));
                 }
             }
         }
@@ -344,7 +344,7 @@ pub unsafe fn mail_call(frame: *mut crate::El1IrqFrame) -> Result<(), IpcError> 
         }
         if !LANES[peer][me].ready() {
             unsafe {
-                sched::wait_mail(frame, None);
+                sched::wait_mail(frame, None, u64::MAX);
                 REPORTS[me].waits.fetch_add(1, Release);
             }
         }
@@ -480,6 +480,13 @@ pub unsafe fn prepare_jobs(
             b"job=1:/sbin/init job=2:/sbin/init job=1:/sbin/init job=2:/sbin/init",
         ),
         Some(b"user=local") => (5, b"job=1:/sbin/init job=1:/sbin/init"),
+        Some(b"user=contract") => (7, b"job=1:/sbin/init job=2:/sbin/init"),
+        Some(b"user=donate") => (8, b"job=1:/sbin/init job=2:/sbin/init job=2:/sbin/init"),
+        Some(b"user=load") => (
+            10,
+            b"job=1:/sbin/init job=2:/sbin/init job=1:/sbin/init job=2:/sbin/init",
+        ),
+        Some(b"user=cycle") => (9, b"job=1:/sbin/init job=2:/sbin/init"),
         Some(b"user=gone") => (6, b"job=1:/sbin/init job=2:/sbin/init"),
         _ => (0, boot),
     };
@@ -488,6 +495,35 @@ pub unsafe fn prepare_jobs(
         uart::puts("smp: invalid job placement\n");
         panic!()
     });
+    let count = list.iter().flatten().count();
+    let mut policy = if demo == 0 {
+        Policy::parse(boot, count).expect("invalid job policy")
+    } else {
+        Policy::default()
+    };
+    if demo == 7 {
+        policy = Policy::parse(b"grant=0:1 grant=1:0 cancel=1:0 observe=0:1", count).unwrap();
+    } else if demo == 10 {
+        policy = Policy::parse(
+            b"grant=0:1 grant=1:0 observe=2:0 observe=3:1 observe=0:2 observe=0:3",
+            count,
+        )
+        .unwrap();
+    } else if demo == 8 {
+        policy = Policy::parse(
+            b"grant=1:0 prio=0:9 prio=1:1 prio=2:5 observe=2:1 observe=0:2 observe=0:1",
+            count,
+        )
+        .unwrap();
+    } else if demo != 0 {
+        for i in 0..count {
+            policy.send |= bit(i, i ^ 1);
+        }
+    }
+    BASE.store(policy.priorities, Release);
+    SEND.store(policy.send, Release);
+    CANCEL.store(policy.cancel, Release);
+    OBSERVE.store(policy.observe, Release);
     for (i, j) in list.iter().flatten().enumerate() {
         let image = fs.read(j.path).expect("job not found");
         let mut block = [0; 256];
@@ -529,6 +565,7 @@ fn run_assigned(cpu: usize, local: usize) {
     while GO.load(Acquire) == 0 {
         crate::native::sleep_until(time::monotonic_ns() + 1_000_000);
     }
+    assert_eq!(STARTED[i].swap(1, Release), 0);
     let status = unsafe { crate::el0::run_job(i) };
     RESULTS[i].store(status, Release);
     for cpu in 1..MAX_CPUS {
@@ -538,6 +575,63 @@ fn run_assigned(cpu: usize, local: usize) {
     }
 }
 use kernel::ipc::TaskId;
+use kernel::job_policy::{CANCELLED, DENIED, Graph, NOT_WAITING, Policy, TIMEOUT, bit};
+static GRAPH: Graph = Graph::new();
+static BASE: AtomicU64 = AtomicU64::new(0);
+static SEND: AtomicU64 = AtomicU64::new(0);
+static CANCEL: AtomicU64 = AtomicU64::new(0);
+static OBSERVE: AtomicU64 = AtomicU64::new(0);
+static EXIT_CODE: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
+static STARTED: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
+pub fn priorities(cpu: usize) -> [u8; 4] {
+    let mut out = [0; 4];
+    let base = BASE.load(Acquire);
+    if base != 0 && GO.load(Acquire) != 0 {
+        let p = GRAPH.effective(base);
+        for i in 0..JOBS {
+            let route = ROUTE[i].load(Acquire) as usize;
+            if route / 4 == cpu && RESULTS[i].load(Acquire) == 0 {
+                out[route % 4] = p[i];
+            }
+        }
+    }
+    out
+}
+fn permit(mask: &AtomicU64, i: usize, j: usize) -> bool {
+    mask.load(Acquire) & bit(i, j) != 0
+}
+fn signal(i: usize) {
+    notify(ROUTE[i].load(Acquire) as usize / 4);
+}
+fn link_wait(i: usize, peer: usize, join: bool) -> Result<(), u64> {
+    GRAPH.link(i, peer, join, |dst, src, waiting_exit| {
+        RESULTS[src].load(Acquire) != 0 || (!waiting_exit && BOXES[src][dst].ready())
+    })
+}
+fn block(i: usize, t: TaskId, deadline: u64) -> Result<(), u64> {
+    let peer = t.raw() as usize;
+    let now = time::monotonic_ns();
+    if deadline <= now {
+        MAX_LATE.fetch_max(now - deadline, Release);
+        return Err(TIMEOUT);
+    }
+    if RESULTS[peer].load(Acquire) != 0 || BOXES[peer][i].ready() {
+        return Ok(());
+    }
+    if let Err(e) = link_wait(i, peer, false) {
+        if RESULTS[peer].load(Acquire) != 0 || BOXES[peer][i].ready() {
+            return Ok(());
+        }
+        return Err(e);
+    }
+    mail::wait_task(t, deadline);
+    if GRAPH.finish(i) {
+        return Err(CANCELLED);
+    }
+    Ok(())
+}
+
+static MAX_LATE: AtomicU64 = AtomicU64::new(0);
 static BLOCKS: AtomicU64 = AtomicU64::new(0);
 static BOXES: [[Slot; JOBS]; JOBS] = [const { [const { Slot::empty() }; JOBS] }; JOBS];
 fn task(raw: u64) -> Option<TaskId> {
@@ -550,11 +644,14 @@ pub fn can_wake(local: usize, source: Option<TaskId>) -> bool {
     };
     let src = t.raw() as usize;
     let dst = assigned(sched::cpu_id(), local).unwrap();
-    RESULTS[src].load(Acquire) != 0 || BOXES[src][dst].ready()
+    GRAPH.cancelled(dst) || RESULTS[src].load(Acquire) != 0 || BOXES[src][dst].ready()
 }
 // Only register values cross the EL0 boundary. Caller identity is never supplied by EL0.
 pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     let i = current();
+    if cfg!(debug_assertions) || DEMO.load(Acquire) != 0 {
+        assert_asid(i);
+    }
     if regs[8] == 5 && esr >> 26 == 0x15 && esr & 0xffff == crate::native::GATE {
         regs[0] = crate::el0::job_write(i, regs[0], regs[1]);
         return 0;
@@ -575,9 +672,73 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
         return 3;
     }
     regs[0] = match regs[8] {
-        6 => return if regs[0] == 0 { 1 } else { 3 },
-        16 => TICKS[0].load(Acquire),
-        12..=14 | 18..=20 => {
+        6 => {
+            EXIT_CODE[i].store(regs[0], Release);
+            if regs[0] != 0 && DEMO.load(Acquire) != 0 {
+                uart::puts("job exit ");
+                uart::put_u64_decimal(i as u64);
+                uart::puts(" code ");
+                uart::put_u64_decimal(regs[0]);
+                uart::puts("\n");
+            }
+            return if regs[0] == 0 { 1 } else { 3 };
+        }
+        16 if DEMO.load(Acquire) != 0 => TICKS[0].load(Acquire),
+        26 => time::monotonic_ns(),
+        27 => u64::from(GRAPH.effective(BASE.load(Acquire))[i]),
+        23..=25 => {
+            let Some(t) = task(regs[1]) else {
+                regs[1] = 3;
+                return 0;
+            };
+            let peer = t.raw() as usize;
+            if peer == i {
+                regs[1] = 3;
+                return 0;
+            }
+            regs[1] = 0;
+            if regs[8] == 23 {
+                if !permit(&CANCEL, i, peer) {
+                    regs[1] = DENIED;
+                } else if GRAPH.cancel(peer) {
+                    signal(peer);
+                } else {
+                    regs[1] = NOT_WAITING;
+                }
+                0
+            } else if !permit(&OBSERVE, i, peer) {
+                regs[1] = DENIED;
+                0
+            } else {
+                loop {
+                    let status = RESULTS[peer].load(Acquire);
+                    if status != 0 {
+                        regs[2] = EXIT_CODE[peer].load(Acquire);
+                        break status + 1;
+                    }
+                    if regs[8] == 24 {
+                        break STARTED[peer].load(Acquire);
+                    }
+                    let now = time::monotonic_ns();
+                    if now >= regs[0] {
+                        regs[1] = TIMEOUT;
+                        break 0;
+                    }
+                    if let Err(e) = link_wait(i, peer, true) {
+                        regs[1] = e;
+                        break 0;
+                    }
+                    if RESULTS[peer].load(Acquire) == 0 && !GRAPH.cancelled(i) {
+                        crate::native::sleep_until(regs[0].min(now.saturating_add(50_000)));
+                    }
+                    if GRAPH.finish(i) {
+                        regs[1] = CANCELLED;
+                        break 0;
+                    }
+                }
+            }
+        }
+        12..=14 | 18..=22 => {
             let Some(t) = task(regs[1]) else {
                 regs[1] = 3;
                 return 0;
@@ -588,6 +749,22 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
                 return 0;
             }
             let op = regs[8];
+            let sending = op == 12 || op == 18;
+            let bytes = matches!(op, 18..=20 | 22);
+            let deadline = if matches!(op, 21 | 22) {
+                regs[3]
+            } else {
+                u64::MAX
+            };
+            if !(if sending {
+                permit(&SEND, i, peer)
+            } else {
+                permit(&SEND, peer, i)
+            }) {
+                regs[1] = DENIED;
+                return 0;
+            }
+
             regs[1] = 0;
             if op == 12 || op == 18 {
                 let mut p = Packet::EMPTY;
@@ -610,7 +787,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
                 loop {
                     let done = RESULTS[peer].load(Acquire) != 0;
                     match BOXES[peer][i].recv_if(|p| {
-                        if op >= 18 {
+                        if bytes {
                             crate::el0::job_output(i, regs[0], regs[2], p)
                         } else {
                             p.len == 8
@@ -618,7 +795,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
                     }) {
                         Ok(p) => {
                             RECEIVED[i].fetch_add(1, Release);
-                            break if op >= 18 {
+                            break if bytes {
                                 u64::from(p.len)
                             } else {
                                 u64::from_le_bytes(p.data[..8].try_into().unwrap())
@@ -634,7 +811,10 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
                         regs[1] = if done { 4 } else { 1 };
                         break 0;
                     }
-                    mail::wait_task(t);
+                    if let Err(e) = block(i, t, deadline) {
+                        regs[1] = e;
+                        break 0;
+                    }
                 }
             }
         }
@@ -643,8 +823,20 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     };
     0
 }
+fn assert_asid(i: usize) {
+    let root: u64;
+    unsafe {
+        asm!("mrs {},ttbr0_el1",out(reg)root,options(nostack,nomem));
+    }
+    assert_eq!(root >> 48, (i + 1) as u64);
+}
 fn verify_pair() {
-    let deadline = time::monotonic_ns() + 5_000_000_000;
+    let deadline = time::monotonic_ns()
+        + if DEMO.load(Acquire) == 10 {
+            25_000_000_000
+        } else {
+            5_000_000_000
+        };
     if DEMO.load(Acquire) == 3 {
         while RESULTS[1].load(Acquire) == 0 {
             assert!(time::monotonic_ns() < deadline);
@@ -658,6 +850,52 @@ fn verify_pair() {
         return;
     }
     let mode = DEMO.load(Acquire);
+    if mode >= 7 {
+        let before = REPORTS.each_ref().map(|r| r.ipis.load(Acquire));
+        for i in 0..if mode == 10 {
+            4
+        } else if mode == 8 {
+            3
+        } else {
+            2
+        } {
+            while RESULTS[i].load(Acquire) == 0 {
+                assert!(time::monotonic_ns() < deadline, "job timeout");
+            }
+            assert_eq!(RESULTS[i].load(Acquire), 1);
+        }
+        assert_eq!(
+            GRAPH.effective(BASE.load(Acquire)),
+            Graph::new().effective(BASE.load(Acquire))
+        );
+        for cpu in 1..MAX_CPUS {
+            if REPORTS[cpu].role.load(Acquire) > 1 {
+                assert_eq!(before[cpu], 0);
+                assert_eq!(REPORTS[cpu].ipis.load(Acquire), 0);
+            }
+        }
+        if mode == 7 {
+            uart::puts("smp: timeout overshoot ns max=");
+            uart::put_u64_decimal(MAX_LATE.load(Acquire));
+            uart::puts(
+                "
+",
+            );
+        }
+        if mode == 10 {
+            for i in 0..2 {
+                assert_eq!(RECEIVED[i].load(Acquire), 512);
+                assert!(TICKS[i + 2].load(Acquire) > 0);
+            }
+        }
+        uart::puts(match mode {
+            7 => "smp: contract OK\n",
+            8 => "smp: donation OK\n",
+            9 => "smp: cycle OK\n",
+            _ => "smp: load OK\n",
+        });
+        return;
+    }
     for i in 0..if mode == 4 { 4 } else { 2 } {
         while RESULTS[i].load(Acquire) == 0 {
             assert!(time::monotonic_ns() < deadline, "EL0 pair timeout");
@@ -668,6 +906,11 @@ fn verify_pair() {
         } else {
             1
         };
+        if RESULTS[i].load(Acquire) != expected {
+            uart::puts("unexpected task result ");
+            uart::put_u64_decimal(i as u64);
+            uart::puts("\n");
+        }
         assert_eq!(RESULTS[i].load(Acquire), expected);
         assert_eq!(RECEIVED[i].load(Acquire), if mode == 6 { 1 } else { 1000 });
     }

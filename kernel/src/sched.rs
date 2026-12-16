@@ -187,7 +187,7 @@ pub fn earliest_sleep_deadline_ns() -> Option<u64> {
         let mut best: Option<u64> = None;
         for i in 0..MAX_THREADS {
             let t = &raw mut (*local()).threads[i];
-            if (*t).state != ThreadState::Sleeping {
+            if (*t).state == ThreadState::Runnable {
                 continue;
             }
             let w = (*t).wake_at;
@@ -420,7 +420,7 @@ unsafe fn wake_sleepers(now: u64) -> Option<usize> {
     let mut first_woken = None;
     for i in 0..MAX_THREADS {
         let t = &raw mut (*local()).threads[i];
-        if (*t).state == ThreadState::Sleeping && now >= (*t).wake_at {
+        if (*t).state != ThreadState::Runnable && now >= (*t).wake_at {
             (*t).state = ThreadState::Runnable;
             (*t).edf_deadline_ns = (*t).wake_at;
             if first_woken.is_none() {
@@ -439,15 +439,27 @@ unsafe fn pick_edf(event: Event) -> Option<usize> {
 }
 
 unsafe fn pick_next_runnable(from: usize) -> usize {
+    pick_excluding(from, false)
+}
+unsafe fn pick_excluding(from: usize, sleeping: bool) -> usize {
     // On secondary PEs idle is a fallback, not a time slice.
     if cpu_id() != 0 {
+        #[cfg(all(board = "qemu_virt", feature = "smp"))]
+        let levels = crate::secondary::priorities(cpu_id());
+        #[cfg(not(all(board = "qemu_virt", feature = "smp")))]
+        let levels = [0u8; MAX_THREADS];
+        let mut best = 0;
         for step in 1..=MAX_THREADS {
             let j = (from + step) % MAX_THREADS;
-            if j != 0 && (*local()).threads[j].is_runnable() {
-                return j;
+            if j != 0
+                && !(sleeping && j == from)
+                && (*local()).threads[j].is_runnable()
+                && (best == 0 || levels[j] > levels[best])
+            {
+                best = j
             }
         }
-        return 0;
+        return best;
     }
     for step in 1..=MAX_THREADS {
         let j = (from + step) % MAX_THREADS;
@@ -475,7 +487,11 @@ pub unsafe fn on_timer_tick_with_now(now: u64) {
         let _ = woken;
         pick_edf(Event::Tick).unwrap_or(cur)
     } else {
-        woken.unwrap_or_else(|| pick_next_runnable(cur))
+        if cpu_id() != 0 {
+            pick_next_runnable(cur)
+        } else {
+            woken.unwrap_or_else(|| pick_next_runnable(cur))
+        }
     };
     if next != cur {
         let ok = try_request_switch(cur, next);
@@ -514,7 +530,7 @@ pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
     let next = if use_edf_sched() {
         pick_edf(Event::Sleep(cur)).unwrap_or(cur)
     } else {
-        let candidate = pick_next_for_syscall(cur);
+        let candidate = pick_excluding(cur, true);
         // Yield may select self, sleep must fall back to idle.
         if candidate == cur { 0 } else { candidate }
     };
@@ -830,9 +846,9 @@ pub unsafe fn install_job(
 // Local IRQs remain masked from the empty check through the switch.
 // None is the EL1 CPU0 probe; Some(source) is a scheduled EL0 receiver.
 #[cfg(all(board = "qemu_virt", feature = "smp"))]
-pub unsafe fn wait_mail(frame: *mut El1IrqFrame, source: Option<TaskId>) {
+pub unsafe fn wait_mail(frame: *mut El1IrqFrame, source: Option<TaskId>, deadline: u64) {
     let cur = (*local()).current;
-    sleep_until_current(frame, u64::MAX);
+    sleep_until_current(frame, deadline);
     if (*local()).current != cur {
         (*local()).threads[cur].state = ThreadState::MailWait(source);
     }

@@ -138,6 +138,17 @@ continues until QEMU is stopped. local exercises two tasks on CPU1;
 gone checks exit notification. quad runs two independent pairs on CPU1
 and CPU2 with 256-byte packets, including a failed short read and retry.
 
+    ./run smp=3 user=contract
+    ./run smp=3 user=donate
+    ./run smp=3 user=cycle
+    ./run smp=3 user=load
+    python3 scripts/smp-contract.py 10
+
+For scheduled jobs, peer IPC now requires an explicit grant=I:J per
+direction. observe=I:J, cancel=I:J and prio=I:P select lifecycle access,
+wait cancellation and base priority. See [SMP-15…20](docs/native26-smp.md)
+for deadlines, inherited priority, ASIDs and test limitations.
+
 Repeat job=CPU:/absolute/path to pin up to four trusted ELFs from the
 initrd. CPU0 is reserved; a secondary has two slots (one on dedicated).
 Do not combine job= with user= or mode=. Task IDs start at zero in
@@ -148,5 +159,5 @@ different boot ABI. See [the ABI notes](docs/native26-smp.md).
 
 Static EL0 jobs are preemptible, not general Linux processes. No FP/SIMD
 context, migration, hotplug, dynamic task reuse, device passthrough or
-hardware RT guarantees. Do not boot untrusted images. Pi 5 and ODROID
-remain UP. QEMU TCG validates behavior, not physical timing.
+hardware RT guarantees. Do not boot untrusted images. Pi 5 SMP is not qualified. ODROID-N2 has a separate six-core
+scheduler probe, not the scheduled QEMU EL0 ABI. QEMU TCG validates behavior, not physical timing.
