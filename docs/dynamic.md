@@ -17,13 +17,13 @@ PID 0, not 16 pre-spawned workers. Each launch selects an actual RAMFS ELF,
 allocates three contiguous frames for a TCB and 8 KiB EL1 stack, and
 publishes it only to the specified shared PE. Image, EL0 stack and heap
 are allocated at first dispatch through AS v1. A failure at that point
-becomes LOAD_FAILED. Address-space and ASID teardown precede thread exit;
+becomes LOAD_FAILED. Address-space and ASID teardown follow worker drain and precede leader exit;
 the owner frees TCB and kernel stack on a **subsequent** exception after
 switching away, then publishes DONE. Reap clears both channel directions.
 Root shutdown requests stop and drains remaining children. No migration.
 PIDs encode slot in low 4 bits with a non-wrapping generation, unlike
 the static process pool. Runtime limits include fixed mailbox and heap
-metadata. No multiple threads sharing one address space yet.
+metadata. Workers share their leader’s ASID; see [native threads](threads.md).
 
 Context switches retain the normal exception frame and TTBR0, plus eager
 q0..q31, FPCR, FPSR, TPIDR_EL0 and TPIDRRO_EL0 save/restore for dynamic
@@ -47,7 +47,7 @@ This is not a hard real-time qualification.
 ## Dynamic SVC 26 ABI
 
 Use tempori::dynamic and tempori::process. Errors in x1, result in x0.
-Only the root can spawn, resume, enumerate, grant kill or reap. PID-scoped
+Only the root can spawn, resume, enumerate, grant kill or reap processes. PID-scoped
 channels are bidirectional between root and each child, and optionally
 between one child and a named peer selected at launch. These grants are
 not static capd handles. A peer can send signals, not grant new rights.

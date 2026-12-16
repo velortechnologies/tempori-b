@@ -12,6 +12,9 @@ use kernel::{
     mail::{Packet, Slot},
     runqueue::{EDF, IDLE, N, RR, Ready, inherit},
 };
+mod threads;
+pub(crate) use threads::drain;
+use threads::{group, leader};
 const EMPTY: u64 = 0;
 const START: u64 = 1;
 const RUN: u64 = 2;
@@ -28,6 +31,11 @@ pub fn timer_irq() {
 static ACTIVE: [A; MAX_CPUS] = [const { A::new(0) }; MAX_CPUS];
 static mut FS: Option<kernel::ramfs::RamFs<'static>> = None;
 struct Record {
+    leader: A,
+    cpus: A,
+    detached: A,
+    cancel: A,
+    key: A,
     pid: A,
     state: A,
     cpu: A,
@@ -45,6 +53,11 @@ struct Record {
 }
 static DIR: [Record; N] = [const {
     Record {
+        leader: A::new(0),
+        cpus: A::new(0),
+        detached: A::new(0),
+        cancel: A::new(0),
+        key: A::new(0),
         pid: A::new(0),
         state: A::new(EMPTY),
         cpu: A::new(0),
@@ -99,9 +112,14 @@ enum Block {
     Receive(u64),
     Send(u64),
     Sleep,
+    Drain,
+    Futex,
 }
 #[repr(C, align(16))]
 struct Tcb {
+    user_sp: u64,
+    run: usize,
+    pages: usize,
     sp: u64,
     root: u64,
     fp: Fp,
@@ -177,18 +195,16 @@ fn create(
     let fs = unsafe { (*ptr::addr_of!(FS)).as_ref().unwrap() };
     let image = fs.read(path).map_err(|_| 3u64)?;
     kernel::program(image).map_err(|_| 3u64)?;
-    let r = &DIR[i];
-    let pid = if i == 0 {
-        0
-    } else {
-        r.pid.load(Acquire).checked_add(N as u64).ok_or(2u64)? | i as u64
-    };
+    let pid = next_id(i)?;
     let pa = ram::take(3).ok_or(12u64)?;
     unsafe {
         ptr::write_bytes(pa as *mut u8, 0, 12288);
         let sp = sched::new_frame(pa + 4096, 8192, worker);
         (pa as *mut Tcb).write(Tcb {
             sp,
+            user_sp: 0,
+            run: 0,
+            pages: 0,
             root: 0,
             fp: Fp::zero(),
             policy,
@@ -200,6 +216,37 @@ fn create(
             arg,
         });
     }
+    publish(i, i, pid, pa, cpu, priority, peer, held)
+}
+fn free_slot() -> Result<usize, u64> {
+    (1..N)
+        .find(|&k| DIR[k].state.load(Acquire) == EMPTY)
+        .ok_or(2)
+}
+fn next_id(i: usize) -> Result<u64, u64> {
+    if i == 0 {
+        return Ok(0);
+    }
+    let id = DIR[i].pid.load(Acquire).checked_add(N as u64).ok_or(2u64)? | i as u64;
+    if id == NONE { Err(2) } else { Ok(id) }
+}
+fn publish(
+    i: usize,
+    parent: usize,
+    pid: u64,
+    pa: usize,
+    cpu: usize,
+    priority: u8,
+    peer: u64,
+    held: bool,
+) -> Result<u64, u64> {
+    let r = &DIR[i];
+    r.cpus.store(1 << cpu, Relaxed);
+    r.leader.store(parent as u64, Relaxed);
+    r.result.store(0, Relaxed);
+    r.detached.store(0, Relaxed);
+    r.cancel.store(0, Relaxed);
+    r.key.store(0, Relaxed);
     r.pa.store(pa as u64, Relaxed);
     r.cpu.store(cpu as u64, Relaxed);
     r.pid.store(pid, Relaxed);
@@ -240,9 +287,18 @@ extern "C" fn worker() -> ! {
     let mut args = [0; 256];
     args[..8].copy_from_slice(&arg.to_le_bytes());
     args[8..16].copy_from_slice(&r.peer.load(Acquire).to_le_bytes());
-    let status = unsafe {
-        el0::prepare_job(i, image, &args, 0);
-        el0::run_job(i)
+    let status = if !leader(i) {
+        unsafe {
+            let tagged = (*tcb(i)).root;
+            let status = el0::thread_enter(arg, (*tcb(i)).user_sp, tagged);
+            threads::finish(i, tagged);
+            status
+        }
+    } else {
+        unsafe {
+            el0::prepare_job(i, image, &args, 0);
+            el0::run_job(i)
+        }
     };
     unsafe { asm!("msr daifset,#0xf", options(nostack)) }
     if stopping(i) {
@@ -253,13 +309,13 @@ extern "C" fn worker() -> ! {
     }
     if i == 0 {
         for j in 1..N {
-            if matches!(DIR[j].state.load(Acquire), START | RUN) {
+            if leader(j) && matches!(DIR[j].state.load(Acquire), START | RUN) {
                 DIR[j].stop.store(1, Release);
                 poke(j);
             }
         }
         for j in 1..N {
-            if DIR[j].state.load(Acquire) != EMPTY {
+            if leader(j) && DIR[j].state.load(Acquire) != EMPTY {
                 let _ = wait(0, Block::Join(j), NONE);
             }
         }
@@ -286,6 +342,11 @@ fn ready(i: usize, b: Block) -> bool {
         Block::Join(j) => DIR[j].state.load(Acquire) == DONE,
         Block::Receive(p) => !live(p) || BOXES[index(p)][i].ready(),
         Block::Send(p) => !live(p) || !BOXES[i][index(p)].ready(),
+        Block::Drain => threads::drained(i),
+        Block::Futex => {
+            let owner = DIR[i].wait.load(Acquire);
+            DIR[i].key.load(Acquire) == 0 || (owner != NONE && !live(owner))
+        }
         Block::Sleep => false,
     }
 }
@@ -300,7 +361,7 @@ pub unsafe fn dispatch(voluntary: bool) {
             let r = &DIR[j];
             OWNED[cpu].fetch_and(!(1 << j), Release);
             ram::give(r.pa.swap(0, AcqRel) as usize, 3);
-            r.state.store(DONE, Release);
+            threads::complete(j);
             if j == 0 {
                 if r.result.load(Acquire) != 0 {
                     kernel::bsp::uart::puts("dyn: root error ");
@@ -347,7 +408,11 @@ pub unsafe fn dispatch(voluntary: bool) {
             }
             let t = &mut *tcb(i);
             let stop = stopping(i);
-            if !stop && (r.held.load(Acquire) != 0 || (!ready(i, t.block) && now < t.until)) {
+            if (matches!(t.block, Block::Drain) && !threads::drained(i))
+                || (!stop
+                    && (r.held.load(Acquire) != 0
+                        || (!ready(i, t.block) && now < t.until && r.cancel.load(Acquire) == 0)))
+            {
                 l.q.remove(i);
                 alarm = alarm.min(t.until);
                 continue;
@@ -414,7 +479,7 @@ fn park(b: Block, until: u64) {
 }
 fn wait(i: usize, b: Block, until: u64) -> Result<(), u64> {
     loop {
-        if stopping(i) {
+        if stopping(i) || DIR[i].cancel.load(Acquire) != 0 {
             return Err(7);
         }
         if ready(i, b) {
@@ -448,7 +513,11 @@ fn channel(i: usize, p: u64) -> Result<usize, u64> {
     if i == j || !live(p) {
         return Err(3);
     }
-    if i != 0
+    if group(i) != group(j) && (!leader(i) || !leader(j)) {
+        return Err(8);
+    }
+    if group(i) != group(j)
+        && i != 0
         && j != 0
         && DIR[i].peer.load(Acquire) != p
         && DIR[j].peer.load(Acquire) != DIR[i].pid.load(Acquire)
@@ -459,7 +528,7 @@ fn channel(i: usize, p: u64) -> Result<usize, u64> {
 }
 // All edge insertions and mailbox transitions are serialized. An edge
 // satisfied by a queued word or freed lane is no longer a dependency.
-fn link(i: usize, p: u64, sending: bool) -> Result<(), u64> {
+fn link(i: usize, p: u64, sending: u64) -> Result<(), u64> {
     let mut edge = p;
     for _ in 0..N {
         if !live(edge) {
@@ -474,7 +543,9 @@ fn link(i: usize, p: u64, sending: bool) -> Result<(), u64> {
             break;
         }
         let j = index(next);
-        if if DIR[at].sending.load(Acquire) != 0 {
+        if if DIR[at].sending.load(Acquire) == 2 {
+            false
+        } else if DIR[at].sending.load(Acquire) != 0 {
             !BOXES[at][j].ready()
         } else {
             BOXES[j][at].ready()
@@ -483,7 +554,7 @@ fn link(i: usize, p: u64, sending: bool) -> Result<(), u64> {
         }
         edge = next;
     }
-    DIR[i].sending.store(sending as u64, Release);
+    DIR[i].sending.store(sending, Release);
     DIR[i].wait.store(p, Release);
     Ok(())
 }
@@ -508,7 +579,7 @@ fn send(i: usize, p: u64, value: u64, deadline: Option<u64>) -> Result<u64, u64>
                 return Ok(0);
             }
             until = deadline.ok_or(2u64)?;
-            link(i, p, true)?;
+            link(i, p, 1)?;
         }
         blocked(i, Block::Send(p), until)?;
     }
@@ -526,7 +597,7 @@ fn recv(i: usize, p: u64, until: u64) -> Result<u64, u64> {
             return Ok(u64::from_le_bytes(packet.data[..8].try_into().unwrap()));
         }
         j = channel(i, p)?;
-        link(i, p, false)?;
+        link(i, p, 0)?;
     }
     blocked(i, Block::Receive(p), until)?;
     let _g = transaction();
@@ -545,22 +616,32 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         26 => Ok(time::monotonic_ns()),
         67 => Ok(unsafe { (*tcb(i)).preemptions }),
         27 => Ok(me.effective.load(Acquire)),
-        30..=33 => Ok(el0::heap_call(i, op, a, b)),
-        55 => Ok(me.pid.load(Acquire)),
-        56 if i == 0 || i == j => {
+        30..=33 => {
+            let _g = transaction();
+            Ok(el0::heap_call(group(i), op, a, b))
+        }
+        71 => threads::spawn(i, a, b, c, d),
+        72..=75 => threads::manage(i, op, a, b),
+        76 => Ok(me.pid.load(Acquire)),
+        77 => Ok(me.cancel.load(Acquire)),
+        78 | 79 => threads::futex(i, a, b, c, op == 79),
+        80 => threads::wake(i, a, b),
+        55 => Ok(DIR[group(i)].pid.load(Acquire)),
+        56 if (i == 0 || group(i) == j) && leader(j) => {
             if r.pid.load(Acquire) != a || r.state.load(Acquire) == EMPTY {
                 return Err(3);
             }
             Ok((r.cpu.load(Acquire) << 8) | r.state.load(Acquire))
         }
         57 if i == 0 => {
-            if a < N as u64 && r.state.load(Acquire) != EMPTY {
+            if a < N as u64 && leader(j) && r.state.load(Acquire) != EMPTY {
                 Ok(r.pid.load(Acquire))
             } else {
                 Err(3)
             }
         }
         61 if i == 0 => {
+            let _g = transaction();
             let mut path = Packet::EMPTY;
             if b == 0 || b > 255 || !el0::job_input(i, a, b, &mut path) {
                 return Err(3);
@@ -580,7 +661,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
                 || policy > EDF
                 || d & 0xfe000000 != 0
                 || (policy == EDF && (d >> 32) == 0)
-                || (e != NONE && !live(e))
+                || (e != NONE && (!live(e) || !leader(index(e))))
             {
                 return Err(3);
             }
@@ -599,15 +680,33 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
                 d & (1 << 24) != 0,
             )
         }
-        62 if i == 0 && j != 0 && live(a) => {
+        62 if i == 0 && j != 0 && leader(j) && live(a) => {
             r.held.store(0, Release);
             poke(j);
             Ok(0)
         }
+        81 if i == 0 && j != 0 => {
+            let _guard = transaction();
+            if !live(a)
+                || !leader(j)
+                || r.held.load(Acquire) == 0
+                || b == 0
+                || b >= MAX_CPUS as u64
+                || REPORTS[b as usize].role.load(Acquire) != 1
+            {
+                return Err(3);
+            }
+            r.cpus.fetch_or(1 << b, Release);
+            Ok(0)
+        }
+        82 => Ok(sched::cpu_id() as u64),
         68 => Ok(TICK[sched::cpu_id()].load(Relaxed)),
         69 if i == 0 && j != 0 => {
             let _g = transaction();
-            if !live(a) || (b != NONE && (b == 0 || b == a || !live(b))) {
+            if !leader(j)
+                || !live(a)
+                || (b != NONE && (!leader(index(b)) || b == 0 || b == a || !live(b)))
+            {
                 return Err(3);
             }
             r.kill_right.store(b, Release);
@@ -618,7 +717,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             if i != 0 && me.kill_right.load(Acquire) != a {
                 return Err(8);
             }
-            if !live(a) {
+            if !leader(j) || !live(a) {
                 return Err(3);
             }
             r.stop.store(1, Release);
@@ -626,18 +725,15 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             Ok(0)
         }
         52 if i == 0 && j != 0 => {
-            if r.pid.load(Acquire) != a || r.state.load(Acquire) == EMPTY {
-                return Err(3);
+            {
+                let _guard = transaction();
+                if !leader(j) || r.pid.load(Acquire) != a || r.state.load(Acquire) == EMPTY {
+                    return Err(3);
+                }
             }
             wait(i, Block::Join(j), b)?;
             let _g = transaction();
-            for k in 0..N {
-                let _ = BOXES[j][k].recv();
-                let _ = BOXES[k][j].recv();
-            }
-            let code = r.result.load(Acquire);
-            r.state.store(EMPTY, Release);
-            Ok(code)
+            Ok(threads::reap(j))
         }
         53 => {
             let _g = transaction();
@@ -660,7 +756,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             Ok(0)
         }
         66 => {
-            while time::monotonic_ns() < a && !stopping(i) {
+            while time::monotonic_ns() < a && !stopping(i) && me.cancel.load(Acquire) == 0 {
                 park(Block::Sleep, a)
             }
             Ok(0)
@@ -681,7 +777,10 @@ pub fn syscall(regs: &mut [u64; 20], esr: u64) -> u64 {
             DIR[i].result.store(regs[0] & 0xffff_ffff, Release);
             return 1;
         }
-        5 => regs[0] = el0::job_write(i, regs[0], regs[1]),
+        5 => {
+            let _g = transaction();
+            regs[0] = el0::job_write(group(i), regs[0], regs[1])
+        }
         op => {
             let result = invoke(i, op, regs[0], regs[1], regs[2], regs[3], regs[4]);
             (regs[0], regs[1]) = result.map_or_else(|e| (0, e), |v| (v, 0));

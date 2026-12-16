@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+mod threads;
 use tempori::{dynamic::*, exit, process::*, write};
 const CHILD: &[u8] = b"/sbin/dynchild";
 fn check(ok: bool, n: u64) {
@@ -36,6 +37,8 @@ unsafe extern "C" fn _start() -> ! {
         }
         _ => exit(31),
     };
+    threads::test(remote);
+    threads::more(remote);
     check(plan(0, 1, Policy::Fifo).spawn(CHILD, 1) == Err(3), 32);
     join(plan(remote, 1, Policy::Fifo).spawn(CHILD, 10).unwrap(), 10);
     write(b"dyn: FIFO tickless OK\n");
@@ -87,6 +90,16 @@ unsafe extern "C" fn _start() -> ! {
     }
     write(b"dyn: FIFO + EDF order OK\n");
     let rr = plan(1, 4, Policy::RoundRobin);
+    for kind in [14, 13] {
+        let p = Launch { held: true, ..rr }.spawn(CHILD, kind).unwrap();
+        if kind == 14 {
+            tempori::thread::grant_cpu(p, remote).unwrap();
+        }
+        send(p, remote as u64).unwrap();
+        resume(p).unwrap();
+        join(p, kind);
+    }
+    write(b"threads: child CPU grant + reuse OK\n");
     let a = rr.spawn(CHILD, 3).unwrap();
     let b = rr.spawn(CHILD, 3).unwrap();
     join(a, 3);
@@ -140,6 +153,7 @@ unsafe extern "C" fn _start() -> ! {
     // Root exit must clean up a parked child and a CPU-bound one.
     rr.spawn(CHILD, 8).unwrap();
     plan(remote, 5, Policy::Fifo).spawn(CHILD, 4).unwrap();
+    threads::drain(remote);
     exit(0)
 }
 #[panic_handler]

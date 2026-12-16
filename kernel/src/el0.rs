@@ -228,9 +228,8 @@ mod jobs {
     use kernel::memory::UserMap;
     const JOBS: usize = kernel::runqueue::N;
     const HEAP_BASE: u64 = kernel::STACK_TOP + PAGE as u64;
-    // Each scheduled job is pinned to one PE and may have only one
-    // synchronous exception in this code at a time. Never hold a reference
-    // across a yield. A peer can only enqueue a packet, not touch this map.
+    // Dynamic siblings serialize heap operations and copies under transaction().
+    // Leader teardown follows drain. Static jobs remain single-threaded.
     static mut MAPS: [UserMap; JOBS] = [const { UserMap::new() }; JOBS];
     static HEAPS: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
     const EXT: u64 = kernel::STACK_TOP + 4 * PAGE as u64;
@@ -329,6 +328,16 @@ mod jobs {
         }
     }
     fn heap_buffer(i: usize, va: u64, n: usize) -> Option<*mut u8> {
+        if va >= BASE + (2 << 21) {
+            let end = va.checked_add(n.checked_sub(1)? as u64)?;
+            if va >> 21 != end >> 21 {
+                return None;
+            }
+            let root = ROOTS[i].load(Acquire);
+            let first = unsafe { aspace::job_leaf(root, va)? };
+            unsafe { aspace::job_leaf(root, end)? };
+            return Some(((first & 0xffff_f000) + (va & 4095)) as *mut u8);
+        }
         if va >= EXT {
             let offset = (va - EXT) as usize;
             if offset >= N * PAGE {
@@ -400,6 +409,20 @@ mod jobs {
         CONSOLE.store(0, Release);
         result
     }
+    pub unsafe fn thread_enter(pc: u64, sp: u64, tagged: u64) -> u64 {
+        unsafe {
+            asm!("msr daifset,#0xf","dsb ish","ic iallu","dsb ish","msr ttbr0_el1, {}","isb",in(reg)tagged);
+            let result = if crate::secondary::dynamic::stopping(crate::secondary::dynamic::current())
+            {
+                4
+            } else {
+                enter_init(pc, sp, ptr::null())
+            };
+            asm!("msr daifset,#0xf","msr ttbr0_el1, {}","isb",in(reg)mmu::default_kernel_ttbr0());
+            crate::secondary::dynamic::set_root(0);
+            result
+        }
+    }
     pub unsafe fn run_job(i: usize) -> u64 {
         let Some((space, entry)) = (unsafe { ptr::addr_of!(PENDING[i]).read() }) else {
             return 5;
@@ -435,6 +458,7 @@ mod jobs {
                 enter_init(entry, SP, ptr::null())
             };
             if crate::secondary::dynamic::active() {
+                crate::secondary::dynamic::drain(i);
                 crate::secondary::dynamic::set_root(0)
             } else {
                 crate::sched::current_root(0)

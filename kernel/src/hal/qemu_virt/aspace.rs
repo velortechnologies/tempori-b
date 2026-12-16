@@ -270,3 +270,45 @@ pub unsafe fn heap_run(root: u64, first: usize, len: usize, frame: Option<u64>) 
         }
     }
 }
+
+// Dynamic process thread stacks: one private L3 per directory slot.
+// Safety: caller holds the process mapping lock and owns the entire run.
+pub unsafe fn thread_stack(root: u64, slot: usize, pages: usize, run: Option<usize>) -> u64 {
+    assert!(slot < 16 && (1..=64).contains(&pages));
+    let bank = 2 + slot;
+    unsafe {
+        let desc = ((root + 4096) as *mut u64).add(bank);
+        assert_eq!(desc.read_volatile() == 0, run.is_some());
+        if let Some(pa) = run {
+            for k in 0..pages {
+                ((pa as *mut u64).add(512 - pages + k))
+                    .write(super::mmu::user_leaf((pa + (1 + k) * 4096) as u64, false));
+            }
+            core::arch::asm!("dsb ishst");
+            desc.write_volatile(pte_l1_table_for_pa(pa as u64));
+        } else {
+            desc.write_volatile(0);
+        }
+        core::arch::asm!("dsb ishst", "isb");
+    }
+    USER_GIB4_BASE + (((bank + 1) as u64) << 21) - 16
+}
+/// Safety: serialized with all changes to this process's page tables.
+pub unsafe fn job_leaf(root: u64, va: u64) -> Option<u64> {
+    let offset = va.checked_sub(USER_GIB4_BASE)?;
+    if offset >= 18 << 21 {
+        return None;
+    }
+    unsafe {
+        let d = ((root + 4096) as *const u64)
+            .add((offset >> 21) as usize)
+            .read_volatile();
+        if d & 3 != 3 {
+            return None;
+        }
+        let p = ((d & 0xffff_f000) as *const u64)
+            .add(((offset >> 12) & 511) as usize)
+            .read_volatile();
+        (p & 0x43 == 0x43).then_some(p)
+    }
+}

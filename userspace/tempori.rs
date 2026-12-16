@@ -3,7 +3,7 @@
 use core::arch::asm;
 fn call(op: u64, mut x0: u64, x1: u64, x2: u64, x3: u64, x4: u64) -> i64 {
     unsafe {
-        asm!("svc #26",in("x8") op,inlateout("x0") x0,in("x1") x1,in("x2") x2,in("x3") x3,in("x4") x4);
+        asm!("svc #26",in("x8") op,inlateout("x0") x0,inlateout("x1") x1=>_,in("x2") x2,in("x3") x3,in("x4") x4);
     }
     x0 as i64
 }
@@ -341,3 +341,6 @@ pub mod dynamic {
         invoke(27, 0, 0, 0).unwrap()
     }
 }
+
+#[path = "thread.rs"]
+pub mod thread;

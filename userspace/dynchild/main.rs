@@ -88,6 +88,29 @@ unsafe extern "C" fn _start(args: *const u64) -> ! {
             }
             exit(12)
         }
+        13 | 14 => {
+            use tempori::thread::{self, Builder};
+            let cpu = recv(0, now() + 2_000_000_000).unwrap() as u8;
+            let cfg = Builder::new().cpu(cpu).priority(3);
+            if cfg.priority(31).spawn(|| {}).err() != Some(8) {
+                exit(101)
+            }
+            let h = cfg.spawn(move || {
+                if thread::cpu() != Ok(cpu) || pid() != Ok(me) || kill(0) != Err(8) {
+                    exit(102)
+                }
+                send(me, 77).unwrap();
+                29u32
+            });
+            if arg == 13 {
+                exit(if h.err() == Some(8) { 13 } else { 103 })
+            }
+            let h = h.unwrap();
+            if recv(h.id(), now() + 2_000_000_000) != Ok(77) || h.join() != Ok(29) {
+                exit(104)
+            }
+            exit(14)
+        }
         9 => unsafe { asm!("brk #1", options(noreturn)) },
         _ => exit(95),
     }

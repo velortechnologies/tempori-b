@@ -5,9 +5,25 @@ capture = import_module("smp-pair").capture
 for n in range(int(sys.argv[1]) if len(sys.argv)>1 else 1):
     for flags in ("smp=3", "smp=8 isolated=2 dedicated=3"):
         out = capture(["./run", *flags.split(), "user=dynamic"], b"] 0: ready")
-        for marker in ("16 live, stale PID + 60 reaps OK", "FIFO + EDF order OK",
-                       "RR preemption + SIMD/TLS OK", "inter-CPU PI + rollback OK",
-                       "blocking send + timeout OK", "FIFO tickless OK", "scoped kill + PID reuse OK", "channels + fault cleanup OK", "proc: lifecycle OK"):
+        for marker in (
+            "threads: TLS registers OK",
+            "threads: child CPU grant + reuse OK",
+            "threads: join + futex OK",
+            "threads: cancel + stale TID OK",
+            "threads: shared heap + mutex OK",
+            "threads: PI boost + restore OK",
+            "threads: guard + detach OK",
+            "threads: drain running + held",
+            "16 live, stale PID + 60 reaps OK",
+            "FIFO + EDF order OK",
+            "RR preemption + SIMD/TLS OK",
+            "inter-CPU PI + rollback OK",
+            "blocking send + timeout OK",
+            "FIFO tickless OK",
+            "scoped kill + PID reuse OK",
+            "channels + fault cleanup OK",
+            "proc: lifecycle OK",
+        ):
             if marker not in out:
                 raise SystemExit(out[-1600:])
         if "isolated" in flags and "reserved CPUs rejected" not in out: raise SystemExit(out[-1600:])
