@@ -145,7 +145,13 @@ fn fs_call(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
 
 // x19..x29 are preserved by AAPCS. Nonzero result unwinds to enter_init's caller.
 #[unsafe(no_mangle)]
-extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, ctx: &Context<'_>) -> u64 {
+extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<'_>) -> u64 {
+    #[cfg(feature = "smp")]
+    if raw.is_null() {
+        return crate::secondary::pair_call(regs, esr);
+    }
+    // enter_init saves the live launch context on the private EL1 stack.
+    let ctx = unsafe { &*raw };
     if esr >> 26 != 0x15 {
         uart::puts("el0: exception ESR=");
         uart::put_u64_decimal(esr);
@@ -210,24 +216,11 @@ unsafe fn launch(
     env: &[u8; 256],
     restore: u64,
 ) -> u64 {
-    let Ok((entry, bytes)) = kernel::init_segment(image) else {
+    let Some(entry) = (unsafe { prepare(ctx.slot, image, args, env) }) else {
         return (-8i64) as u64;
     };
-    let Slot { code, stack, root } = ctx.slot;
     unsafe {
-        ptr::write_bytes(code, 0, PAGE);
-        ptr::write_bytes(stack, 0, PAGE);
-        ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len());
-        ptr::copy_nonoverlapping(args.as_ptr(), stack.add(PAGE - 512), 256);
-        ptr::copy_nonoverlapping(env.as_ptr(), stack.add(PAGE - 256), 256);
-        let ctr: u64;
-        asm!("mrs {}, ctr_el0",out(reg)ctr);
-        let line = 4usize << ((ctr >> 16) & 15);
-        for off in (0..PAGE).step_by(line) {
-            asm!("dc cvau, {}",in(reg)code.add(off));
-        }
-        asm!("dsb ish", "ic iallu", "dsb ish", "isb");
-        install(root);
+        install(ctx.slot.root);
         let status = enter_init(
             entry,
             aspace::USER_TEST_LIMIT - 512,
@@ -267,3 +260,70 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
         _ => "el0: init failed\n",
     });
 }
+
+unsafe fn prepare(slot: Slot, image: &[u8], args: &[u8; 256], env: &[u8; 256]) -> Option<u64> {
+    let (entry, bytes) = kernel::init_segment(image).ok()?;
+    let Slot { code, stack, .. } = slot;
+    unsafe {
+        ptr::write_bytes(code, 0, PAGE);
+        ptr::write_bytes(stack, 0, PAGE);
+        ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len());
+        ptr::copy_nonoverlapping(args.as_ptr(), stack.add(PAGE - 512), 256);
+        ptr::copy_nonoverlapping(env.as_ptr(), stack.add(PAGE - 256), 256);
+        let ctr: u64;
+        asm!("mrs {}, ctr_el0",out(reg)ctr);
+        let line = 4usize << ((ctr >> 16) & 15);
+        for off in (0..PAGE).step_by(line) {
+            asm!("dc cvau, {}",in(reg)code.add(off));
+        }
+        asm!("dsb ish", "ic iallu", "dsb ish", "isb");
+    }
+    Some(entry)
+}
+#[cfg(feature = "smp")]
+mod pair {
+    use super::*;
+    use core::sync::atomic::{
+        AtomicU64,
+        Ordering::{Acquire, Release},
+    };
+    static ROOTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static ENTRY: AtomicU64 = AtomicU64::new(0);
+    static FAULT: AtomicU64 = AtomicU64::new(0);
+    pub fn pair_enabled() -> bool {
+        ENTRY.load(Acquire) != 0
+    }
+    pub fn fault_expected() -> bool {
+        FAULT.load(Acquire) != 0
+    }
+    // CPU0 exclusively prepares both frames before either secondary starts.
+    pub unsafe fn prepare_pair(image: &[u8], fault: bool) {
+        let mut entry = 0;
+        for (i, root) in ROOTS.iter().enumerate() {
+            let slot = unsafe { Slot::new(i) }.expect("pair tables");
+            let mut args = [0; 256];
+            args[0] = (i + 1) as u8;
+            args[1] = fault as u8;
+            entry = unsafe { prepare(slot, image, &args, &[0; 256]) }.expect("pair ELF");
+            root.store(slot.root, Release);
+        }
+        assert_ne!(ROOTS[0].load(Acquire), ROOTS[1].load(Acquire));
+        FAULT.store(fault as u64, Release);
+        ENTRY.store(entry, Release);
+    }
+    pub unsafe fn run_pair(id: usize) -> u64 {
+        let entry = ENTRY.load(Acquire);
+        let root = ROOTS[id - 1].load(Acquire);
+        let saved: u64;
+        unsafe {
+            asm!("mrs {}, daif","msr daifset,#0xf","ic iallu","dsb ish","isb",out(reg)saved);
+            install(root);
+            let result = enter_init(entry, aspace::USER_TEST_LIMIT - 512, ptr::null());
+            install(mmu::default_kernel_ttbr0());
+            asm!("msr daif, {}",in(reg)saved);
+            result
+        }
+    }
+}
+#[cfg(feature = "smp")]
+pub use pair::*;

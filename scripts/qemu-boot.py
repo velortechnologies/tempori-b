@@ -48,6 +48,10 @@ def main() -> int:
     if len(counts)>1 or count not in ("probe", *map(str, range(1,9))):
         raise SystemExit("use smp=1..8 or smp=probe")
     cpus = 2 if count == "probe" else int(count)
+    users = [w for w in words if w.startswith("user=")]
+    if any(w in ("user=pi", "user=pi-fault") for w in users):
+        if cpus < 3 or len(users) != 1 or any(w.startswith("mode=") for w in words):
+            raise SystemExit("use ./run smp=3..8 user=pi or user=pi-fault without mode=")
     release = os.environ.get("RTOS_KERNEL_RELEASE") == "1"
     if os.environ.get("NO_BUILD") != "1":
         cmd = [

@@ -258,6 +258,9 @@ pub fn start(plan: &Plan) {
     }
     check_ipi(plan);
     check_mail(plan);
+    if crate::el0::pair_enabled() {
+        verify_pair();
+    }
 }
 
 pub fn notify(cpu: usize) -> bool {
@@ -362,6 +365,10 @@ fn echo(id: usize) -> ! {
             park()
         }
     }
+    if id <= 2 && crate::el0::pair_enabled() {
+        let status = unsafe { crate::el0::run_pair(id) };
+        RESULTS[id - 1].store(status, Release);
+    }
     // No workload after this bounded bring-up demo.
     crate::native::sleep_until(u64::MAX);
     park()
@@ -423,5 +430,72 @@ fn check_mail(plan: &Plan) {
         uart::puts(" SGI=");
         uart::put_u64_decimal(ipis);
         uart::puts("\n");
+    }
+}
+
+static RESULTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static RECEIVED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+// Demo only: fixed peers, one word by value. No EL0 pointers or EL1 mail frames.
+pub fn pair_call(regs: &mut [u64; 20], esr: u64) -> u64 {
+    let id = sched::cpu_id();
+    if !(1..=2).contains(&id) {
+        return 3;
+    }
+    let peer = 3 - id;
+    if esr >> 26 != 0x15 {
+        let far: u64;
+        unsafe {
+            asm!("mrs {},far_el1",out(reg)far);
+        }
+        return if esr >> 26 == 0x24 && esr & 0x7f == 0x4f && far == 0x1_0000_0000 {
+            2
+        } else {
+            3
+        };
+    }
+    if esr & 0xffff != crate::native::GATE {
+        return 3;
+    }
+    regs[0] = match regs[8] {
+        6 => return if regs[0] == 0 { 1 } else { 3 },
+        12 => {
+            let mut p = Packet::EMPTY;
+            p.len = 8;
+            p.data[..8].copy_from_slice(&regs[0].to_le_bytes());
+            if LANES[id][peer].send(&p).is_err() {
+                return 3;
+            }
+            0
+        }
+        13 => match LANES[peer][id].recv() {
+            Ok(p) if p.len == 8 => {
+                RECEIVED[id - 1].fetch_add(1, Release);
+                u64::from_le_bytes(p.data[..8].try_into().unwrap())
+            }
+            Err(IpcError::Empty) => 0,
+            _ => return 3,
+        },
+        _ => return 3,
+    };
+    0
+}
+fn verify_pair() {
+    let deadline = time::monotonic_ns() + 5_000_000_000;
+    for i in 0..2 {
+        while RESULTS[i].load(Acquire) == 0 {
+            assert!(time::monotonic_ns() < deadline, "EL0 pair timeout");
+            core::hint::spin_loop();
+        }
+        let expected = if i == 1 && crate::el0::fault_expected() {
+            2
+        } else {
+            1
+        };
+        assert_eq!(RESULTS[i].load(Acquire), expected);
+        assert_eq!(RECEIVED[i].load(Acquire), 1000);
+    }
+    uart::puts("smp: EL0 CPU1 Dorian <-> CPU2 Kira: пі rounds=1000\n");
+    if crate::el0::fault_expected() {
+        uart::puts("smp: CPU2 RX fault contained\n");
     }
 }

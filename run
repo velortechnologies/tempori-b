@@ -14,8 +14,12 @@ unset CARGO_TARGET_DIR
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat"; rmdir "$tmp"' EXIT
 for app in init bsh ls env cat; do
+    src=$app
+    if [ "$app" = init ]; then
+        for word do case "$word" in user=pi|user=pi-fault) src=pi;; esac; done
+    fi
     rustc --edition 2024 --target aarch64-unknown-none-softfloat -C panic=abort -C opt-level=z -C lto=fat \
-    -C link-arg=-Tuserspace/init/init.ld -C link-arg=-zmax-page-size=4096 userspace/"$app"/main.rs -o "$tmp/$app"
+    -C link-arg=-Tuserspace/init/init.ld -C link-arg=-zmax-page-size=4096 userspace/"$src"/main.rs -o "$tmp/$app"
 done
 export TEMPORI_BIN="$tmp"
 export TEMPORI_INIT="$tmp/init"

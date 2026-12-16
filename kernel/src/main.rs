@@ -438,7 +438,26 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         {
             kernel::bsp::uart::puts("smp: CPU0 shared online\n");
             #[cfg(feature = "smp")]
-            secondary::start(&plan);
+            {
+                let mut users = bootargs
+                    .split(|b| b.is_ascii_whitespace() || *b == 0)
+                    .filter(|s| s.starts_with(b"user="));
+                let user = users.next();
+                assert!(users.next().is_none(), "only one user mode allowed");
+                if matches!(user, Some(b"user=pi" | b"user=pi-fault")) {
+                    assert!(
+                        plan.count >= 3 && boot_mode == BootMode::Regular,
+                        "pi requires smp=3..8 and regular mode"
+                    );
+                    unsafe {
+                        kernel::usermode1::probe_usermode1_from_dtb(dtb, |image, _| {
+                            el0::prepare_pair(image, user == Some(b"user=pi-fault"));
+                        });
+                    }
+                    assert!(el0::pair_enabled());
+                }
+                secondary::start(&plan);
+            }
         }
 
         if boot_mode == BootMode::Regular {
