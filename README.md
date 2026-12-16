@@ -58,16 +58,24 @@ errno. Local bindings: userspace/tempori.rs. Run python3 scripts/bsh-smoke.py.
 
 ### Environment and external commands
 
-The default RAMFS includes three independent EL0 binaries: /bin/bsh,
-/bin/ls and /bin/env. Try NAME=Bird, env, unset NAME, PATH=/missing:/bin,
+The default RAMFS includes four independent EL0 binaries: /bin/bsh,
+/bin/ls, /bin/env and /bin/cat. Try NAME=Bird, env, unset NAME, PATH=/missing:/bin,
 ls /bin, unset PATH, /bin/ls /etc, PATH=/bin. Assignments are exported
 automatically; no quoting, whitespace in values, or variable expansion yet.
-Only absolute search directories and absolute explicit paths are supported.
+Explicit paths and nonempty PATH entries can be relative to the working directory.
+The shell builtin cd [path] defaults to /; failed changes leave cwd intact.
+Try cd /etc, ls, cat hostname, cd .., cat etc/hostname. cat concatenates
+one or more files verbatim; no stdin mode yet.
 Shell changes live for this session; every child inherits a private copy.
 
 Native SVC 26 operation 9 is synchronous spawn_wait: x0/x1 specify the
-absolute path and its byte length, x2 and x3 point to argv and environment
+executable path and its byte length, x2 and x3 point to argv and environment
 blocks (256 bytes each, NUL-separated, zero-padded). At program entry x0
 points to both blocks consecutively above SP. Each program has one RX page
 and one RW/NX stack page. There is one reusable child slot, no recursive
 spawning, preemption, or general POSIX process model. Boot code is trusted.
+
+Each child inherits its own working directory index, independent of env.
+SVC 26 operations 10 (chdir) and 11 (read_at) take path pointer/length
+in x0/x1. read_at takes offset, writable stack buffer and capacity in
+x2..x4 and returns at most 256 bytes per call, zero at EOF or negative errno.

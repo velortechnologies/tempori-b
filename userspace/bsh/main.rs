@@ -43,18 +43,14 @@ fn update(env: &mut [u8; 256], key: &[u8], assignment: Option<&[u8]>) {
 
 fn search(cmd: &[u8], args: &[u8; 256], env: &[u8; 256]) -> i64 {
     if cmd.contains(&b'/') {
-        return if cmd.starts_with(b"/") {
-            spawn_wait(cmd, args, env)
-        } else {
-            -2
-        };
+        return spawn_wait(cmd, args, env);
     }
     let Some(path) = getenv(env, b"PATH") else {
         return -2;
     };
     let mut buf = [0; 256];
     for dir in path.split(|&b| b == b':') {
-        if !dir.starts_with(b"/") {
+        if dir.is_empty() {
             continue;
         }
         let n = dir.len();
@@ -77,6 +73,19 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         .split(|b| b.is_ascii_whitespace())
         .filter(|s| !s.is_empty());
     let Some(cmd) = words.next() else { return };
+    if cmd == b"cd" {
+        let path = words.next().unwrap_or(b"/");
+        if words.next().is_some() {
+            write(b"usage: cd [path]\r\n");
+            return;
+        }
+        match tempori::chdir(path) {
+            0 => (),
+            -20 => write(b"cd: not a directory\r\n"),
+            _ => write(b"cd: no such directory\r\n"),
+        }
+        return;
+    }
     if cmd == b"unset" {
         let key = words.next().unwrap_or(b"");
         if words.next().is_some() {

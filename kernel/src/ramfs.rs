@@ -18,6 +18,9 @@ pub struct DirEntry<'a> {
     pub size: usize,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Dir(usize);
+
 pub struct RamFs<'a> {
     nodes: [Node<'a>; MAX_NODES],
     used: usize,
@@ -77,18 +80,21 @@ impl<'a> RamFs<'a> {
         (1..self.used).find(|&i| self.nodes[i].parent == parent && self.nodes[i].name == name)
     }
 
-    fn lookup(&self, path: &[u8]) -> Result<usize> {
-        if !path.starts_with(b"/") || path.contains(&0) {
+    fn resolve(&self, cwd: Dir, path: &[u8]) -> Result<usize> {
+        if path.is_empty() || path.contains(&0) {
             return Err("ramfs: invalid path");
         }
-        let mut i = 0;
-        for part in path.split(|&b| b == b'/').skip(1) {
+        let mut i = if path.starts_with(b"/") { 0 } else { cwd.0 };
+        if i >= self.used {
+            return Err("ramfs: invalid directory");
+        }
+        for part in path.split(|&b| b == b'/') {
             if self.nodes[i].data.is_some() {
                 return Err("ramfs: not a directory");
             }
             match part {
                 b"" | b"." => continue,
-                b".." => return Err("ramfs: parent traversal"),
+                b".." => i = self.nodes[i].parent,
                 _ => i = self.child(i, part).ok_or("ramfs: not found")?,
             }
         }
@@ -96,16 +102,40 @@ impl<'a> RamFs<'a> {
     }
 
     pub fn read(&self, path: &[u8]) -> Result<&'a [u8]> {
-        self.nodes[self.lookup(path)?]
+        self.read_at(Dir::default(), Self::absolute(path)?)
+    }
+
+    fn absolute(path: &[u8]) -> Result<&[u8]> {
+        if !path.starts_with(b"/") || path.split(|&c| c == b'/').any(|p| p == b"..") {
+            return Err("ramfs: invalid path");
+        }
+        Ok(path)
+    }
+
+    pub fn read_at(&self, cwd: Dir, path: &[u8]) -> Result<&'a [u8]> {
+        self.nodes[self.resolve(cwd, path)?]
             .data
             .ok_or("ramfs: is a directory")
     }
 
     pub fn read_dir(&self, path: &[u8]) -> Result<impl Iterator<Item = DirEntry<'a>> + '_> {
-        let i = self.lookup(path)?;
+        self.read_dir_at(Dir::default(), Self::absolute(path)?)
+    }
+
+    pub fn directory(&self, cwd: Dir, path: &[u8]) -> Result<Dir> {
+        let i = self.resolve(cwd, path)?;
         if self.nodes[i].data.is_some() {
             return Err("ramfs: not a directory");
         }
+        Ok(Dir(i))
+    }
+
+    pub fn read_dir_at(
+        &self,
+        cwd: Dir,
+        path: &[u8],
+    ) -> Result<impl Iterator<Item = DirEntry<'a>> + '_> {
+        let Dir(i) = self.directory(cwd, path)?;
         Ok(self.nodes[1..self.used]
             .iter()
             .filter(move |n| n.parent == i)

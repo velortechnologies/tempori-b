@@ -1,8 +1,9 @@
 //! Trusted, synchronous boot programs before GIC/scheduler initialization.
 use crate::native;
+use core::cell::Cell;
 use core::{arch::asm, ptr};
 use kernel::bsp::{aspace, mmu, uart};
-use kernel::ramfs::RamFs;
+use kernel::ramfs::{Dir, RamFs};
 const BASE: u64 = aspace::USER_GIB4_BASE;
 const PAGE: usize = 4096;
 #[repr(align(4096))]
@@ -32,6 +33,7 @@ struct Context<'a> {
     fs: &'a RamFs<'a>,
     slot: Slot,
     child: Option<Slot>,
+    cwd: Cell<Dir>,
 }
 unsafe extern "C" {
     fn enter_init(pc: u64, sp: u64, fs: *const ()) -> u64;
@@ -78,7 +80,7 @@ fn readdir(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
         Ok(n) => n,
         Err(e) => return e,
     };
-    let mut entries = match ctx.fs.read_dir(&buf[..len]) {
+    let mut entries = match ctx.fs.read_dir_at(ctx.cwd.get(), &buf[..len]) {
         Ok(it) => it,
         Err("ramfs: not a directory") => return (-20i64) as u64,
         Err(_) => return (-2i64) as u64,
@@ -89,23 +91,56 @@ fn readdir(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
     let Some(entry) = entries.nth(regs[2] as usize) else {
         return 0;
     };
-    let Some(off) = regs[3].checked_sub(BASE + 3 * 4096) else {
-        return (-14i64) as u64;
-    };
-    if off > PAGE as u64 || entry.name.len() > PAGE - off as usize {
-        return (-14i64) as u64;
+    match copy_out(ctx.slot, regs[3], regs[4], entry.name) {
+        Ok(n) => n | (u64::from(entry.is_dir) << 16),
+        Err(e) => e,
     }
-    if regs[4] < entry.name.len() as u64 {
-        return (-34i64) as u64;
+}
+
+fn copy_out(slot: Slot, addr: u64, capacity: u64, data: &[u8]) -> Result<u64, u64> {
+    let fault = (-14i64) as u64;
+    let off = addr.checked_sub(BASE + 3 * 4096).ok_or(fault)?;
+    if off > PAGE as u64 || data.len() > PAGE - off as usize {
+        return Err(fault);
+    }
+    if capacity < data.len() as u64 {
+        return Err((-34i64) as u64);
     }
     unsafe {
-        ptr::copy_nonoverlapping(
-            entry.name.as_ptr(),
-            ctx.slot.stack.add(off as usize),
-            entry.name.len(),
-        );
+        ptr::copy_nonoverlapping(data.as_ptr(), slot.stack.add(off as usize), data.len());
     }
-    entry.name.len() as u64 | (u64::from(entry.is_dir) << 16)
+    Ok(data.len() as u64)
+}
+
+fn fs_call(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
+    let mut buf = [0; 256];
+    let len = match copy_in(ctx.slot, regs[0], regs[1], &mut buf) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    let path = &buf[..len];
+    let cwd = ctx.cwd.get();
+    let result = if regs[8] == 10 {
+        ctx.fs.directory(cwd, path).map(|dir| {
+            ctx.cwd.set(dir);
+            0
+        })
+    } else {
+        ctx.fs.read_at(cwd, path).map(|data| {
+            let rest = data.get(regs[2] as usize..).unwrap_or_default();
+            let n = rest.len().min(256).min(regs[4] as usize);
+            if n == 0 {
+                return 0;
+            }
+            copy_out(ctx.slot, regs[3], regs[4], &rest[..n]).unwrap_or_else(|e| e)
+        })
+    };
+    match result {
+        Ok(n) => n,
+        Err("ramfs: not a directory") => (-20i64) as u64,
+        Err("ramfs: is a directory") => (-21i64) as u64,
+        Err(_) => (-2i64) as u64,
+    }
 }
 
 // x19..x29 are preserved by AAPCS. Nonzero result unwinds to enter_init's caller.
@@ -123,6 +158,7 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, ctx: &Context<'_>) -
         (native::GATE, 7) => u64::from(uart::read_byte()),
         (native::GATE, 8) => readdir(ctx, regs),
         (native::GATE, 9) => spawn_wait(ctx, regs),
+        (native::GATE, 10 | 11) => fs_call(ctx, regs),
         _ => native::ENOSYS,
     };
     0
@@ -155,13 +191,14 @@ fn spawn_wait(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
     if args[255] != 0 || env[255] != 0 || args[0] == 0 {
         return (-22i64) as u64;
     }
-    let Ok(image) = ctx.fs.read(&path[..len]) else {
+    let Ok(image) = ctx.fs.read_at(ctx.cwd.get(), &path[..len]) else {
         return (-2i64) as u64;
     };
     let child = Context {
         fs: ctx.fs,
         slot,
         child: None,
+        cwd: ctx.cwd.clone(),
     };
     unsafe { launch(&child, image, &args, &env, ctx.slot.root) }
 }
@@ -216,6 +253,7 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
         fs,
         slot,
         child: Some(child),
+        cwd: Cell::default(),
     };
     let mut args = [0; 256];
     args[..name.len()].copy_from_slice(name);

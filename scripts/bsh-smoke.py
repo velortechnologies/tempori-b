@@ -25,13 +25,13 @@ try:
     expect(b"Bird Shell\r\nbsh> ")
     cases = [
         (b"ls", b"bin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
-        (b"ls /bin", b"bsh\r\nls\r\nenv\r\n"),
+        (b"ls /bin", b"bsh\r\nls\r\nenv\r\ncat\r\n"),
         (b"ls /sbin", b"init\r\n"),
         (b"ls /etx\x7fc", b"hostname\r\n"),
         (b"ls /dev", b""),
         (b"ls /missing", b"ls: no such directory\r\n"),
         (b"ls /bin/bsh", b"ls: not a directory\r\n"),
-        (b"ls /bin /etc", b"usage: ls [/path]\r\n"),
+        (b"ls /bin /etc", b"usage: ls [path]\r\n"),
         (b"unknown", b"bsh: unknown command\r\n"),
         (b"env", b"PATH=/bin\r\n"),
         (b"BIRD=Kira", b""),
@@ -53,6 +53,25 @@ try:
         (b"env", b"BIRD=Pi\r\nPATH=/missing:/bin\r\nEMPTY=\r\n"),
         (b"unset BIRD", b""),
         (b"env", b"PATH=/missing:/bin\r\nEMPTY=\r\n"),
+    ]
+    cases += [
+        (b"cd /etc", b""),
+        (b"ls", b"hostname\r\n"),
+        (b"cat hostname", b"tempori-b\n"),
+        (b"cd hostname", b"cd: not a directory\r\n"),
+        (b"cd missing/..", b"cd: no such directory\r\n"),
+        (b"cat ./hostname /etc/hostname", b"tempori-b\ntempori-b\n"),
+        (b"cat .", b"cat: .: is a directory\r\n"),
+        (b"cat absent hostname", b"cat: absent: no such file\r\ntempori-b\n"),
+        (b"cat", b"usage: cat FILE...\r\n"),
+        (b"../bin/cat ../etc//hostname", b"tempori-b\n"),
+        (b"cd ..", b""),
+        (b"cd ../../bin", b""),
+        (b"PATH=.", b""),
+        (b"cat ../etc/hostname", b"tempori-b\n"),
+        (b"./ls ../etc", b"hostname\r\n"),
+        (b"cd", b""),
+        (b"/bin/ls", b"bin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
     ]
     for cmd, reply in cases:
         p.stdin.write(cmd + b"\r")

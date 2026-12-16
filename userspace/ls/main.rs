@@ -41,9 +41,9 @@ fn ls(path: &[u8]) {
 #[unsafe(no_mangle)]
 pub extern "C" fn _start(start: &tempori::Start) -> ! {
     let mut args = tempori::strings(&start.args).skip(1);
-    let path = args.next().unwrap_or(b"/");
-    if args.next().is_some() || !path.starts_with(b"/") {
-        write(b"usage: ls [/path]\r\n");
+    let path = args.next().unwrap_or(b".");
+    if args.next().is_some() {
+        write(b"usage: ls [path]\r\n");
         exit(2);
     }
     ls(path);

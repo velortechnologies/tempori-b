@@ -56,3 +56,16 @@ pub fn spawn_wait(path: &[u8], args: &[u8; 256], env: &[u8; 256]) -> i64 {
         0,
     )
 }
+pub fn chdir(path: &[u8]) -> i64 {
+    call(10, path.as_ptr() as u64, path.len() as u64, 0, 0, 0)
+}
+pub fn read_at(path: &[u8], offset: u64, out: &mut [u8]) -> i64 {
+    call(
+        11,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        offset,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+    )
+}

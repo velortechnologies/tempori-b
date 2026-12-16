@@ -32,7 +32,7 @@ def write_initrd_tar(path: str, init: bytes | None = None, bindir: Path | None =
             folder.mode = 0o755
             tf.addfile(folder)
         if bindir is not None:
-            for name in ("bsh", "ls", "env"):
+            for name in ("bsh", "ls", "env", "cat"):
                 program = (bindir / name).read_bytes()
                 item = tarfile.TarInfo("bin/" + name)
                 item.mode = 0o755
