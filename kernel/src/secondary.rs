@@ -56,8 +56,25 @@ extern "C" fn pe_rust(id: usize) -> ! {
         sched::bind(id, irq as usize);
         asm!("msr VBAR_EL1, {}","isb",in(reg)core::ptr::addr_of!(crate::vectors),options(nostack));
     }
-    ONLINE[id].store(1, Release);
-    park()
+    unsafe {
+        sched::init_idle();
+    }
+    kernel::bsp::gic::init_local(id);
+    crate::arch_timer::rearm();
+    unsafe {
+        asm!("msr daifclr, #3", "isb", options(nostack));
+    }
+    while crate::intr_count::arch_timer_interrupt_count() < 3 {
+        unsafe {
+            asm!("wfi", options(nostack));
+        }
+    }
+    ONLINE[id].store(crate::intr_count::arch_timer_interrupt_count(), Release);
+    loop {
+        unsafe {
+            asm!("wfi", options(nostack));
+        }
+    }
 }
 fn park() -> ! {
     loop {
@@ -86,6 +103,8 @@ pub fn start(plan: &Plan) {
             }
             core::hint::spin_loop();
         }
-        uart::puts(" online\n");
+        uart::puts(" online timer_irqs=");
+        uart::put_u64_decimal(ONLINE[id].load(Acquire));
+        uart::puts("\n");
     }
 }

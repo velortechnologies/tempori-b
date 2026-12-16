@@ -10,16 +10,41 @@ fn sgi_frame(cpu: u64) -> u64 {
 }
 
 pub fn init() {
-    /*
-     * Distributor: ARE_NS + EnableGrp1NS — timer PPI is non-secure Group 1.
-     * (Bit 1 is EnableGrp1S; bit 2 is EnableGrp1NS — see ARM IHI0069 GICD_CTLR.)
-     */
-    mmio::write32(GICD_BASE, (1 << 5) | (1 << 2) | (1 << 0));
+    // QEMU virt (secure=off): single security state. Enable Group 1,
+    // not Group 0. Preserve the affinity routing mode set by the machine.
+    let ctlr = mmio::read32(GICD_BASE);
+    mmio::write32(GICD_BASE, ctlr | (1 << 1));
     while mmio::read32(GICD_BASE) & (1 << 31) != 0 {
         core::hint::spin_loop();
     }
 
-    let sgi = sgi_frame(0);
+    // External devices belong to CPU0. Leave all SPIs masked until a
+    // driver opts in. Affinity 0 routes to PE0 on the virt machine.
+    let limit = (32 * ((mmio::read32(GICD_BASE + 4) & 31) + 1)).min(1020);
+    for id in (32..limit).step_by(32) {
+        mmio::write32(GICD_BASE + 0x180 + u64::from(id / 32) * 4, u32::MAX);
+    }
+    while mmio::read32(GICD_BASE) & (1 << 31) != 0 {
+        core::hint::spin_loop();
+    }
+    for id in 32..limit {
+        let reg = GICD_BASE + 0x6000 + 8 * u64::from(id);
+        unsafe {
+            core::ptr::write_volatile(reg as *mut u64, 0);
+        }
+    }
+    init_local(0);
+}
+
+pub fn init_local(cpu: usize) {
+    let redistributor = sgi_frame(cpu as u64) - GICR_SGI_OFFSET;
+    let waker = redistributor + 0x14;
+    mmio::write32(waker, mmio::read32(waker) & !2);
+    while mmio::read32(waker) & 4 != 0 {
+        core::hint::spin_loop();
+    }
+    let sgi = sgi_frame(cpu as u64);
+    mmio::write32(sgi + 0x180, u32::MAX);
     /* Mark SGIs/PPIs as Group 1 (NS). */
     mmio::write32(sgi + 0x080, u32::MAX);
 

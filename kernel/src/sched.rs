@@ -230,6 +230,16 @@ unsafe fn push_synthetic_frame(stack_base: *const u8, stack_size: usize, entry: 
     frame_base as u64
 }
 
+#[cfg(all(board = "qemu_virt", feature = "smp"))]
+pub unsafe fn init_idle() {
+    let cpu = local();
+    (*cpu).threads[0].edf_deadline_ns = EDF_DEADLINE_IDLE;
+    for i in 1..MAX_THREADS {
+        (*cpu).threads[i].state = ThreadState::Sleeping;
+        (*cpu).threads[i].wake_at = u64::MAX;
+    }
+}
+
 pub unsafe fn init(boot_mode: BootMode) {
     ipc::reset_broker_for_boot();
     (*local()).threads[0] = Thread::new(0);

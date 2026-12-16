@@ -91,27 +91,31 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
     if id == PPI_ARCH_TIMER {
         intr_count::note_arch_timer_interrupt();
         let mut irq_lat_active = false;
-        let now_ns = if kernel::kernel_boot_mode() == BootMode::TestIrqLatency {
-            let cval: u64;
-            let pct: u64;
-            unsafe {
-                asm!(
-                    "mrs {cv}, CNTP_CVAL_EL0",
-                    "mrs {pt}, CNTPCT_EL0",
-                    cv = out(reg) cval,
-                    pt = out(reg) pct,
-                    options(nomem, nostack),
-                );
-            }
-            let n = crate::time::monotonic_ns();
-            irq_lat_active = irq_latency::irq_begin_record(cval, pct, n);
-            n
-        } else {
-            crate::time::monotonic_ns()
-        };
+        let now_ns =
+            if sched::cpu_id() == 0 && kernel::kernel_boot_mode() == BootMode::TestIrqLatency {
+                let cval: u64;
+                let pct: u64;
+                unsafe {
+                    asm!(
+                        "mrs {cv}, CNTP_CVAL_EL0",
+                        "mrs {pt}, CNTPCT_EL0",
+                        cv = out(reg) cval,
+                        pt = out(reg) pct,
+                        options(nomem, nostack),
+                    );
+                }
+                let n = crate::time::monotonic_ns();
+                irq_lat_active = irq_latency::irq_begin_record(cval, pct, n);
+                n
+            } else {
+                crate::time::monotonic_ns()
+            };
         unsafe { sched::on_timer_tick_with_now(now_ns) };
         arch_timer::rearm();
-        if kernel::kernel_boot_mode() == BootMode::TestIrqLatency && irq_lat_active {
+        if sched::cpu_id() == 0
+            && kernel::kernel_boot_mode() == BootMode::TestIrqLatency
+            && irq_lat_active
+        {
             let exit_pct: u64;
             unsafe {
                 asm!("mrs {0}, CNTPCT_EL0", out(reg) exit_pct, options(nomem, nostack));
@@ -232,7 +236,9 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
                      */
                     let now_ns = crate::time::monotonic_ns();
                     let mut irq_lat_active = false;
-                    if kernel::kernel_boot_mode() == BootMode::TestIrqLatency {
+                    if sched::cpu_id() == 0
+                        && kernel::kernel_boot_mode() == BootMode::TestIrqLatency
+                    {
                         let cval: u64;
                         let pct: u64;
                         asm!(
@@ -246,7 +252,10 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
                     }
                     sched::on_timer_tick_with_now(now_ns);
                     arch_timer::rearm();
-                    if kernel::kernel_boot_mode() == BootMode::TestIrqLatency && irq_lat_active {
+                    if sched::cpu_id() == 0
+                        && kernel::kernel_boot_mode() == BootMode::TestIrqLatency
+                        && irq_lat_active
+                    {
                         let exit_pct: u64;
                         asm!("mrs {0}, CNTPCT_EL0", out(reg) exit_pct, options(nomem, nostack));
                         irq_latency::irq_finish_record(exit_pct);
