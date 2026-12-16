@@ -678,7 +678,7 @@ fn verify_pair() {
         4 => "smp: EL0 quad verified rounds=2000\n",
         5 => "smp: EL0 same CPU verified rounds=1000\n",
         6 => "smp: EL0 peer exit verified\n",
-        _ => "smp: EL0 CPU1 Dorian <-> CPU2 Kira: пі rounds=1000\n",
+        _ => "smp: EL0 CPU1 d <-> CPU2 k: пі rounds=1000\n",
     });
     if DEMO.load(Acquire) == 2 {
         uart::puts("smp: CPU2 RX fault contained\n");

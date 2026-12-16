@@ -17,7 +17,7 @@ def boot(n, fault):
     checks = [
         "] 0: ready" in text, text.count(" online") == n,
         text.count("пі rounds=256 SGI=") == n-1,
-        text.count("EL0 CPU1 Dorian <-> CPU2 Kira: пі rounds=1000") == 1,
+        text.count("EL0 CPU1 d <-> CPU2 k: пі rounds=1000") == 1,
         text.count("CPU2 RX fault contained") == int(fault),
     ]
     if n >= 4:
