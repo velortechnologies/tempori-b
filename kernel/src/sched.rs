@@ -552,15 +552,13 @@ pub extern "C" fn thread_b_main() -> ! {
 /// Prints `T=<ms>ms` plus a line break from [`time::monotonic_ns`] / 1_000_000 (smoke parses this line; UART emits CRLF).
 #[unsafe(no_mangle)]
 pub extern "C" fn thread_time_main() -> ! {
-    #[cfg(all(board = "odroid", feature = "smp"))]
-    let mut probe = crate::n2::Probe::new();
     loop {
         let ms = time::monotonic_ns() / 1_000_000;
         uart::puts("T=");
         uart::put_u64_decimal(ms);
         uart::puts("ms\n");
         #[cfg(all(board = "odroid", feature = "smp"))]
-        probe.step();
+        crate::n2::report();
         sleep_for_ns(1_000_000_000);
     }
 }

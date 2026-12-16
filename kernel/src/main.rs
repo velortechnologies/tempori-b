@@ -520,6 +520,10 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         #[cfg(board = "rpi5")]
         kernel::bsp::gic::report_bringup_snapshot();
         unsafe { sched::init(boot_mode) };
+        #[cfg(all(board = "odroid", feature = "smp"))]
+        if boot_mode == BootMode::TestScheduler {
+            n2::start();
+        }
         #[cfg(all(board = "qemu_virt", target_os = "none", not(test)))]
         if boot_mode == BootMode::TestMmuB {
             kernel::bsp::uart::puts(

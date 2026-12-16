@@ -1,4 +1,4 @@
-//! Fixed cmod3 bring-up; PSCI SMC, no hotplug. Only CPU0 prints.
+//! Fixed cmod3 bring-up; PSCI SMC, no hotplug. Secondary emits early UART markers before CPU0 reports.
 use crate::{intr_count, sched, time};
 use core::{
     arch::{asm, global_asm},
@@ -41,6 +41,7 @@ static mut N2_STACKS: [Stacks; 5] = [const {
         job: [0; 8192],
     }
 }; 5];
+static GO: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 static STAGE: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 static LIVE: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 global_asm!(
@@ -50,6 +51,16 @@ global_asm!(
 .global n2_start
 n2_start:
  msr daifset,#0xf
+ movz x12,#0x3000
+ movk x12,#0xff80,lsl #16
+ mov w13,#0x5b
+ str w13,[x12]
+ dsb sy
+ mrs x13,CurrentEL
+ lsr x13,x13,#2
+ add w13,w13,#48
+ str w13,[x12]
+ dsb sy
  mrs x9,CurrentEL
  cmp x9,#8
  b.ne 1f
@@ -58,6 +69,11 @@ n2_start:
  mov x9,#3
  msr cnthctl_el2,x9
  msr cntvoff_el2,xzr
+ // Known MMU/cache-off EL1 state on a new PE.
+ movz x9,#0x0800
+ movk x9,#0x30d0,lsl #16
+ msr sctlr_el1,x9
+ msr cptr_el2,xzr
  mov x9,#0x3c5
  msr spsr_el2,x9
  adr x9,1f
@@ -66,6 +82,9 @@ n2_start:
  eret
 1:
  msr spsel,#1
+ mov w13,#0x5d
+ str w13,[x12]
+ dsb sy
  mrs x0,mpidr_el1
  and x0,x0,#0xffff
  cmp x0,#1
@@ -104,6 +123,7 @@ extern "C" fn worker(n: usize) -> ! {
 extern "C" fn n2_rust(n: usize) -> ! {
     unsafe {
         activate();
+        uart::putb(b'M');
         STAGE[n].store(1, Release);
         if id() != IDS[n] {
             loop {
@@ -114,6 +134,9 @@ extern "C" fn n2_rust(n: usize) -> ! {
         sched::bind(n, core::ptr::addr_of_mut!((*s).irq) as usize + 8192);
         asm!("msr vbar_el1, {}","isb",in(reg)core::ptr::addr_of!(crate::vectors));
         sched::init_idle();
+        while GO[n].load(Acquire) < 1 {
+            core::hint::spin_loop();
+        }
         gic::init_local();
         STAGE[n].store(2, Release);
         assert!(sched::install_job(
@@ -122,80 +145,78 @@ extern "C" fn n2_rust(n: usize) -> ! {
             core::ptr::addr_of_mut!((*s).job),
             worker
         ));
+        while GO[n].load(Acquire) < 2 {
+            core::hint::spin_loop();
+        }
         crate::arch_timer::rearm();
         STAGE[n].store(3, Release);
         asm!("msr daifclr,#3", "isb");
+        crate::native::yield_cpu();
         loop {
             asm!("wfi");
         }
     }
 }
-pub struct Probe {
-    start: u64,
-    last: u64,
-    cycles: u32,
-    next: usize,
-}
-impl Probe {
-    pub fn new() -> Self {
-        Self {
-            start: time::monotonic_ns(),
-            last: 0,
-            cycles: 0,
-            next: 1,
-        }
+pub fn report() {
+    let irq = intr_count::arch_timer_interrupt_count();
+    uart::puts("n2: irq");
+    uart::put_u64_decimal(irq);
+    for v in &LIVE[1..] {
+        uart::puts(" ");
+        uart::put_u64_decimal(v.load(Acquire));
     }
-    pub fn step(&mut self) {
-        let irq = intr_count::arch_timer_interrupt_count();
-        uart::puts("n2: irq");
-        uart::put_u64_decimal(irq);
-        for v in &LIVE[1..] {
-            uart::puts(" ");
-            uart::put_u64_decimal(v.load(Acquire));
-        }
-        uart::puts("\n");
-        if irq <= self.last {
-            self.start = time::monotonic_ns();
-            self.cycles = 0;
-        }
-        self.last = irq;
-        self.cycles += 1;
-        if self.cycles < 61
-            || time::monotonic_ns() - self.start < 60_000_000_000
-            || self.next >= 6
-            || id() != 0
-        {
-            return;
-        }
-        let n = self.next;
-        if n > 1 && LIVE[n - 1].load(Acquire) < 3 {
-            return;
-        }
+    uart::puts("\n");
+}
+// CPU0 has DAIF masked. Start one PE at a time; no scheduler dependency.
+pub fn start() {
+    if id() != 0 {
+        return;
+    }
+    for n in 1..6 {
         uart::puts("n2: before SMC CPU");
         uart::put_u64_decimal(n as u64);
         uart::puts("\n");
         let status: u64;
         unsafe {
-            asm!("msr daifset,#3","dsb sy","smc #0","msr daifclr,#3",inlateout("x0")0xc4000003u64=>status,inlateout("x1")IDS[n]=>_,inlateout("x2")n2_start as *const () as u64=>_,inlateout("x3")n as u64=>_,clobber_abi("C"),options(nostack));
+            asm!("dsb sy","smc #0",inlateout("x0")0xc4000003u64=>status,inlateout("x1")IDS[n]=>_,inlateout("x2")n2_start as *const () as u64=>_,inlateout("x3")n as u64=>_,clobber_abi("C"),options(nostack));
         }
         uart::puts("n2: CPU_ON ");
         uart::put_u64_decimal(n as u64);
         uart::puts(" status=");
         uart::put_u64_decimal(status);
         uart::puts("\n");
-        let until = time::monotonic_ns() + 500_000_000;
-        while time::monotonic_ns() < until && LIVE[n].load(Acquire) < 5 {
-            core::hint::spin_loop();
+
+        if status != 0 {
+            return;
         }
-        uart::puts("n2: stage=");
-        uart::put_u64_decimal(STAGE[n].load(Acquire));
-        uart::puts(" worker irq=");
-        uart::put_u64_decimal(LIVE[n].load(Acquire));
-        uart::puts("\n");
-        self.next = if status == 0 && LIVE[n].load(Acquire) >= 5 {
-            n + 1
-        } else {
-            6
-        };
+        for phase in 1..=4 {
+            let start = time::counter();
+            let limit = time::freq() / 2;
+            let mut spins = 0;
+            while if phase == 4 {
+                LIVE[n].load(Acquire) < 5
+            } else {
+                STAGE[n].load(Acquire) < phase
+            } {
+                spins += 1;
+                if time::counter().wrapping_sub(start) > limit || spins > 50_000_000 {
+                    uart::puts("n2: timeout phase=");
+                    uart::put_u64_decimal(phase);
+                    uart::puts("\n");
+                    return;
+                }
+                core::hint::spin_loop();
+            }
+            uart::puts("n2: CPU");
+            uart::put_u64_decimal(n as u64);
+            uart::puts(" phase=");
+            uart::put_u64_decimal(phase);
+            uart::puts(" irq=");
+            uart::put_u64_decimal(LIVE[n].load(Acquire));
+            uart::puts("\n");
+            if phase < 3 {
+                GO[n].store(phase, Release);
+            }
+        }
     }
 }

@@ -45,3 +45,24 @@ Next: independent UART byte at secondary entry before stack/EL transition;
 park secondary before GIC init, check primary progress, then enable in stages.
 Jetson /root/tx-arm/bird16{a,b,c}.log. Last raw image SHA256
 9a1f1dbe2d729b1bd008b6f814c54e1efb06486dbf6c875f563ed2d173eb8c04.
+
+## cmod3 six-core bring-up (2026-12-16)
+
+The deferred bring-up also went silent BEFORE CPU_ON (bird16d, 11 samples,
+T=178514ms). Do not attribute loss of serial progress to CPU1 alone.
+For mode=test-scheduler with smp, run the staged secondary handshake after
+sched::init with CPU0 IRQs masked, before dispatch. Early UART markers
+may interleave. Per secondary: MMU -> local GIC -> timer setup -> scheduled
+worker with checked MPIDR and local IRQ progress. The worker sleeps 10 ms.
+Only the boot PE reports aggregate counts; a silent console cannot tell
+whether secondary workers stopped.
+
+Jetson /root/tx-arm/bird16e.log, raw Image SHA256
+9aa2009cf5415b63fe4bf74fde16b14667771cf9e469ce0f77e3e30f05ccd13b.
+All five secondary jobs reported phase 4. 99 consecutive samples over
+98.002 s, every counter increased. Last: T=178206ms, IRQ counters
+36066 39244 39236 39224 39216 39204. UART then silent for 26 s before
+manual recovery. PASS six-core bring-up; FAIL 120 s soak. Next separate
+UART silence from CPU0 scheduler stalls with independent secondary
+heartbeat. Compare absolute counter and wall time across repeated boots.
+No claim of full physical IPC, EL0, isolation or long-run stability.
