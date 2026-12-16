@@ -55,7 +55,7 @@ fn use_edf_sched() -> bool {
 #[repr(u8)]
 enum ThreadState {
     #[cfg(all(board = "qemu_virt", feature = "smp"))]
-    MailWait,
+    MailWait(Option<TaskId>),
     Runnable,
     Sleeping,
 }
@@ -822,23 +822,31 @@ pub unsafe fn install_job(
     true
 }
 
-// One mailbox consumer per secondary PE (job 1). Local IRQs are masked
-// during both the empty check in the SVC and the transition to sleep.
+// Local IRQs remain masked from the empty check through the switch.
+// None is the EL1 CPU0 probe; Some(source) is a scheduled EL0 receiver.
 #[cfg(all(board = "qemu_virt", feature = "smp"))]
-pub unsafe fn wait_mail(frame: *mut El1IrqFrame) {
+pub unsafe fn wait_mail(frame: *mut El1IrqFrame, source: Option<TaskId>) {
+    let cur = (*local()).current;
     sleep_until_current(frame, u64::MAX);
-    if (*local()).current != 1 {
-        (*local()).threads[1].state = ThreadState::MailWait;
+    if (*local()).current != cur {
+        (*local()).threads[cur].state = ThreadState::MailWait(source);
     }
 }
-
 #[cfg(all(board = "qemu_virt", feature = "smp"))]
 pub unsafe fn wake_mail() {
-    let t = addr_of_mut!((*local()).threads[1]);
-    if (*t).state == ThreadState::MailWait {
-        (*t).state = ThreadState::Runnable;
-        if (*local()).current == 0 && try_request_switch(0, 1) {
-            (*local()).current = 1;
+    let mut next = None;
+    for i in 1..MAX_THREADS {
+        let t = addr_of_mut!((*local()).threads[i]);
+        if let ThreadState::MailWait(source) = (*t).state {
+            if crate::secondary::can_wake(i, source) {
+                (*t).state = ThreadState::Runnable;
+                next.get_or_insert(i);
+            }
+        }
+    }
+    if let Some(i) = next {
+        if (*local()).current == 0 && try_request_switch(0, i) {
+            (*local()).current = i;
         }
         arch_timer::rearm();
     }

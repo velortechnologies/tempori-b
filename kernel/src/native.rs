@@ -54,6 +54,12 @@ pub mod mail {
     pub const SEND: u64 = 12;
     pub const RECV: u64 = 13;
     pub const WAIT: u64 = 14;
+    pub const WAIT_TASK: u64 = 15;
+    pub fn wait_task(source: kernel::ipc::TaskId) {
+        unsafe {
+            invoke(WAIT_TASK, u64::from(source.raw()), 0);
+        }
+    }
     pub fn send(cpu: usize, p: &Packet) -> Result<(), IpcError> {
         IpcError::from_syscall_u64(unsafe {
             invoke(SEND, cpu as u64, core::ptr::from_ref(p) as u64)

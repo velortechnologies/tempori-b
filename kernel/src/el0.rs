@@ -152,7 +152,7 @@ fn fs_call(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
 extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<'_>) -> u64 {
     #[cfg(feature = "smp")]
     if raw.is_null() {
-        return crate::secondary::pair_call(regs, esr);
+        return crate::secondary::job_call(regs, esr);
     }
     // enter_init saves the live launch context on the private EL1 stack.
     let ctx = unsafe { &*raw };

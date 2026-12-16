@@ -314,6 +314,26 @@ static LANES: [[Slot; MAX_CPUS]; MAX_CPUS] =
 pub unsafe fn mail_call(frame: *mut crate::El1IrqFrame) -> Result<(), IpcError> {
     let me = sched::cpu_id();
     let regs = unsafe { &mut (*frame).gpr };
+    if regs[8] == mail::WAIT_TASK {
+        let source = task(regs[0]).ok_or(IpcError::NoSuchTask)?;
+        let local = sched::ipc_current_task().raw() as usize;
+        if me == 0 || assigned(me, local).is_none() {
+            return Err(IpcError::NoSuchTask);
+        }
+        if !can_wake(local, Some(source)) {
+            BLOCKS.fetch_add(1, Release);
+            if REPORTS[me].role.load(Acquire) == 1 {
+                unsafe {
+                    sched::wait_mail(frame, Some(source));
+                }
+            } else {
+                unsafe {
+                    sched::sleep_until_current(frame, time::monotonic_ns() + 50_000);
+                }
+            }
+        }
+        return Ok(());
+    }
     let peer = regs[0] as usize;
     if peer >= MAX_CPUS || peer == me || (peer != 0 && ONLINE[peer].load(Acquire) == 0) {
         return Err(IpcError::NoSuchTask);
@@ -324,7 +344,7 @@ pub unsafe fn mail_call(frame: *mut crate::El1IrqFrame) -> Result<(), IpcError> 
         }
         if !LANES[peer][me].ready() {
             unsafe {
-                sched::wait_mail(frame);
+                sched::wait_mail(frame, None);
                 REPORTS[me].waits.fetch_add(1, Release);
             }
         }
@@ -505,16 +525,35 @@ fn run_assigned(cpu: usize, local: usize) {
     }
     let status = unsafe { crate::el0::run_job(i) };
     RESULTS[i].store(status, Release);
+    for cpu in 1..MAX_CPUS {
+        if ROUTE.iter().any(|r| r.load(Acquire) / 4 == cpu as u64) {
+            notify(cpu);
+        }
+    }
 }
-// Demo only: fixed peers, one word by value. No EL0 pointers or EL1 mail frames.
-pub fn pair_call(regs: &mut [u64; 20], esr: u64) -> u64 {
+use kernel::ipc::TaskId;
+static BLOCKS: AtomicU64 = AtomicU64::new(0);
+static BOXES: [[Slot; JOBS]; JOBS] = [const { [const { Slot::empty() }; JOBS] }; JOBS];
+fn task(raw: u64) -> Option<TaskId> {
+    let t = TaskId::new(raw.try_into().ok()?)?;
+    (ROUTE[t.raw() as usize].load(Acquire) != 0).then_some(t)
+}
+pub fn can_wake(local: usize, source: Option<TaskId>) -> bool {
+    let Some(t) = source else {
+        return LANES[0][sched::cpu_id()].ready();
+    };
+    let src = t.raw() as usize;
+    let dst = assigned(sched::cpu_id(), local).unwrap();
+    RESULTS[src].load(Acquire) != 0 || BOXES[src][dst].ready()
+}
+// Only register values cross the EL0 boundary. Caller identity is never supplied by EL0.
+pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     let i = current();
     if regs[8] == 5 && esr >> 26 == 0x15 && esr & 0xffff == crate::native::GATE {
         regs[0] = crate::el0::job_write(i, regs[0], regs[1]);
         return 0;
     }
-    let id = i + 1;
-    let peer = 3usize.wrapping_sub(id);
+
     if esr >> 26 != 0x15 {
         let far: u64;
         unsafe {
@@ -532,24 +571,46 @@ pub fn pair_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     regs[0] = match regs[8] {
         6 => return if regs[0] == 0 { 1 } else { 3 },
         16 => TICKS[0].load(Acquire),
-        12 | 13 if DEMO.load(Acquire) == 0 => return 3,
-        12 => {
-            let mut p = Packet::EMPTY;
-            p.len = 8;
-            p.data[..8].copy_from_slice(&regs[0].to_le_bytes());
-            if LANES[id][peer].send(&p).is_err() {
-                return 3;
+        12..=14 => {
+            let Some(t) = task(regs[1]) else {
+                regs[1] = 3;
+                return 0;
+            };
+            let peer = t.raw() as usize;
+            if peer == i {
+                regs[1] = 3;
+                return 0;
             }
-            0
+            let op = regs[8];
+            regs[1] = 0;
+            if op == 12 {
+                let mut p = Packet::EMPTY;
+                p.len = 8;
+                p.data[..8].copy_from_slice(&regs[0].to_le_bytes());
+                if RESULTS[peer].load(Acquire) != 0 {
+                    regs[1] = 4
+                } else if BOXES[i][peer].send(&p).is_err() {
+                    regs[1] = 2
+                } else {
+                    notify(ROUTE[peer].load(Acquire) as usize / 4);
+                }
+                0
+            } else {
+                loop {
+                    let done = RESULTS[peer].load(Acquire) != 0;
+                    if let Ok(p) = BOXES[peer][i].recv() {
+                        RECEIVED[i].fetch_add(1, Release);
+                        break u64::from_le_bytes(p.data[..8].try_into().unwrap());
+                    }
+                    if done || op == 13 {
+                        regs[1] = if done { 4 } else { 1 };
+                        break 0;
+                    }
+                    mail::wait_task(t);
+                }
+            }
         }
-        13 => match LANES[peer][id].recv() {
-            Ok(p) if p.len == 8 => {
-                RECEIVED[id - 1].fetch_add(1, Release);
-                u64::from_le_bytes(p.data[..8].try_into().unwrap())
-            }
-            Err(IpcError::Empty) => 0,
-            _ => return 3,
-        },
+        17 => i as u64,
         _ => return 3,
     };
     0
@@ -581,6 +642,9 @@ fn verify_pair() {
         assert_eq!(RESULTS[i].load(Acquire), expected);
         assert_eq!(RECEIVED[i].load(Acquire), 1000);
     }
+    uart::puts("smp: EL0 blocks=");
+    uart::put_u64_decimal(BLOCKS.load(Acquire));
+    uart::puts("\n");
     uart::puts("smp: EL0 CPU1 Dorian <-> CPU2 Kira: пі rounds=1000\n");
     if DEMO.load(Acquire) == 2 {
         uart::puts("smp: CPU2 RX fault contained\n");

@@ -13,19 +13,22 @@ fn exit(status: u64) -> ! {
         core::hint::spin_loop()
     }
 }
-fn receive(expected: u64) {
-    loop {
-        match call(13, 0) {
-            0 => core::hint::spin_loop(),
-            v if v == expected => return,
-            _ => exit(1),
-        }
+fn transfer(op: u64, mut word: u64, mut peer: u64) -> u64 {
+    unsafe {
+        asm!("svc #26",in("x8") op,inlateout("x0") word,inlateout("x1") peer);
     }
-}
-fn send(word: u64) {
-    if call(12, word) != 0 {
+    if peer != 0 {
         exit(2)
     }
+    word
+}
+fn receive(expected: u64, peer: u64) {
+    if transfer(14, 0, peer) != expected {
+        exit(1)
+    }
+}
+fn send(word: u64, peer: u64) {
+    transfer(12, word, peer);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start(args: *const u8) -> ! {
@@ -41,17 +44,19 @@ pub unsafe extern "C" fn _start(args: *const u8) -> ! {
         }
         exit(0)
     }
+    let me = call(17, 0);
+    let peer = me ^ 1;
     for n in 1..=1000u64 {
         let q = (n << 32) | u32::from_le_bytes(*b"\xd0\xbf\xd1\x96") as u64;
         let reply = q | (1 << 63);
-        match id {
+        match me % 2 + 1 {
             1 => {
-                send(q);
-                receive(reply);
+                send(q, peer);
+                receive(reply, peer);
             }
             2 => {
-                receive(q);
-                send(reply);
+                receive(q, peer);
+                send(reply, peer);
             }
             _ => exit(3),
         }

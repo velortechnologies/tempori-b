@@ -275,7 +275,10 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
                     }
                 }
                 #[cfg(all(board = "qemu_virt", feature = "smp"))]
-                native::mail::SEND | native::mail::RECV | native::mail::WAIT => {
+                native::mail::SEND
+                | native::mail::RECV
+                | native::mail::WAIT
+                | native::mail::WAIT_TASK => {
                     (*frame).gpr[0] = secondary::mail_call(frame)
                         .err()
                         .map_or(0, kernel::ipc::IpcError::to_syscall_u64);
