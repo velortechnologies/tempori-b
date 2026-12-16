@@ -48,5 +48,14 @@ def write_initrd_tar(path: str, init: bytes | None = None, bindir: Path | None =
         ti.mode = 0o644
         ti.type = tarfile.REGTYPE
         tf.addfile(ti, io.BytesIO(elf))
+        if bindir is not None:
+            for name in ("capd", "captest"):
+                if not (bindir / name).exists():
+                    continue
+                program = (bindir / name).read_bytes()
+                item = tarfile.TarInfo("sbin/" + name)
+                item.mode = 0o755
+                item.size = len(program)
+                tf.addfile(item, io.BytesIO(program))
     with open(path, "wb") as f:
         f.write(bio.getvalue())

@@ -12,6 +12,8 @@ mod elf_aarch64;
 pub use elf_aarch64::init_segment;
 mod fdt;
 pub use fdt::{VirtRam, virt_ram};
+#[cfg(any(test, feature = "smp"))]
+pub mod caps;
 pub mod ipc;
 #[cfg(any(test, feature = "smp"))]
 pub mod job_policy;

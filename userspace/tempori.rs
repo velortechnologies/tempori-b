@@ -110,3 +110,40 @@ pub mod heap {
         }
     }
 }
+
+/// Scheduled ABI. Passing a handle number alone never transfers authority.
+pub mod caps {
+    use core::arch::asm;
+    pub type Handle = u64;
+    fn invoke(op: u64, mut a: u64, mut b: u64, c: u64) -> Result<u64, u64> {
+        unsafe {
+            asm!("svc #26",in("x8")op,inlateout("x0")a,inlateout("x1")b,inlateout("x2")c=>_);
+        }
+        if b == 0 { Ok(a) } else { Err(b) }
+    }
+    pub fn task_id() -> u64 {
+        super::call(17, 0, 0, 0, 0, 0) as u64
+    }
+    pub fn issue(owner: u64, dst: u64, delegate: bool) -> Result<Handle, u64> {
+        invoke(40, owner, dst, delegate as u64)
+    }
+    pub fn revoke(h: Handle) -> Result<(), u64> {
+        invoke(41, h, 0, 0).map(|_| ())
+    }
+    pub fn send(h: Handle, word: u64) -> Result<(), u64> {
+        invoke(42, h, word, 0).map(|_| ())
+    }
+    pub fn try_recv(src: u64) -> Result<u64, u64> {
+        invoke(43, src, 0, 0)
+    }
+    pub fn copy_send(h: Handle, to: u64) -> Result<(), u64> {
+        invoke(44, h, to, 0).map(|_| ())
+    }
+    /// Bootstrap channel: requires the corresponding static grant.
+    pub fn control_send(peer: u64, word: u64) -> Result<(), u64> {
+        invoke(12, word, peer, 0).map(|_| ())
+    }
+    pub fn control_recv(peer: u64) -> Result<u64, u64> {
+        invoke(14, 0, peer, 0)
+    }
+}

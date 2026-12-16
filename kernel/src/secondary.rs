@@ -482,6 +482,10 @@ pub unsafe fn prepare_jobs(
         Some(b"user=local") => (5, b"job=1:/sbin/init job=1:/sbin/init"),
         Some(b"user=contract") => (7, b"job=1:/sbin/init job=2:/sbin/init"),
         Some(b"user=donate") => (8, b"job=1:/sbin/init job=2:/sbin/init job=2:/sbin/init"),
+        Some(b"user=caps") => (
+            13,
+            b"job=1:/sbin/capd job=2:/sbin/captest job=1:/sbin/captest",
+        ),
         Some(b"user=heap") => (
             11,
             b"job=1:/sbin/init job=2:/sbin/init job=1:/sbin/init job=2:/sbin/init",
@@ -506,7 +510,10 @@ pub unsafe fn prepare_jobs(
     } else {
         Policy::default()
     };
-    if demo == 7 {
+    if demo == 13 {
+        policy = Policy::parse(b"grant=0:1 grant=1:0 grant=2:1", count).unwrap();
+        CAPS.bootstrap(0);
+    } else if demo == 7 {
         policy = Policy::parse(b"grant=0:1 grant=1:0 cancel=1:0 observe=0:1", count).unwrap();
     } else if demo == 10 {
         policy = Policy::parse(
@@ -524,6 +531,13 @@ pub unsafe fn prepare_jobs(
         for i in 0..count {
             policy.send |= bit(i, i ^ 1);
         }
+    }
+    if demo == 0
+        && boot
+            .split(|b| b.is_ascii_whitespace())
+            .any(|w| w == b"caproot=0")
+    {
+        CAPS.bootstrap(0);
     }
     BASE.store(policy.priorities, Release);
     SEND.store(policy.send, Release);
@@ -571,10 +585,11 @@ fn run_assigned(cpu: usize, local: usize) {
         crate::native::sleep_until(time::monotonic_ns() + 1_000_000);
     }
     assert_eq!(STARTED[i].swap(1, Release), 0);
-    if DEMO.load(Acquire) >= 11 {
+    if matches!(DEMO.load(Acquire), 11 | 12) {
         crate::heap::smoke();
     }
     let status = unsafe { crate::el0::run_job(i) };
+    CAPS.exit(i);
     RESULTS[i].store(status, Release);
     for cpu in 1..MAX_CPUS {
         if ROUTE.iter().any(|r| r.load(Acquire) / 4 == cpu as u64) {
@@ -641,6 +656,39 @@ fn block(i: usize, t: TaskId, deadline: u64) -> Result<(), u64> {
 
 static MAX_LATE: AtomicU64 = AtomicU64::new(0);
 static BLOCKS: AtomicU64 = AtomicU64::new(0);
+static CAPS: kernel::caps::Table = kernel::caps::Table::empty();
+static INBOX: [[Slot; JOBS]; JOBS] = [const { [const { Slot::empty() }; JOBS] }; JOBS];
+fn cap_call(i: usize, op: u64, a: u64, b: u64, c: u64) -> (u64, u64) {
+    let active = |id: u64| task(id).is_some() && RESULTS[id as usize].load(Acquire) == 0;
+    let denied = (0, DENIED);
+    match op {
+        40 if active(a) && active(b) && c <= 1 => CAPS
+            .issue(i, a as usize, b as usize, c == 1)
+            .map_or(denied, |h| (h, 0)),
+        41 if CAPS.revoke(i, a) => (0, 0),
+        42 => {
+            let Some(dst) = CAPS.target(i, a) else {
+                return denied;
+            };
+            if !active(dst as u64) {
+                return (0, 4);
+            }
+            let mut p = Packet::EMPTY;
+            p.len = 8;
+            p.data[..8].copy_from_slice(&b.to_le_bytes());
+            if INBOX[i][dst].send(&p).is_err() {
+                return (0, 2);
+            }
+            (0, 0)
+        }
+        43 if task(a).is_some() => match INBOX[a as usize][i].recv() {
+            Ok(p) => (u64::from_le_bytes(p.data[..8].try_into().unwrap()), 0),
+            Err(_) => (0, 1),
+        },
+        44 if active(b) && CAPS.copy_send(i, a, b as usize) => (0, 0),
+        _ => denied,
+    }
+}
 static BOXES: [[Slot; JOBS]; JOBS] = [const { [const { Slot::empty() }; JOBS] }; JOBS];
 fn task(raw: u64) -> Option<TaskId> {
     let t = TaskId::new(raw.try_into().ok()?)?;
@@ -692,6 +740,11 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
             return if regs[0] == 0 { 1 } else { 3 };
         }
         16 if DEMO.load(Acquire) != 0 => TICKS[0].load(Acquire),
+        40..=44 => {
+            let (v, e) = cap_call(i, regs[8], regs[0], regs[1], regs[2]);
+            regs[1] = e;
+            v
+        }
         30..=33 => crate::el0::heap_call(i, regs[8], regs[0], regs[1]),
         26 => time::monotonic_ns(),
         27 => u64::from(GRAPH.effective(BASE.load(Acquire))[i]),
@@ -859,6 +912,16 @@ fn verify_pair() {
         return;
     }
     let mode = DEMO.load(Acquire);
+    if mode == 13 {
+        for result in RESULTS.iter().take(3) {
+            while result.load(Acquire) == 0 {
+                assert!(time::monotonic_ns() < deadline)
+            }
+            assert_eq!(result.load(Acquire), 1);
+        }
+        uart::puts("caps: EL0 policy and revocation OK\n");
+        return;
+    }
     if mode == 11 || mode == 12 {
         let n = if mode == 11 { 4 } else { 2 };
         for i in 0..n {

@@ -12,9 +12,11 @@ fi
 export RTOS_BOARD=qemu-virt RTOS_KERNEL_RELEASE=1
 unset CARGO_TARGET_DIR
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest"; rmdir "$tmp"' EXIT
 rustc --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes userspace/lib.rs -o "$tmp/libtempori.rlib"
-for app in init bsh ls env cat; do
+apps="init bsh ls env cat capd"
+for word do case "$word" in user=caps) apps="$apps captest";; esac; done
+for app in $apps; do
     src=$app
     if [ "$app" = init ]; then
         for word do case "$word" in user=heap|user=heap-fault) src=heap;; user=load|user=contract|user=donate|user=cycle) src=contract;; user=quad|user=local|user=gone|user=preempt|user=pi|user=pi-fault) src=pi;; esac; done
