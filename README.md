@@ -123,10 +123,30 @@ full packets with CPU0 before its test job sleeps. A failed check halts boot.
     ./run smp=8 isolated=2 dedicated=3 user=pi-fault
     python3 scripts/smp-pair.py
 
-These optional demos replace /sbin/init with a trusted test ELF. CPU1
-and CPU2 run separate copies with private mappings and stacks, exchanging
-1000 numbered words via SVC 26. The fault variant checks a CPU2 write
-permission fault on RX text and CPU0 returning to ready. The pair polls
-with IRQs masked; this is not preemptible EL0 scheduling. Do not run
-untrusted images. No migration, general process routing, device passthrough
-or hardware RT guarantees. Pi 5 and ODROID remain UP.
+    ./run smp=2 user=preempt
+    ./run smp=2 user=local
+    ./run smp=3 user=gone
+    ./run smp=3 user=quad
+    ./run smp=4 job=3:/sbin/init
+
+The optional user demos replace /sbin/init with a trusted test ELF.
+pi and pi-fault exchange 1000 numbered words across CPU1 and CPU2.
+pi-fault also checks a CPU2 write fault on RX text. preempt runs an
+infinite loop without syscalls and a witness on CPU1. The witness waits
+for a lower-EL timer interrupt on the spinner before exiting. The spinner
+continues until QEMU is stopped. local exercises two tasks on CPU1;
+gone checks exit notification. quad runs two independent pairs on CPU1
+and CPU2 with 256-byte packets, including a failed short read and retry.
+
+Repeat job=CPU:/absolute/path to pin up to four trusted ELFs from the
+initrd. CPU0 is reserved; a secondary has two slots (one on dedicated).
+Do not combine job= with user= or mode=. Task IDs start at zero in
+argument order, not CPU order. The regular job barrier opens after ready.
+Each image needs the native scheduled ABI, a single 4 KiB RX page and
+a private 4 KiB stack; bsh and its synchronous children still use a
+different boot ABI. See [the ABI notes](docs/native26-smp.md).
+
+Static EL0 jobs are preemptible, not general Linux processes. No FP/SIMD
+context, migration, hotplug, dynamic task reuse, device passthrough or
+hardware RT guarantees. Do not boot untrusted images. Pi 5 and ODROID
+remain UP. QEMU TCG validates behavior, not physical timing.

@@ -52,10 +52,18 @@ impl Slot {
         Ok(())
     }
     pub fn recv(&self) -> Result<Packet, IpcError> {
+        self.recv_if(|_| true)
+    }
+    // A failed size or destination check must not consume the message.
+    pub fn recv_if(&self, accept: impl FnOnce(&Packet) -> bool) -> Result<Packet, IpcError> {
         self.state
             .compare_exchange(READY, CLAIMED, Acquire, Relaxed)
             .map_err(|_| IpcError::Empty)?;
         let p = unsafe { self.packet.get().read() };
+        if !accept(&p) {
+            self.state.store(READY, Release);
+            return Err(IpcError::BadPointer);
+        }
         self.state.store(FREE, Release);
         Ok(p)
     }
@@ -76,6 +84,7 @@ mod tests {
         p.len = 256;
         s.send(&p).unwrap();
         assert_eq!(s.send(&Packet::EMPTY), Err(IpcError::SlotBusy));
+        assert_eq!(s.recv_if(|p| p.len < 256), Err(IpcError::BadPointer));
         assert_eq!(s.recv(), Ok(p));
         s.send(&Packet::EMPTY).unwrap();
         assert_eq!(s.recv(), Ok(Packet::EMPTY));

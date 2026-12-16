@@ -454,7 +454,19 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                 let jobs = bootargs
                     .split(|b| b.is_ascii_whitespace() || *b == 0)
                     .any(|s| s.starts_with(b"job="));
-                if jobs || matches!(user, Some(b"user=pi" | b"user=pi-fault" | b"user=preempt")) {
+                if jobs
+                    || matches!(
+                        user,
+                        Some(
+                            b"user=pi"
+                                | b"user=pi-fault"
+                                | b"user=preempt"
+                                | b"user=quad"
+                                | b"user=local"
+                                | b"user=gone"
+                        )
+                    )
+                {
                     assert!((!jobs || user.is_none()) && boot_mode == BootMode::Regular);
                     unsafe {
                         kernel::usermode1::probe_usermode1_from_dtb(dtb, |_, fs| {

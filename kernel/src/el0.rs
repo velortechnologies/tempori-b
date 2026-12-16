@@ -302,14 +302,27 @@ mod jobs {
         ROOTS[i].store(slot.root, Release);
         ENTRY[i].store(entry, Release);
     }
-    pub fn job_write(i: usize, addr: u64, len: u64) -> u64 {
-        let slot = unsafe {
+    fn job_slot(i: usize) -> Slot {
+        unsafe {
             Slot {
                 code: ptr::addr_of_mut!(CODE[i].0).cast(),
                 stack: ptr::addr_of_mut!(STACK[i].0).cast(),
                 root: ROOTS[i].load(Acquire),
             }
+        }
+    }
+    pub fn job_input(i: usize, addr: u64, len: u64, p: &mut kernel::mail::Packet) -> bool {
+        let Ok(n) = copy_in(job_slot(i), addr, len, &mut p.data) else {
+            return false;
         };
+        p.len = n as u16;
+        true
+    }
+    pub fn job_output(i: usize, addr: u64, len: u64, p: &kernel::mail::Packet) -> bool {
+        copy_out(job_slot(i), addr, len, &p.data[..p.len as usize]).is_ok()
+    }
+    pub fn job_write(i: usize, addr: u64, len: u64) -> u64 {
+        let slot = job_slot(i);
         // Never spin on another CPU in the exception path.
         static CONSOLE: AtomicU64 = AtomicU64::new(0);
         if CONSOLE.compare_exchange(0, 1, Acquire, Acquire).is_err() {

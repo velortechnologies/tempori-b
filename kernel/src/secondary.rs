@@ -475,6 +475,12 @@ pub unsafe fn prepare_jobs(
         Some(b"user=pi") => (1, b"job=1:/sbin/init job=2:/sbin/init"),
         Some(b"user=pi-fault") => (2, b"job=1:/sbin/init job=2:/sbin/init"),
         Some(b"user=preempt") => (3, b"job=1:/sbin/init job=1:/sbin/init"),
+        Some(b"user=quad") => (
+            4,
+            b"job=1:/sbin/init job=2:/sbin/init job=1:/sbin/init job=2:/sbin/init",
+        ),
+        Some(b"user=local") => (5, b"job=1:/sbin/init job=1:/sbin/init"),
+        Some(b"user=gone") => (6, b"job=1:/sbin/init job=2:/sbin/init"),
         _ => (0, boot),
     };
     DEMO.store(demo, Release);
@@ -488,7 +494,7 @@ pub unsafe fn prepare_jobs(
         if demo != 0 {
             block[0] = i as u8 + 1;
             block[1] = (demo == 2) as u8;
-            block[2] = (demo == 3) as u8;
+            block[2] = demo as u8;
         } else {
             block[..j.path.len()].copy_from_slice(j.path);
         }
@@ -571,7 +577,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     regs[0] = match regs[8] {
         6 => return if regs[0] == 0 { 1 } else { 3 },
         16 => TICKS[0].load(Acquire),
-        12..=14 => {
+        12..=14 | 18..=20 => {
             let Some(t) = task(regs[1]) else {
                 regs[1] = 3;
                 return 0;
@@ -583,10 +589,15 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
             }
             let op = regs[8];
             regs[1] = 0;
-            if op == 12 {
+            if op == 12 || op == 18 {
                 let mut p = Packet::EMPTY;
-                p.len = 8;
-                p.data[..8].copy_from_slice(&regs[0].to_le_bytes());
+                if op == 12 {
+                    p.len = 8;
+                    p.data[..8].copy_from_slice(&regs[0].to_le_bytes());
+                } else if !crate::el0::job_input(i, regs[0], regs[2], &mut p) {
+                    regs[1] = 5;
+                    return 0;
+                }
                 if RESULTS[peer].load(Acquire) != 0 {
                     regs[1] = 4
                 } else if BOXES[i][peer].send(&p).is_err() {
@@ -598,11 +609,28 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
             } else {
                 loop {
                     let done = RESULTS[peer].load(Acquire) != 0;
-                    if let Ok(p) = BOXES[peer][i].recv() {
-                        RECEIVED[i].fetch_add(1, Release);
-                        break u64::from_le_bytes(p.data[..8].try_into().unwrap());
+                    match BOXES[peer][i].recv_if(|p| {
+                        if op >= 18 {
+                            crate::el0::job_output(i, regs[0], regs[2], p)
+                        } else {
+                            p.len == 8
+                        }
+                    }) {
+                        Ok(p) => {
+                            RECEIVED[i].fetch_add(1, Release);
+                            break if op >= 18 {
+                                u64::from(p.len)
+                            } else {
+                                u64::from_le_bytes(p.data[..8].try_into().unwrap())
+                            };
+                        }
+                        Err(IpcError::Empty) => {}
+                        Err(_) => {
+                            regs[1] = 5;
+                            break 0;
+                        }
                     }
-                    if done || op == 13 {
+                    if done || op == 13 || op == 19 {
                         regs[1] = if done { 4 } else { 1 };
                         break 0;
                     }
@@ -629,7 +657,8 @@ fn verify_pair() {
         uart::puts("smp: EL0 spinner preempted, witness exited\n");
         return;
     }
-    for i in 0..2 {
+    let mode = DEMO.load(Acquire);
+    for i in 0..if mode == 4 { 4 } else { 2 } {
         while RESULTS[i].load(Acquire) == 0 {
             assert!(time::monotonic_ns() < deadline, "EL0 pair timeout");
             core::hint::spin_loop();
@@ -640,12 +669,17 @@ fn verify_pair() {
             1
         };
         assert_eq!(RESULTS[i].load(Acquire), expected);
-        assert_eq!(RECEIVED[i].load(Acquire), 1000);
+        assert_eq!(RECEIVED[i].load(Acquire), if mode == 6 { 1 } else { 1000 });
     }
     uart::puts("smp: EL0 blocks=");
     uart::put_u64_decimal(BLOCKS.load(Acquire));
     uart::puts("\n");
-    uart::puts("smp: EL0 CPU1 Dorian <-> CPU2 Kira: пі rounds=1000\n");
+    uart::puts(match mode {
+        4 => "smp: EL0 quad verified rounds=2000\n",
+        5 => "smp: EL0 same CPU verified rounds=1000\n",
+        6 => "smp: EL0 peer exit verified\n",
+        _ => "smp: EL0 CPU1 Dorian <-> CPU2 Kira: пі rounds=1000\n",
+    });
     if DEMO.load(Acquire) == 2 {
         uart::puts("smp: CPU2 RX fault contained\n");
     }

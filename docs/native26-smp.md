@@ -17,9 +17,7 @@ selectors return -ENOSYS in x0 in the current EL1 handler.
 | 14 | SMP mail wait | CPU0 (shared secondary caller) | ignored |
 
 Only IPC uses the existing IpcError result codes in x0. Pointers are trusted
-kernel addresses; EL0 uses a separate dispatcher. In the pi demo only,
-12 sends x0 by value, 13 returns a word or zero when empty and 6 exits.
-The peer is fixed by CPU identity. No Linux ABI yet.
+kernel addresses; EL0 uses a separate dispatcher. No Linux ABI yet.
 
 ## Legacy CPU1 mailbox probe
 
@@ -44,3 +42,38 @@ secondary CPUs running. Only CPU0 owns the broker and logging ring.
 Secondary EL1 SEND/RECV calls return ENOSYS for broker operations 3 and 4.
 Operations 12–14 use independent one-packet directed lanes. See the README
 for polling, role restrictions and the optional EL0 pair test.
+
+## Scheduled EL0 jobs (QEMU SMP, trusted images only)
+
+The normal shell is still synchronous. Scheduled jobs run with IRQ/FIQ
+enabled; the IRQ frame contains SP_EL0 at offset 264. A local context
+switch restores TTBR0 with local invalidation. The kernel saves the
+exception return registers on the task stack before a nested blocking
+SVC. No ASID allocation or remote page-table mutation yet.
+
+On entry x0 points at a zero-padded 256-byte path, followed by 256 zero
+bytes (test images get a private role block instead). SVC 26 selects
+the operation in x8. Ops 5/6 are bounded console write (may return
+-EAGAIN on contention) and exit. Op 17 returns the current TaskId.
+Op 16 is reserved for test instrumentation.
+
+For IPC x1 is the peer TaskId on entry and status on return. Identity is
+derived from the CPU-local running slot. Task IDs are boot-static in a
+separate namespace from the CPU0 EL1 broker. Status: 0 OK, 1 empty,
+2 busy, 3 invalid/self, 4 peer exited, 5 size/address mismatch.
+
+| x8 | Operation | x0 | x2 |
+|---:|---|---|---|
+| 12 | send word | value | ignored |
+| 13/14 | try/block receive word | result | ignored |
+| 18 | send bytes | readable VA | length 0..256 |
+| 19/20 | try/block receive bytes | stack VA in, length out | capacity |
+
+One inline slot per ordered pair. Words are eight little-endian bytes.
+An invalid destination does not consume the packet. Drain pending data
+before reporting peer exit. Success means queued, not acknowledged.
+The local scheduler checks source readiness with IRQs masked before
+sleep. SGI 1 wakes matching shared waiters; isolated/dedicated jobs
+instead recheck after a 50 us timer sleep (not a latency guarantee).
+A blocking receive has no deadline if a live peer never sends.
+There is no capability filtering or priority inheritance yet.

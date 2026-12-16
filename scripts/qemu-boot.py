@@ -49,11 +49,11 @@ def main() -> int:
         raise SystemExit("use smp=1..8 or smp=probe")
     cpus = 2 if count == "probe" else int(count)
     users = [w for w in words if w.startswith("user=")]
-    if any(w in ("user=pi", "user=pi-fault") for w in users):
+    if any(w in ("user=pi", "user=pi-fault", "user=quad", "user=gone") for w in users):
         if cpus < 3 or len(users) != 1 or any(w.startswith("mode=") for w in words):
             raise SystemExit("use ./run smp=3..8 user=pi or user=pi-fault without mode=")
     jobs = [w for w in words if w.startswith("job=")]
-    if jobs or "user=preempt" in users:
+    if jobs or "user=preempt" in users or "user=local" in users:
         if count == "probe" or cpus < 2 or (jobs and users) or len(users)>1 or any(w.startswith("mode=") for w in words):
             raise SystemExit("use smp=2..8 and either job=CPU:/path or user=preempt")
     release = os.environ.get("RTOS_KERNEL_RELEASE") == "1"

@@ -13,28 +13,7 @@ def boot(n, fault):
     args = ["./run", f"smp={n}", "user=pi-fault" if fault else "user=pi"]
     if n >= 4:
         args += ["isolated=2", "dedicated=3"]
-    p = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, start_new_session=True)
-    data = b""
-    try:
-        until = time.monotonic() + 15
-        while time.monotonic() < until:
-            if not select.select([p.stdout], [], [], max(0, until-time.monotonic()))[0]:
-                break
-            chunk = os.read(p.stdout.fileno(), 8192)
-            if not chunk:
-                break
-            data += chunk
-            if b"] 0: ready" in data:
-                break
-    finally:
-        if p.poll() is None:
-            try:
-                p.communicate(b"\x01x", timeout=2)
-            except subprocess.TimeoutExpired:
-                os.killpg(p.pid, signal.SIGTERM)
-                p.wait(timeout=3)
-    text = data.decode(errors="replace").replace("\r", "")
+    text = capture(args, b"] 0: ready")
     checks = [
         "] 0: ready" in text, text.count(" online") == n,
         text.count("пі rounds=256 SGI=") == n-1,
@@ -48,7 +27,46 @@ def boot(n, fault):
         raise SystemExit(f"{args}: {text[-1600:]}")
 
 
+def capture(args, marker):
+    p = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, start_new_session=True)
+    data = b""
+    try:
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            if not select.select([p.stdout], [], [], max(0, until-time.monotonic()))[0]:
+                break
+            chunk = os.read(p.stdout.fileno(), 8192)
+            if not chunk:
+                break
+            data += chunk
+            if marker in data:
+                break
+    finally:
+        if p.poll() is None:
+            try:
+                p.communicate(b"\x01x", timeout=2)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGTERM)
+                p.wait(timeout=3)
+    text = data.decode(errors="replace").replace("\r", "")
+    if marker.decode() not in text:
+        raise SystemExit(f"{args}: {text[-1200:]}")
+    return text
+
+
 if __name__ == "__main__":
+    for opts, expected in [
+        ("smp=2 user=preempt", "spinner preempted, witness exited"),
+        ("smp=2 user=local", "same CPU verified rounds=1000"),
+        ("smp=3 user=gone", "peer exit verified"),
+        ("smp=3 user=quad", "quad verified rounds=2000"),
+        ("smp=8 isolated=2 dedicated=3 user=quad", "quad verified rounds=2000"),
+        ("smp=4 job=3:/sbin/init", "Hello from userspace! Pi!"),
+        ("smp=3 dedicated=1 user=local", "invalid job placement"),
+    ]:
+        capture(["./run", *opts.split()], expected.encode())
+        print(f"{opts}: OK", flush=True)
     for i in range(20):
         boot((3, 4, 8, 8)[i % 4], (i // 4 + i) % 2 == 1)
         print(f"EL0 pair {i+1}/20 OK", flush=True)
