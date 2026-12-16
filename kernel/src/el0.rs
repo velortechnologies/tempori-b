@@ -6,37 +6,12 @@ use kernel::bsp::{aspace, mmu, uart};
 use kernel::ramfs::{Dir, RamFs};
 const BASE: u64 = aspace::USER_GIB4_BASE;
 const PAGE: usize = 4096;
-#[repr(align(4096))]
-struct Frame([u8; PAGE]);
-#[cfg(feature = "smp")]
-const FRAMES: usize = kernel::topology::JOBS;
-#[cfg(not(feature = "smp"))]
-const FRAMES: usize = 2;
-static mut CODE: [Frame; FRAMES] = [const { Frame([0; PAGE]) }; FRAMES];
-static mut STACK: [Frame; FRAMES] = [const { Frame([0; PAGE]) }; FRAMES];
-#[derive(Clone, Copy)]
-struct Slot {
-    code: *mut u8,
-    stack: *mut u8,
-    root: u64,
-}
-impl Slot {
-    unsafe fn new(i: usize) -> Option<Self> {
-        unsafe {
-            let code = ptr::addr_of_mut!(CODE[i].0).cast::<u8>();
-            let stack = ptr::addr_of_mut!(STACK[i].0).cast::<u8>();
-            Some(Self {
-                code,
-                stack,
-                root: aspace::init_root(code as u64, stack as u64)?,
-            })
-        }
-    }
-}
+mod space;
+use space::{SP, Slot, Space};
 struct Context<'a> {
     fs: &'a RamFs<'a>,
     slot: Slot,
-    child: Option<Slot>,
+    child: bool,
     cwd: Cell<Dir>,
 }
 unsafe extern "C" {
@@ -47,19 +22,8 @@ fn copy_in(slot: Slot, addr: u64, len: u64, dst: &mut [u8; 256]) -> Result<usize
     if len > 256 {
         return Err((-22i64) as u64);
     }
-    let offset = (addr & 4095) as usize;
-    if offset + len as usize > PAGE {
-        return Err((-14i64) as u64);
-    }
-    let page = match addr & !4095 {
-        BASE => slot.code,
-        v if v == BASE + 3 * 4096 => slot.stack,
-        _ => return Err((-14i64) as u64),
-    };
-    // Read via EL1's known identity alias only. Never dereference a caller VA.
-    for (i, b) in dst[..len as usize].iter_mut().enumerate() {
-        *b = unsafe { page.add(offset + i).read_volatile() };
-    }
+    slot.transfer(addr, dst.as_mut_ptr(), len as usize, false)
+        .ok_or((-14i64) as u64)?;
     Ok(len as usize)
 }
 
@@ -76,7 +40,7 @@ fn write(slot: Slot, addr: u64, len: u64) -> u64 {
     }
 }
 
-// One child per call. Only stack memory is writable. Return byte count, zero
+// One child per call. Only RW mappings are writable. Return byte count, zero
 // at EOF or negative errno. The bit 16 of the result marks a dir.
 fn readdir(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
     let mut buf = [0; 256];
@@ -103,16 +67,11 @@ fn readdir(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
 
 fn copy_out(slot: Slot, addr: u64, capacity: u64, data: &[u8]) -> Result<u64, u64> {
     let fault = (-14i64) as u64;
-    let off = addr.checked_sub(BASE + 3 * 4096).ok_or(fault)?;
-    if off > PAGE as u64 || data.len() > PAGE - off as usize {
-        return Err(fault);
-    }
     if capacity < data.len() as u64 {
         return Err((-34i64) as u64);
     }
-    unsafe {
-        ptr::copy_nonoverlapping(data.as_ptr(), slot.stack.add(off as usize), data.len());
-    }
+    slot.transfer(addr, data.as_ptr().cast_mut(), data.len(), true)
+        .ok_or(fault)?;
     Ok(data.len() as u64)
 }
 
@@ -183,7 +142,7 @@ unsafe fn install(root: u64) {
 // argv and env are separate NUL-delimited 256-byte blocks. No user pointer
 // survives the switch. A child cannot recursively consume another slot.
 fn spawn_wait(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
-    let Some(slot) = ctx.child else {
+    if !ctx.child {
         return (-11i64) as u64;
     };
     let mut path = [0u8; 256];
@@ -204,32 +163,23 @@ fn spawn_wait(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
     let Ok(image) = ctx.fs.read_at(ctx.cwd.get(), &path[..len]) else {
         return (-2i64) as u64;
     };
+    let (space, entry) = match Space::load(image, &args, &env, 0) {
+        Ok(pair) => pair,
+        Err(e) => return e as u64,
+    };
     let child = Context {
         fs: ctx.fs,
-        slot,
-        child: None,
+        slot: space.0,
+        child: false,
         cwd: ctx.cwd.clone(),
     };
-    unsafe { launch(&child, image, &args, &env, ctx.slot.root) }
+    unsafe { launch(&child, entry, ctx.slot.root) }
 }
 
-unsafe fn launch(
-    ctx: &Context<'_>,
-    image: &[u8],
-    args: &[u8; 256],
-    env: &[u8; 256],
-    restore: u64,
-) -> u64 {
-    let Some(entry) = (unsafe { prepare(ctx.slot, image, args, env) }) else {
-        return (-8i64) as u64;
-    };
+unsafe fn launch(ctx: &Context<'_>, entry: u64, restore: u64) -> u64 {
     unsafe {
         install(ctx.slot.root);
-        let status = enter_init(
-            entry,
-            aspace::USER_TEST_LIMIT - 512,
-            ptr::from_ref(ctx).cast(),
-        );
+        let status = enter_init(entry, SP, ptr::from_ref(ctx).cast());
         install(restore);
         match status {
             1 => 0,
@@ -242,22 +192,25 @@ unsafe fn launch(
 /// # Safety
 /// Only once on CPU0 with interrupts masked, before scheduler initialization.
 pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
-    let (Some(slot), Some(child)) = (unsafe { Slot::new(0) }, unsafe { Slot::new(1) }) else {
-        uart::puts("el0: no page tables\n");
-        return;
-    };
-    let ctx = Context {
-        fs,
-        slot,
-        child: Some(child),
-        cwd: Cell::default(),
-    };
+    let before = crate::ram::free();
     let mut args = [0; 256];
     args[..name.len()].copy_from_slice(name);
     let mut env = [0; 256];
     let defaults = b"PATH=/bin\0";
     env[..defaults.len()].copy_from_slice(defaults);
-    let status = unsafe { launch(&ctx, image, &args, &env, mmu::default_kernel_ttbr0()) };
+    let Ok((space, entry)) = Space::load(image, &args, &env, 0) else {
+        uart::puts("el0: image rejected or out of memory\n");
+        return;
+    };
+    let ctx = Context {
+        fs,
+        slot: space.0,
+        child: true,
+        cwd: Cell::default(),
+    };
+    let status = unsafe { launch(&ctx, entry, mmu::default_kernel_ttbr0()) };
+    drop(space);
+    assert_eq!(crate::ram::free(), before);
     uart::puts(match status {
         0 => "el0: init exit 0\n",
         139 => "el0: fault contained\n",
@@ -265,25 +218,6 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
     });
 }
 
-unsafe fn prepare(slot: Slot, image: &[u8], args: &[u8; 256], env: &[u8; 256]) -> Option<u64> {
-    let (entry, bytes) = kernel::init_segment(image).ok()?;
-    let Slot { code, stack, .. } = slot;
-    unsafe {
-        ptr::write_bytes(code, 0, PAGE);
-        ptr::write_bytes(stack, 0, PAGE);
-        ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len());
-        ptr::copy_nonoverlapping(args.as_ptr(), stack.add(PAGE - 512), 256);
-        ptr::copy_nonoverlapping(env.as_ptr(), stack.add(PAGE - 256), 256);
-        let ctr: u64;
-        asm!("mrs {}, ctr_el0",out(reg)ctr);
-        let line = 4usize << ((ctr >> 16) & 15);
-        for off in (0..PAGE).step_by(line) {
-            asm!("dc cvau, {}",in(reg)code.add(off));
-        }
-        asm!("dsb ish", "ic iallu", "dsb ish", "isb");
-    }
-    Some(entry)
-}
 #[cfg(feature = "smp")]
 mod jobs {
     use super::*;
@@ -293,13 +227,13 @@ mod jobs {
     };
     use kernel::memory::UserMap;
     use kernel::topology::JOBS;
-    const HEAP_BASE: u64 = BASE + PAGE as u64;
+    const HEAP_BASE: u64 = kernel::STACK_TOP + PAGE as u64;
     // Each scheduled job is pinned to one PE and may have only one
     // synchronous exception in this code at a time. Never hold a reference
     // across a yield. A peer can only enqueue a packet, not touch this map.
     static mut MAPS: [UserMap; JOBS] = [const { UserMap::new() }; JOBS];
     static HEAPS: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
-    const EXT: u64 = BASE + 4 * PAGE as u64;
+    const EXT: u64 = kernel::STACK_TOP + 4 * PAGE as u64;
     const N: usize = 512 - 4;
     #[derive(Clone, Copy)]
     struct Run {
@@ -411,28 +345,16 @@ mod jobs {
         (base != 0 && map.contains(off, n)).then(|| (base as *mut u8).wrapping_add(off))
     }
     static ROOTS: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
-    static ENTRY: [AtomicU64; JOBS] = [const { AtomicU64::new(0) }; JOBS];
-
-    // Called by CPU0 only, before CPU_ON; the pinned runner may reload after full teardown.
-    pub unsafe fn prepare_job(i: usize, image: &[u8], args: &[u8; 256]) {
-        let slot = unsafe { Slot::new(i) }.expect("job tables");
-        let entry = unsafe { prepare(slot, image, args, &[0; 256]) }.expect("job ELF");
-        ROOTS[i].store(slot.root, Release);
-        ENTRY[i].store(entry, Release);
-    }
-    // Runner owns this dormant address space; run_job flushed the previous ASID.
-    pub unsafe fn reload_job(i: usize, image: &[u8], args: &[u8; 256]) {
-        let entry = unsafe { prepare(job_slot(i), image, args, &[0; 256]) }
-            .expect("validated initrd image");
-        ENTRY[i].store(entry, Release)
+    // Published by CPU0 before SMP release, then exclusively owned by the
+    // pinned runner. No frame or root is retained in a dormant child.
+    static mut PENDING: [Option<(Space, u64)>; JOBS] = [const { None }; JOBS];
+    pub unsafe fn prepare_job(i: usize, image: &[u8], args: &[u8; 256], minimum: usize) {
+        let loaded = Space::load(image, args, &[0; 256], minimum).ok();
+        unsafe { ptr::addr_of_mut!(PENDING[i]).write(loaded) }
     }
     fn job_slot(i: usize) -> Slot {
-        unsafe {
-            Slot {
-                code: ptr::addr_of_mut!(CODE[i].0).cast(),
-                stack: ptr::addr_of_mut!(STACK[i].0).cast(),
-                root: ROOTS[i].load(Acquire),
-            }
+        Slot {
+            root: ROOTS[i].load(Acquire),
         }
     }
     pub fn job_input(i: usize, addr: u64, len: u64, p: &mut kernel::mail::Packet) -> bool {
@@ -479,15 +401,19 @@ mod jobs {
         result
     }
     pub unsafe fn run_job(i: usize) -> u64 {
-        let entry = ENTRY[i].load(Acquire);
-        let root = ROOTS[i].load(Acquire);
+        let Some((space, entry)) = (unsafe { ptr::addr_of!(PENDING[i]).read() }) else {
+            return 5;
+        };
+        unsafe { ptr::addr_of_mut!(PENDING[i]).write(None) }
+        let root = space.0.root;
         let Some(frame) = crate::heap::RAM.frame() else {
-            return 3;
+            return 5;
         };
         let pa = frame.address() as u64;
         let saved: u64;
         unsafe {
             asm!("mrs {}, daif","msr daifset,#0xf","ic iallu","dsb ish","isb",out(reg)saved);
+            ROOTS[i].store(root, Release);
             aspace::heap_leaf(root, Some(pa));
             HEAPS[i].store(pa, Release);
             // TCR.AS=0: eight ASID bits. Zero remains the untagged kernel/shell.
@@ -498,7 +424,7 @@ mod jobs {
             let result = if crate::secondary::process::stopping(i) {
                 4
             } else {
-                enter_init(entry, aspace::USER_TEST_LIMIT - 512, ptr::null())
+                enter_init(entry, SP, ptr::null())
             };
             crate::sched::current_root(0);
             for k in 0..N {
@@ -510,7 +436,9 @@ mod jobs {
             // inner-shareable PEs have completed the ASID invalidation.
             asm!("dsb ishst","msr ttbr0_el1, {root}","isb","tlbi aside1is, {tag}","dsb ish","isb",root=in(reg)mmu::default_kernel_ttbr0(),tag=in(reg)tag,options(nostack));
             ptr::addr_of_mut!(MAPS[i]).write(UserMap::new());
+            ROOTS[i].store(0, Release);
             drop(frame);
+            drop(space);
             asm!("msr daif, {}",in(reg)saved);
             result
         }

@@ -153,15 +153,23 @@ pub mod process {
     use super::caps::invoke;
     pub type Pid = u64;
     pub const FAULT: u64 = 1 << 32;
+    pub const LOAD_FAILED: u64 = 3 << 32;
     pub const KILLED: u64 = 2 << 32;
     pub fn now() -> u64 {
         super::call(26, 0, 0, 0, 0, 0) as u64
     }
     pub fn spawn_with_signal(path: &[u8], arg: u64, target: Pid) -> Result<Pid, u64> {
+        launch(50, path, arg, target)
+    }
+    /// Request a minimum stack in 4 KiB pages (1..=64).
+    pub fn spawn_with_stack(path: &[u8], arg: u64, pages: u64) -> Result<Pid, u64> {
+        launch(60, path, arg, pages)
+    }
+    fn launch(op: u64, path: &[u8], arg: u64, target: u64) -> Result<Pid, u64> {
         let mut a = path.as_ptr() as u64;
         let mut b = path.len() as u64;
         unsafe {
-            core::arch::asm!("svc #26",in("x8")50u64,inlateout("x0")a,inlateout("x1")b,in("x2")arg,in("x3")target);
+            core::arch::asm!("svc #26",in("x8")op,inlateout("x0")a,inlateout("x1")b,in("x2")arg,in("x3")target);
         }
         if b == 0 { Ok(a) } else { Err(b) }
     }

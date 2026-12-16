@@ -19,6 +19,7 @@ struct Child {
     state: AtomicU64,
     pid: AtomicU64,
     arg: AtomicU64,
+    stack: AtomicU64,
     result: AtomicU64,
     pending: AtomicU64,
     mask: AtomicU64,
@@ -36,6 +37,7 @@ static SLOTS: [Child; JOBS] = [const {
         state: AtomicU64::new(FREE),
         pid: AtomicU64::new(0),
         arg: AtomicU64::new(0),
+        stack: AtomicU64::new(0),
         result: AtomicU64::new(0),
         pending: AtomicU64::new(0),
         mask: AtomicU64::new(0),
@@ -110,13 +112,16 @@ pub(super) fn runner(i: usize) {
             )
         };
         EXIT_CODE[i].store(0, Release);
-        unsafe { crate::el0::reload_job(i, image, &args) };
+
         let status = if s
             .state
             .compare_exchange(START, RUN, AcqRel, Acquire)
             .is_ok()
         {
-            unsafe { crate::el0::run_job(i) }
+            unsafe {
+                crate::el0::prepare_job(i, image, &args, s.stack.load(Acquire) as usize);
+                crate::el0::run_job(i)
+            }
         } else {
             4
         };
@@ -124,6 +129,8 @@ pub(super) fn runner(i: usize) {
         s.signal_to.store(0, Release);
         let result = if end == STOP {
             2u64 << 32
+        } else if status == 5 {
+            3u64 << 32
         } else if status == 1 {
             EXIT_CODE[i].load(Acquire) as u32 as u64
         } else {
@@ -136,7 +143,7 @@ pub(super) fn runner(i: usize) {
         poke(0)
     }
 }
-fn spawn(a: u64, b: u64, arg: u64, target: u64) -> Result<u64, u64> {
+fn spawn(a: u64, b: u64, arg: u64, target: u64, minimum: u64) -> Result<u64, u64> {
     if target != 0 {
         let dest = &SLOTS[(target & 3) as usize];
         if dest.pid.load(Acquire) != target || !matches!(dest.state.load(Acquire), START | RUN) {
@@ -161,6 +168,13 @@ fn spawn(a: u64, b: u64, arg: u64, target: u64) -> Result<u64, u64> {
         if unsafe { &*s.path.get() } != &p.data {
             continue;
         }
+        let image = unsafe {
+            core::slice::from_raw_parts(
+                s.image.load(Acquire) as *const u8,
+                s.len.load(Acquire) as usize,
+            )
+        };
+        kernel::program_for_stack(image, minimum as usize).map_err(|_| INVALID)?;
         err = BUSY;
         if s.state.load(Acquire) != FREE {
             continue;
@@ -172,6 +186,7 @@ fn spawn(a: u64, b: u64, arg: u64, target: u64) -> Result<u64, u64> {
         s.pid.store(pid, Release);
         s.signal_to.store(target, Release);
         s.arg.store(arg, Release);
+        s.stack.store(minimum, Release);
         s.pending.store(0, Release);
         s.state.store(START, Release);
         s.gate.store(0, Release);
@@ -264,7 +279,13 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
         return Err(DENIED);
     }
     if op == 50 {
-        return spawn(a, b, c, d);
+        return spawn(a, b, c, d, 0);
+    }
+    if op == 60 {
+        if !(1..=64).contains(&d) {
+            return Err(INVALID);
+        }
+        return spawn(a, b, c, 0, d);
     }
     let j = (a & 3) as usize;
     let s = &SLOTS[j];

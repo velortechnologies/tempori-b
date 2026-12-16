@@ -208,32 +208,47 @@ mod tests {
     }
 }
 
+/// Four contiguous frames: root, L2, image/stack L3, heap L3.
 /// # Safety
-/// Single boot CPU only. Both frames must be dedicated, distinct 4 KiB
-/// physical RAM pages, not accessible to any other task.
-pub unsafe fn init_root(code: u64, stack: u64) -> Option<u64> {
-    if code == stack || (code | stack) & 4095 != 0 {
-        return None;
-    }
+/// Caller owns four zeroed aligned pages, inaccessible to other tasks.
+pub unsafe fn new_root(root: u64) {
     unsafe {
-        let l1 = super::mmu::alloc_pt_page()? as *mut u64;
-        let l2 = super::mmu::alloc_pt_page()? as *mut u64;
-        let l3 = super::mmu::alloc_pt_page()? as *mut u64;
+        let l1 = root as *mut u64;
         core::ptr::copy_nonoverlapping(kernel_l1_slice().as_ptr(), l1, 512);
-        write_bytes(l2, 0, 512);
-        write_bytes(l3, 0, 512);
-        l1.add(GIB4_L1).write(pte_l1_table_for_pa(l2 as u64));
-        l2.write(pte_l1_table_for_pa(l3 as u64));
-        l3.write(super::mmu::user_leaf(code, true));
-        l3.add(3).write(super::mmu::user_leaf(stack, false));
-        Some(l1 as u64)
+        l1.add(GIB4_L1).write(pte_l1_table_for_pa(root + 4096));
+        let l2 = (root + 4096) as *mut u64;
+        l2.write(pte_l1_table_for_pa(root + 8192));
+        l2.add(1).write(pte_l1_table_for_pa(root + 12288));
     }
 }
-
-/// Install a private heap at VA + 4 KiB, leaving VA + 8 KiB as a guard.
 /// # Safety
-/// Caller owns a prepared init_root, with no active EL0 execution. A
-/// removed frame must remain owned until the ASID shootdown completes.
+/// Inactive, owned new_root; page belongs to this image exclusively.
+pub unsafe fn map_private(root: u64, index: usize, pa: u64, flags: u32) {
+    assert!(index < 512 && matches!(flags, 4..=6) && pa & 4095 == 0);
+    let mut pte = super::mmu::user_leaf(pa, flags != 6);
+    if flags == 4 {
+        pte |= 1 << 54;
+    } // user RO with UXN
+    unsafe {
+        let e = ((root + 8192) as *mut u64).add(index);
+        assert_eq!(e.read(), 0);
+        e.write(pte);
+    }
+}
+/// # Safety
+/// Caller holds this root live. No concurrent mutation of its image L3.
+pub unsafe fn private_frame(root: u64, index: usize, write: bool) -> Option<usize> {
+    if index >= 512 {
+        return None;
+    }
+    let e = unsafe { ((root + 8192) as *const u64).add(index).read() };
+    if e & 0x43 != 0x43 || (write && e & 128 != 0) {
+        return None;
+    }
+    Some((e & 0x0000_ffff_ffff_f000) as usize)
+}
+/// # Safety
+/// Owned job root; shoot down before releasing an unmapped frame.
 pub unsafe fn heap_leaf(root: u64, frame: Option<u64>) {
     unsafe { heap_run(root, 1, 1, frame) }
 }
@@ -245,7 +260,7 @@ pub unsafe fn heap_run(root: u64, first: usize, len: usize, frame: Option<u64>) 
     let table = |entry: u64| (entry & 0x0000_ffff_ffff_f000) as *mut u64;
     unsafe {
         let l2 = table((root as *const u64).add(GIB4_L1).read());
-        let l3 = table(l2.read());
+        let l3 = table(l2.add(1).read());
         for k in 0..len {
             let leaf = l3.add(first + k);
             assert_eq!(leaf.read_volatile() == 0, frame.is_some());

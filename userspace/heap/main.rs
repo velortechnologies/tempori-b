@@ -62,7 +62,7 @@ unsafe extern "C" fn _start(args: *const u8) -> ! {
     }
     check(left() == 4096, 15);
     let p = take(4096, 4096);
-    check(p == 0x1_0000_1000 && left() == 0, 2);
+    check(p == 0x1_0020_1000 && left() == 0, 2);
     let initial = heap::growth_bytes();
     check(initial == 508 * 4096, 17);
     let extra = take(1, 1);

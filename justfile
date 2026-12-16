@@ -149,3 +149,8 @@ test-process:
 
 test-bird:
     python3 scripts/bird-smoke.py
+
+test-aspace:
+    cargo test -p kernel --lib elf_aarch64
+    python3 scripts/aspace-smoke.py 5
+    python3 scripts/bsh-smoke.py --isolated

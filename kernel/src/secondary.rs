@@ -493,6 +493,10 @@ pub unsafe fn prepare_jobs(
         Some(b"user=local") => (5, b"job=1:/sbin/init job=1:/sbin/init"),
         Some(b"user=contract") => (7, b"job=1:/sbin/init job=2:/sbin/init"),
         Some(b"user=donate") => (8, b"job=1:/sbin/init job=2:/sbin/init job=2:/sbin/init"),
+        Some(b"user=aspace") => (
+            16,
+            b"job=1:/sbin/ascheck job=2:/sbin/aschild job=1:/sbin/aschild",
+        ),
         Some(b"user=bird") => (15, b"job=1:/sbin/bird job=2:/sbin/capd job=1:/sbin/pltest"),
         Some(b"user=proc") => (
             14,
@@ -526,7 +530,7 @@ pub unsafe fn prepare_jobs(
     } else {
         Policy::default()
     };
-    let pool = matches!(demo, 14 | 15)
+    let pool = matches!(demo, 14 | 15 | 16)
         || (demo == 0
             && boot
                 .split(|b| b.is_ascii_whitespace())
@@ -590,9 +594,10 @@ pub unsafe fn prepare_jobs(
             }
         }
         unsafe {
-            crate::el0::prepare_job(i, image, &block);
             if pool && i != 0 {
                 process::register(i, j.path, image);
+            } else {
+                crate::el0::prepare_job(i, image, &block, 0);
             }
         }
         ROUTE[i].store((j.cpu * 4 + j.local) as u64, Release);
@@ -769,6 +774,15 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
         unsafe {
             asm!("mrs {},far_el1",out(reg)far);
         }
+        if DEMO.load(Acquire) == 16 {
+            uart::puts("AS fault EC=");
+            uart::put_u64_decimal(esr >> 26);
+            uart::puts(" ISS=");
+            uart::put_u64_decimal(esr & 127);
+            uart::puts(" FAR=");
+            uart::put_u64_decimal(far);
+            uart::puts("\n");
+        }
         return if esr >> 26 == 0x24 && esr & 0x7f == 0x4f && far == 0x1_0000_0000 {
             2
         } else {
@@ -784,7 +798,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
         return 0;
     }
     regs[0] = match regs[8] {
-        50..=58 => match process::invoke(i, regs[8], regs[0], regs[1], regs[2], regs[3]) {
+        50..=58 | 60 => match process::invoke(i, regs[8], regs[0], regs[1], regs[2], regs[3]) {
             Ok(v) => {
                 regs[1] = 0;
                 v
@@ -969,7 +983,7 @@ fn assert_asid(i: usize) {
 }
 fn verify_pair() {
     let deadline = time::monotonic_ns()
-        + if matches!(DEMO.load(Acquire), 10 | 14 | 15) {
+        + if matches!(DEMO.load(Acquire), 10 | 14 | 15 | 16) {
             25_000_000_000
         } else {
             5_000_000_000
@@ -987,7 +1001,7 @@ fn verify_pair() {
         return;
     }
     let mode = DEMO.load(Acquire);
-    if matches!(mode, 14 | 15) {
+    if matches!(mode, 14 | 15 | 16) {
         while RESULTS[0].load(Acquire) == 0 {
             assert!(time::monotonic_ns() < deadline)
         }

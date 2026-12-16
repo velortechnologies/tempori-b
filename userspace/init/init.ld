@@ -1,10 +1,16 @@
 ENTRY(_start)
-PHDRS { image PT_LOAD FLAGS(5); }
+PHDRS {
+  text PT_LOAD FLAGS(5);
+  ro PT_LOAD FLAGS(4);
+  data PT_LOAD FLAGS(6);
+  stack PT_GNU_STACK FLAGS(6);
+}
 SECTIONS {
   . = 0x100000000;
-  .image : { KEEP(*(.text._start)) *(.text .text.*) *(.rodata .rodata.*) } :image
-  .writable : { *(.data .data.*) *(.bss .bss.*) *(COMMON) } :image
-  ASSERT(SIZEOF(.writable) == 0, "init must not have writable globals")
-  ASSERT(SIZEOF(.image) <= 4096, "init exceeds one page")
+  .text : { KEEP(*(.text._start)) *(.text .text.*) } :text
+  .rodata ALIGN(4096) : { *(.rodata .rodata.*) } :ro
+  .data ALIGN(4096) : { *(.data .data.*) } :data
+  .bss (NOLOAD) : { *(.bss .bss.*) *(COMMON) } :data
+  ASSERT(. <= 0x1001fb000, "image overlaps default stack guard")
   /DISCARD/ : { *(.eh_frame*) *(.comment*) }
 }

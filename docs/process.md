@@ -13,10 +13,8 @@ the first such path, exits on success and retries nonzero exits or faults
 at most three times. Policy is in EL0. The boot shell does not run procd.
 
 The kernel owns the slots, not the service policy. Up to three children
-depending on placement. No new address space allocation at spawn: a
-validated immutable ELF is reloaded into a dormant slot, with a cleared
-stack and fresh private heap. The first 8 bytes at startup are the u64
-argument (little endian). Existing one RX page and one stack page limit.
+depending on placement. Each activation loads a fresh [private address space](address-spaces.md) into a dormant runner. The first 8 bytes at startup are the u64
+argument (little endian). Image size is bounded by the stack and guard.
 No migration. No arbitrary untrusted executables.
 
 ## SVC 26 / tempori::process
@@ -27,9 +25,10 @@ x8 op; x0 result, x1 error: 0 success, 2 busy, 3 invalid or stale,
 * 50 spawn(path,len,arg,signal_target=0) -> PID. Low two bits slot,
   high bits generation. Never wrap. A nonzero target gives this child
   signal-only access to that exact generation, not kill or reap.
+* 60 spawn_with_stack(path,len,arg,minimum_pages) -> PID. 1..64, no signal delegation.
 * 51 kill(pid) posts a nonmaskable stop. Wait for completion before reuse.
 * 52 wait(pid,deadline) returns and reaps once: exit code low 32 bits,
-  1<<32 fault, 2<<32 killed. Deadline zero polls. Timeout does not reap.
+  1<<32 fault, 2<<32 killed, 3<<32 LOAD_FAILED (allocation failure before entry). Deadline zero polls. Timeout does not reap.
 * 53 signal(pid,bits) coalesces pending bits and wakes a matching wait.
 * 54 wait_signal(mask,deadline) consumes only selected bits; zero deadline
   polls. No asynchronous user handlers, signal counts or POSIX semantics.

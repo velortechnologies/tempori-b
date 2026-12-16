@@ -200,40 +200,119 @@ mod tests {
     }
 }
 
-/// Boot-only profile: exactly one RX PT_LOAD within one page, no relocation.
-pub fn init_segment(elf: &[u8]) -> Result<(u64, &[u8]), &'static str> {
+pub const IMAGE_BASE: u64 = 0x1_0000_0000;
+pub const STACK_TOP: u64 = IMAGE_BASE + (2 << 20);
+pub struct Load<'a> {
+    pub va: u64,
+    pub mem: u64,
+    pub bytes: &'a [u8],
+    pub flags: u32,
+}
+pub struct Program<'a> {
+    pub entry: u64,
+    pub stack_pages: usize,
+    headers: &'a [u8],
+    elf: &'a [u8],
+}
+impl<'a> Program<'a> {
+    // Constructed only after every range and header has passed validation.
+    pub fn loads(&self) -> impl Iterator<Item = Load<'a>> + '_ {
+        self.headers
+            .chunks_exact(56)
+            .filter(|h| read_u32_le(h, 0) == Some(PT_LOAD))
+            .map(|h| {
+                let f = |i| read_u64_le(h, i).unwrap();
+                let start = f(8) as usize;
+                Load {
+                    va: f(16),
+                    mem: f(40),
+                    flags: read_u32_le(h, 4).unwrap(),
+                    bytes: &self.elf[start..start + f(32) as usize],
+                }
+            })
+    }
+}
+pub fn program(elf: &[u8]) -> Result<Program<'_>, &'static str> {
+    program_for_stack(elf, 0)
+}
+pub fn program_for_stack(elf: &[u8], minimum: usize) -> Result<Program<'_>, &'static str> {
+    if minimum > 64 {
+        return Err("stack too large");
+    }
+    if read_u16_le(elf, 56).is_none_or(|n| n > 32) {
+        return Err("ELF header count");
+    }
     validate_minimal_static_aarch64_elf(elf)?;
     if read_u16_le(elf, 16) != Some(ET_EXEC)
-        || read_u16_le(elf, 56) != Some(1)
         || elf[6] != 1
         || read_u32_le(elf, 20) != Some(1)
         || read_u16_le(elf, 52) != Some(64)
         || read_u16_le(elf, 54) != Some(56)
     {
-        return Err("init: unsupported ELF profile");
+        return Err("unsupported static ELF");
     }
-    let ph = read_u64_le(elf, 32).unwrap() as usize;
-    let base = 0x1_0000_0000;
+    let start = read_u64_le(elf, 32).unwrap() as usize;
+    let headers = &elf[start..start + 56 * read_u16_le(elf, 56).unwrap() as usize];
     let entry = read_u64_le(elf, 24).unwrap();
-    let off = read_u64_le(elf, ph + 8).unwrap();
-    let len = read_u64_le(elf, ph + 32).unwrap();
-    let align = read_u64_le(elf, ph + 48).unwrap();
-    if read_u32_le(elf, ph + 4) != Some(5)
-        || read_u64_le(elf, ph + 16) != Some(base)
-        || read_u64_le(elf, ph + 40).unwrap() > 4096
-        || len < 4
-        || entry % 4 != 0
-        || entry < base
-        || entry > base + len - 4
-        || (align > 1 && (!align.is_power_of_two() || off % align != base % align))
-    {
-        return Err("init: invalid RX mapping");
+    let mut entry_ok = false;
+    let mut used = [0u64; 8];
+    let mut end = 0;
+    let mut stack = None;
+    for h in headers.chunks_exact(56) {
+        let flags = read_u32_le(h, 4).unwrap();
+        let f = |i| read_u64_le(h, i).unwrap();
+        let (off, va, len, mem, align) = (f(8), f(16), f(32), f(40), f(48));
+        match read_u32_le(h, 0).unwrap() {
+            0 | 4 | 6 => continue,
+            0x6474e551 => {
+                if stack.is_some() || flags != 6 || mem > 64 * 4096 {
+                    return Err("invalid GNU stack");
+                }
+                stack = Some(if mem == 0 {
+                    4
+                } else {
+                    mem.div_ceil(4096) as usize
+                });
+                continue;
+            }
+            PT_LOAD => {}
+            _ => return Err("unsupported program header"),
+        }
+        let limit = va.checked_add(mem).ok_or("VA overflow")?;
+        if !matches!(flags, 4..=6)
+            || mem == 0
+            || va < IMAGE_BASE
+            || limit > STACK_TOP
+            || off.checked_add(len).is_none_or(|n| n > elf.len() as u64)
+            || (align > 1 && (!align.is_power_of_two() || off % align != va % align))
+            || off % 4096 != va % 4096
+        {
+            return Err("bad PT_LOAD");
+        }
+        for page in (va - IMAGE_BASE) / 4096..(limit - IMAGE_BASE).div_ceil(4096) {
+            let word = &mut used[page as usize / 64];
+            let bit = 1u64 << (page % 64);
+            if *word & bit != 0 {
+                return Err("overlapping load pages");
+            }
+            *word |= bit;
+        }
+        end = end.max(limit);
+        entry_ok |= flags == 5
+            && entry % 4 == 0
+            && entry >= va
+            && entry.checked_add(4).is_some_and(|e| e <= va + len);
     }
-    let end = off.checked_add(len).ok_or("init: overflow")?;
-    let bytes = elf
-        .get(off as usize..end as usize)
-        .ok_or("init: truncated segment")?;
-    Ok((entry, bytes))
+    let stack_pages = stack.unwrap_or(4).max(minimum);
+    if !entry_ok || end > STACK_TOP - (stack_pages as u64 + 1) * 4096 {
+        return Err("entry or guard");
+    }
+    Ok(Program {
+        entry,
+        stack_pages,
+        headers,
+        elf,
+    })
 }
 
 #[cfg(test)]
@@ -247,7 +326,7 @@ mod init_tests {
     }
     #[test]
     fn accept_rx() {
-        assert!(init_segment(&sample()).is_ok());
+        assert!(program(&sample()).is_ok());
     }
     #[test]
     fn reject_bad_load() {
@@ -258,14 +337,78 @@ mod init_tests {
             (72, u64::MAX - 4095),
             (72, 65536),
             (80, 0),
-            (104, 4097),
+            (104, 2 << 20),
         ] {
             let mut b = sample();
             b[off..off + 8].copy_from_slice(&value.to_le_bytes());
-            assert!(init_segment(&b).is_err());
+            assert!(program(&b).is_err());
         }
         let mut b = sample();
         b[68] = 7;
-        assert!(init_segment(&b).is_err());
+        assert!(program(&b).is_err());
+    }
+}
+
+#[cfg(test)]
+mod segments {
+    use super::*;
+    fn pair() -> Vec<u8> {
+        let mut v = synth_elf_exec();
+        v.resize(4100, 0);
+        v[24..32].copy_from_slice(&IMAGE_BASE.to_le_bytes());
+        v[80..88].copy_from_slice(&IMAGE_BASE.to_le_bytes());
+        v[56] = 2;
+        v.copy_within(64..120, 120);
+        v[124] = 6;
+        for (i, n) in [
+            (128, 4096),
+            (136, IMAGE_BASE + 8192),
+            (152, 4),
+            (160, 9000),
+            (168, 4096),
+        ] {
+            v[i..i + 8].copy_from_slice(&n.to_le_bytes());
+        }
+        v
+    }
+    #[test]
+    fn data_and_bss() {
+        let b = pair();
+        let p = program(&b).unwrap();
+        let d = p.loads().nth(1).unwrap();
+        assert_eq!((d.mem, d.bytes.len(), d.flags), (9000, 4, 6));
+    }
+    #[test]
+    fn reject_segments() {
+        for (i, n) in [
+            (136, IMAGE_BASE),
+            (136, u64::MAX - 4095),
+            (136, IMAGE_BASE + 4097),
+            (128, u64::MAX),
+            (168, 3),
+            (160, 1),
+            (24, IMAGE_BASE + 8192),
+            (160, 2 << 20),
+        ] {
+            let mut b = pair();
+            b[i..i + 8].copy_from_slice(&n.to_le_bytes());
+            assert!(program(&b).is_err());
+        }
+        for flags in [1, 2, 3, 7, 9] {
+            let mut b = pair();
+            b[124] = flags;
+            assert!(program(&b).is_err())
+        }
+    }
+    #[test]
+    fn stack_policy() {
+        let mut b = pair();
+        b[120..124].copy_from_slice(&0x6474e551u32.to_le_bytes());
+        assert_eq!(program(&b).unwrap().stack_pages, 3);
+        b[124] = 7;
+        assert!(program(&b).is_err());
+        b[124] = 6;
+        b[160..168].copy_from_slice(&262145u64.to_le_bytes());
+        assert!(program(&b).is_err());
     }
 }

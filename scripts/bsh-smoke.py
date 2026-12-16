@@ -1,10 +1,13 @@
 """Drive the real QEMU UART, checking the response after each line."""
 import os
+import sys
 import select
 import subprocess
 import time
 
-p = subprocess.Popen(["./run"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+isolated = "--isolated" in sys.argv
+args = ["smp=8", "isolated=2", "dedicated=3", "user=bsh"] if isolated else []
+p = subprocess.Popen(["./run", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=subprocess.STDOUT, start_new_session=True)
 
 
@@ -24,7 +27,8 @@ def expect(marker):
 try:
     boot = expect(b"Bird Shell\r\nbsh> ")
     for cpu in range(8):
-        if f"smp: CPU{cpu} shared online".encode() not in boot:
+        role = {2: "isolated", 3: "dedicated"}.get(cpu, "shared") if isolated else "shared"
+        if f"smp: CPU{cpu} {role} online".encode() not in boot:
             raise RuntimeError(boot[-1500:])
     if boot.count(b"affinity OK") != 7:
         raise RuntimeError(boot[-1500:])

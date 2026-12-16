@@ -71,13 +71,12 @@ Shell changes live for this session; every child inherits a private copy.
 Native SVC 26 operation 9 is synchronous spawn_wait: x0/x1 specify the
 executable path and its byte length, x2 and x3 point to argv and environment
 blocks (256 bytes each, NUL-separated, zero-padded). At program entry x0
-points to both blocks consecutively above SP. Each program has one RX page
-and one RW/NX stack page. There is one reusable child slot, no recursive
+points to both blocks consecutively above SP. Each launch uses a [private multi-segment address space](docs/address-spaces.md). There is one reusable child slot, no recursive
 spawning, preemption, or general POSIX process model. Boot code is trusted.
 
 Each child inherits its own working directory index, independent of env.
 SVC 26 operations 10 (chdir) and 11 (read_at) take path pointer/length
-in x0/x1. read_at takes offset, writable stack buffer and capacity in
+in x0/x1. read_at takes offset, writable user buffer and capacity in
 x2..x4 and returns at most 256 bytes per call, zero at EOF or negative errno.
 
 ### Optional RT benchmarks
@@ -153,8 +152,7 @@ Repeat job=CPU:/absolute/path to pin up to four trusted ELFs from the
 initrd. CPU0 is reserved; a secondary has two slots (one on dedicated).
 Do not combine job= with user= or mode=. Task IDs start at zero in
 argument order, not CPU order. The regular job barrier opens after ready.
-Each image needs the native scheduled ABI, a single 4 KiB RX page and
-a private 4 KiB stack; bsh and its synchronous children still use a
+Each image needs the native scheduled ABI and a static AArch64 ET_EXEC; bsh and its synchronous children still use a
 different boot ABI. See [the ABI notes](docs/native26-smp.md).
 
 Static EL0 jobs are preemptible, not general Linux processes. No FP/SIMD

@@ -52,7 +52,7 @@ def main() -> int:
         raise SystemExit("use smp=1..8 or smp=probe")
     cpus = 2 if count == "probe" else int(count)
     users = [w for w in words if w.startswith("user=")]
-    if any(w in ("user=bird", "user=proc", "user=caps", "user=heap", "user=heap-fault", "user=load", "user=contract", "user=cycle", "user=donate", "user=pi", "user=pi-fault", "user=quad", "user=gone") for w in users):
+    if any(w in ("user=aspace", "user=bird", "user=proc", "user=caps", "user=heap", "user=heap-fault", "user=load", "user=contract", "user=cycle", "user=donate", "user=pi", "user=pi-fault", "user=quad", "user=gone") for w in users):
         if cpus < 3 or len(users) != 1 or any(w.startswith("mode=") for w in words):
             raise SystemExit("use ./run smp=3..8 user=pi or user=pi-fault without mode=")
     jobs = [w for w in words if w.startswith("job=")]
@@ -109,6 +109,11 @@ def main() -> int:
             initrd_path,
             load_addr=INITRD_PHYS_LOAD, cpus=cpus, mem_mb=mem_mb,
         )
+        if os.environ.get("TEMPORI_AS_OOM") == "1" and "user=aspace" in users:
+            length = (mem_mb << 20) - 48 * 4096
+            subprocess.run(["fdtput", "-p", "-t", "x", str(merged_dtb),
+                            "/reserved-memory/as-test@40000000", "reg",
+                            "0", "40000000", "0", f"{length:x}"], check=True)
         if os.environ.get("TEMPORI_TEST_RESERVE_TOP") == "1":
             start = 0x40000000 + (mem_mb << 20) - 8192
             node = f"/reserved-memory/test@{start:x}"
