@@ -24,6 +24,17 @@ impl Table {
         assert!(id < JOBS);
         assert_eq!(self.root.swap(id as u64, AcqRel), u64::MAX);
     }
+    /// Pool only: caller serializes all operations through the lifecycle gate.
+    /// Drop every handle touching the retiring slot (including copies).
+    pub fn retire(&self, id: usize, all: bool) {
+        assert!(id < JOBS);
+        for slot in &self.slots {
+            let w = slot.load(Acquire);
+            if all || ((w >> 8) & 3) == id as u64 || w & (1 << id) != 0 {
+                slot.store(w & !(STEP - 1), Release);
+            }
+        }
+    }
     pub fn exit(&self, id: usize) {
         let _ = self
             .root
@@ -110,6 +121,23 @@ mod tests {
         assert!(!t.copy_send(1, next, 3));
         t.exit(0);
         assert_eq!(t.target(1, next), None);
+    }
+    #[test]
+    fn retire_generation() {
+        let t = Table::empty();
+        t.bootstrap(0);
+        let h = t.issue(0, 1, 2, true).unwrap();
+        let k = t.issue(0, 0, 1, false).unwrap();
+        assert!(t.copy_send(1, h, 3));
+        t.retire(3, false);
+        assert_eq!(t.target(1, h), None);
+        assert_eq!(t.target(0, k), Some(1));
+        t.retire(1, false);
+        assert_eq!(t.target(0, k), None);
+        let n = t.issue(0, 1, 2, true).unwrap();
+        assert_ne!(h, n);
+        t.retire(0, true);
+        assert_eq!(t.target(1, n), None);
     }
     #[test]
     fn full() {

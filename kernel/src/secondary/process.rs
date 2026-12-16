@@ -184,6 +184,39 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
     if !enabled() {
         return Err(DENIED);
     }
+    if op == 56 {
+        if i != 0 && a != SLOTS[i].pid.load(Acquire) {
+            return Err(DENIED);
+        }
+        let j = (a & 3) as usize;
+        let s = &SLOTS[j];
+        let state = if a == 0 { RUN } else { s.state.load(Acquire) };
+        if state == FREE || s.pid.load(Acquire) != a {
+            return Err(INVALID);
+        }
+        return Ok(state | ((ROUTE[j].load(Acquire) / 4) << 8));
+    }
+    if op == 57 {
+        if i != 0 {
+            return Err(DENIED);
+        }
+        if a >= COUNT.load(Acquire) {
+            return Err(INVALID);
+        }
+        let s = &SLOTS[a as usize];
+        if a != 0 && s.state.load(Acquire) == FREE {
+            return Err(INVALID);
+        }
+        return Ok(s.pid.load(Acquire));
+    }
+    if op == 58 && i == 0 && a != 0 {
+        let _guard = claim()?;
+        live(a)?;
+        ISSUER
+            .compare_exchange(0, a, AcqRel, Acquire)
+            .map_err(|_| BUSY)?;
+        return Ok(0);
+    }
     if op == 55 {
         return Ok(SLOTS[i].pid.load(Acquire));
     }
@@ -255,6 +288,13 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
                 }
                 park_until(j, b)
             }
+            let _guard = claim()?;
+            let issuer = ISSUER.compare_exchange(a, 0, AcqRel, Acquire).is_ok();
+            CAPS.retire(j, issuer);
+            for peer in 0..JOBS {
+                let _ = INBOX[j][peer].recv();
+                let _ = INBOX[peer][j].recv();
+            }
             let result = s.result.load(Acquire);
             s.state.store(FREE, Release);
             Ok(result)
@@ -265,5 +305,70 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
             Ok(0)
         }
         _ => Err(INVALID),
+    }
+}
+
+// No blocking, allocation or scheduler calls under this guard. A slot cannot
+// pass DONE -> FREE until all old rights and both mailbox directions are gone.
+static TRANSACTION: AtomicU64 = AtomicU64::new(0);
+static ISSUER: AtomicU64 = AtomicU64::new(0);
+struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {
+        TRANSACTION.store(0, Release)
+    }
+}
+fn claim() -> Result<Guard, u64> {
+    TRANSACTION
+        .compare_exchange(0, 1, AcqRel, Acquire)
+        .map_err(|_| BUSY)?;
+    Ok(Guard)
+}
+fn live(pid: u64) -> Result<usize, u64> {
+    let j = (pid & 3) as usize;
+    if pid == 0 && RESULTS[0].load(Acquire) == 0 {
+        return Ok(0);
+    }
+    let s = &SLOTS[j];
+    if j != 0 && matches!(s.state.load(Acquire), START | RUN) && s.pid.load(Acquire) == pid {
+        Ok(j)
+    } else {
+        Err(INVALID)
+    }
+}
+pub(super) fn cap(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64> {
+    // A pool without an issuer has no capability channel. Do not contend
+    // with an unrelated reap just to reject an unauthorized operation.
+    if ISSUER.load(Acquire) == 0 {
+        return Err(DENIED);
+    }
+    let _guard = claim()?;
+    let issuer = ISSUER.load(Acquire);
+    if issuer == 0 || live(issuer).is_err() || RESULTS[0].load(Acquire) != 0 {
+        return Err(DENIED);
+    }
+    let me = SLOTS[i].pid.load(Acquire);
+    live(me)?;
+    match op {
+        40 if issuer == me && c <= 1 => CAPS.issue(0, live(a)?, live(b)?, c == 1).ok_or(BUSY),
+        41 if issuer == me && CAPS.revoke(0, a) => Ok(0),
+        42 => {
+            let dst = CAPS.target(i, a).ok_or(DENIED)?;
+            live(SLOTS[dst].pid.load(Acquire))?;
+            let mut p = Packet::EMPTY;
+            p.len = 8;
+            p.data[..8].copy_from_slice(&b.to_le_bytes());
+            INBOX[i][dst].send(&p).map_err(|_| BUSY)?;
+            Ok(0)
+        }
+        43 => {
+            let src = live(a)?;
+            INBOX[src][i]
+                .recv()
+                .map(|p| u64::from_le_bytes(p.data[..8].try_into().unwrap()))
+                .map_err(|_| 1)
+        }
+        44 if CAPS.copy_send(i, a, live(b)?) => Ok(0),
+        _ => Err(DENIED),
     }
 }

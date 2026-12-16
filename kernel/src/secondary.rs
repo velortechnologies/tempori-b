@@ -493,6 +493,7 @@ pub unsafe fn prepare_jobs(
         Some(b"user=local") => (5, b"job=1:/sbin/init job=1:/sbin/init"),
         Some(b"user=contract") => (7, b"job=1:/sbin/init job=2:/sbin/init"),
         Some(b"user=donate") => (8, b"job=1:/sbin/init job=2:/sbin/init job=2:/sbin/init"),
+        Some(b"user=bird") => (15, b"job=1:/sbin/bird job=2:/sbin/capd job=1:/sbin/pltest"),
         Some(b"user=proc") => (
             14,
             b"job=1:/sbin/procd job=2:/sbin/pltest job=1:/sbin/pltest",
@@ -525,7 +526,7 @@ pub unsafe fn prepare_jobs(
     } else {
         Policy::default()
     };
-    let pool = demo == 14
+    let pool = matches!(demo, 14 | 15)
         || (demo == 0
             && boot
                 .split(|b| b.is_ascii_whitespace())
@@ -537,6 +538,7 @@ pub unsafe fn prepare_jobs(
                 .all(|j| plan.roles[j.cpu] == Role::Shared)
         );
         assert!(policy.send | policy.cancel | policy.observe | policy.priorities == 0);
+        CAPS.bootstrap(0);
         process::boot(count);
     } else if demo == 13 {
         policy = Policy::parse(b"grant=0:1 grant=1:0 grant=2:1", count).unwrap();
@@ -776,13 +778,13 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     if esr & 0xffff != crate::native::GATE {
         return 3;
     }
-    if process::enabled() && matches!(regs[8],12..=14|18..=25|40..=44) {
+    if process::enabled() && matches!(regs[8],12..=14|18..=25) {
         regs[0] = 0;
         regs[1] = DENIED;
         return 0;
     }
     regs[0] = match regs[8] {
-        50..=55 => match process::invoke(i, regs[8], regs[0], regs[1], regs[2], regs[3]) {
+        50..=58 => match process::invoke(i, regs[8], regs[0], regs[1], regs[2], regs[3]) {
             Ok(v) => {
                 regs[1] = 0;
                 v
@@ -809,7 +811,12 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
         }
         16 if DEMO.load(Acquire) != 0 => TICKS[0].load(Acquire),
         40..=44 => {
-            let (v, e) = cap_call(i, regs[8], regs[0], regs[1], regs[2]);
+            let (v, e) = if process::enabled() {
+                process::cap(i, regs[8], regs[0], regs[1], regs[2])
+                    .map_or_else(|e| (0, e), |v| (v, 0))
+            } else {
+                cap_call(i, regs[8], regs[0], regs[1], regs[2])
+            };
             regs[1] = e;
             v
         }
@@ -962,7 +969,7 @@ fn assert_asid(i: usize) {
 }
 fn verify_pair() {
     let deadline = time::monotonic_ns()
-        + if matches!(DEMO.load(Acquire), 10 | 14) {
+        + if matches!(DEMO.load(Acquire), 10 | 14 | 15) {
             25_000_000_000
         } else {
             5_000_000_000
@@ -980,7 +987,7 @@ fn verify_pair() {
         return;
     }
     let mode = DEMO.load(Acquire);
-    if mode == 14 {
+    if matches!(mode, 14 | 15) {
         while RESULTS[0].load(Acquire) == 0 {
             assert!(time::monotonic_ns() < deadline)
         }

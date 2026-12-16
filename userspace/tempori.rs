@@ -187,3 +187,81 @@ pub mod process {
         invoke(55, 0, 0, 0)
     }
 }
+
+/// Read-only native process view, independent of the boot shell.
+pub mod bird {
+    use super::{
+        caps::invoke,
+        process::{Pid, pid},
+    };
+    pub fn authorize_issuer(p: Pid) -> Result<(), u64> {
+        invoke(58, p, 0, 0).map(|_| ())
+    }
+    pub fn entry(slot: u64) -> Result<Pid, u64> {
+        invoke(57, slot, 0, 0)
+    }
+    pub fn info(p: Pid) -> Result<u64, u64> {
+        invoke(56, p, 0, 0)
+    }
+    fn decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+        let mut i = 20;
+        loop {
+            i -= 1;
+            buf[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                return &buf[i..];
+            }
+        }
+    }
+    pub fn read(path: &[u8], out: &mut [u8]) -> Result<usize, u64> {
+        let key = path
+            .strip_prefix(b"/bird/proc/")
+            .and_then(|v| v.strip_suffix(b"/status"))
+            .ok_or(3u64)?;
+        let p = if key == b"self" {
+            pid()?
+        } else {
+            if key.is_empty() || key.len() > 20 || (key.len() > 1 && key[0] == b'0') {
+                return Err(3);
+            }
+            let mut n = 0u64;
+            for &d in key {
+                if !d.is_ascii_digit() {
+                    return Err(3);
+                }
+                n = n
+                    .checked_mul(10)
+                    .and_then(|v| v.checked_add((d - b'0') as u64))
+                    .ok_or(3u64)?;
+            }
+            n
+        };
+        let v = info(p)?;
+        let state: &[u8] = match v & 255 {
+            1 => b"starting",
+            2 => b"running",
+            3 => b"stopping",
+            4 => b"done",
+            5 => b"cleaning",
+            _ => return Err(3),
+        };
+        let mut a = [0; 20];
+        let mut b = [0; 20];
+        let mut n = 0;
+        for part in [
+            b"Pid: " as &[u8],
+            decimal(p, &mut a),
+            b"\nCPU: ",
+            decimal(v >> 8, &mut b),
+            b"\nState: ",
+            state,
+            b"\n",
+        ] {
+            let end = n + part.len();
+            out.get_mut(n..end).ok_or(5u64)?.copy_from_slice(part);
+            n = end;
+        }
+        Ok(n)
+    }
+}

@@ -146,3 +146,6 @@ test-caps:
 # Process pool lifecycle, kill, native notifications and slot reuse.
 test-process:
     python3 scripts/process-smoke.py
+
+test-bird:
+    python3 scripts/bird-smoke.py

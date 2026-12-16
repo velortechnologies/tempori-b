@@ -40,6 +40,34 @@ Stop can win before cleaning. EL0 timer or mailbox SGI can redirect a
 spinning child to the fixed kernel exit continuation. A child sleeping
 inside the kernel checks stop on wake. Issuer exit stops remaining children.
 Teardown releases heap mappings and ends ASID use before done. Pending
-bits and delegated authority do not carry over. Legacy static IPC and
-capability calls are denied in pool mode: their TaskIds are not generation
-aware. Integration with capd and generation-aware packet IPC is pending.
+bits and delegated authority do not carry over.
+
+## Generation-safe channel and native proc view
+
+Run `just test-bird` or `./run smp=3 user=bird`. The latter runs /sbin/bird
+as the supervisor instead of procd. The ordinary procd still does not launch
+capd automatically.
+
+* 56 info(pid) returns state in bits 0..7 (1 starting, 2 running, 3 stopping,
+  4 done, 5 cleaning) and pinned CPU above bit 7. Self or supervisor only.
+  Running means live, not necessarily on CPU. Supervisor PID is zero.
+* 57 entry(slot) resolves a supervisor-visible occupied slot to its full
+  PID, including unreaped children. Not an atomic snapshot across calls.
+* 58 authorize_issuer(pid) designates one live child as the pool issuer.
+  The supervisor must trust this child: it can issue for all live peers.
+  Reap the issuer before replacing it.
+* Pool 40..44 use full PIDs for owner, destination, source and copy recipient.
+  Nonblocking one-word channels only; no static TaskId IPC or blocking
+  packet waits in pools. E1 empty, E2 busy (including gate contention on
+  reap; retry wait), E3 stale, E8 denied. Issuer exit disables access.
+  A nonblocking guard serializes operations with reap. Before FREE, drain
+  both inbox directions and retire every handle touching that slot, including
+  all copies. Issuer reap retires all handles. Handle generations never reset.
+* Pool capd takes a fixed destination PID as spawn argument. Signal bit 0
+  requests a send-only handle for PID 0, delivered via try_recv(issuer_pid);
+  bit 1 stops the issuer. Bounded by 16 handle slots including reply channel.
+  Static capd mode uses the original control channel.
+* tempori::bird::read(path, buf) resolves /bird/proc/self/status and
+  /bird/proc/<decimal-pid>/status into caller storage (80 bytes suffice).
+  Returns byte count or error (5 short buffer; ignore partial output).
+  No VFS mount, shell cat support, Linux /proc, /bird/sys or /bird/dev yet.

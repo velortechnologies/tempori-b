@@ -499,6 +499,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                                 | b"user=load"
                                 | b"user=heap"
                                 | b"user=proc"
+                                | b"user=bird"
                                 | b"user=caps"
                                 | b"user=heap-fault"
                         )

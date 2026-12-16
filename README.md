@@ -175,3 +175,5 @@ See [capd and the scheduled ABI](docs/caps.md). Run `./run smp=3 user=caps`.
 ### Process pools
 
 See [lifecycle and native signals](docs/process.md). Run `./run smp=3 user=proc`.
+
+Native process status and PID-scoped channels: `just test-bird` ([ABI](docs/process.md#generation-safe-channel-and-native-proc-view)).

@@ -35,6 +35,15 @@ unsafe extern "C" fn _start(args: *const u64) -> ! {
                 exit(66)
             }
         }
+        7 | 8 => {
+            if wait_signal(1, u64::MAX) != Ok(1) {
+                exit(104)
+            }
+            // First generation leaves an unread message; successor must see none.
+            if arg == 7 || tempori::caps::try_recv(0) == Err(1) {
+                exit(0)
+            }
+        }
         6 => {
             let target = arg >> 8;
             if kill(target) == Err(8)
