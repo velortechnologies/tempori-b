@@ -1,0 +1,98 @@
+#![no_std]
+#![no_main]
+use core::arch::asm;
+use tempori::{dynamic::*, exit, process::*};
+#[unsafe(no_mangle)]
+unsafe extern "C" fn _start(args: *const u64) -> ! {
+    let arg = unsafe { args.read_unaligned() };
+    let peer = unsafe { args.add(1).read_unaligned() };
+    let me = pid().unwrap();
+    if me == 0 || kill(0) != Err(8) {
+        exit(91)
+    }
+    match arg {
+        1 => exit(1),
+        2 => {
+            // dispatch order and FIFO vs equal-priority peers
+            send(0, now()).unwrap();
+            exit(2)
+        }
+        3 => {
+            let got: u64;
+            let tls: u64;
+            let hi: u64;
+            // No SVC or yield between writes and reads.
+            unsafe {
+                asm!(".arch_extension simd","msr tpidr_el0,{tag}","fmov d0,{tag}","fmov d31,{tag}",
+                "mov x10,#0x80","lsl x10,x10,#16","2:","subs x10,x10,#1","b.ne 2b",
+                "fmov {got},d0","fmov {hi},d31","mrs {tls},tpidr_el0",
+                tag=in(reg)me,got=out(reg)got,hi=out(reg)hi,tls=out(reg)tls,out("x10") _,options(nostack))
+            }
+            if (got, hi, tls) != (me, me, me) {
+                exit(93)
+            }
+            exit(if preemptions() > 0 { 3 } else { 94 })
+        }
+        4 => {
+            send(0, 1).unwrap();
+            loop {
+                core::hint::spin_loop()
+            }
+        }
+        5 => {
+            // Once boosted by the supervisor this can bypass a CPU hog.
+            let p = priority();
+            send(0, p).unwrap();
+            wait_signal(1, u64::MAX).unwrap();
+            exit(priority())
+        }
+        6 => {
+            let peer = recv(0, now() + 1_000_000_000).unwrap();
+            let v = recv(peer, now() + 1_000_000_000).unwrap();
+            exit(v)
+        }
+        7 => {
+            send(peer, 77).unwrap();
+            exit(7)
+        }
+        8 => {
+            wait_signal(1, u64::MAX).unwrap();
+            exit(8)
+        }
+        10 => {
+            let ticks = timer_irqs();
+            let end = now() + 8_000_000;
+            while now() < end {
+                core::hint::spin_loop()
+            }
+            if ticks != timer_irqs() {
+                exit(96)
+            }
+            exit(10)
+        }
+        11 => {
+            let old = recv(0, now() + 1_000_000_000).unwrap();
+            if wait(old, 0) != Err(8) || kill(old).is_err() {
+                exit(97)
+            }
+            let next = recv(0, now() + 1_000_000_000).unwrap();
+            if kill(old) != Err(3) || kill(next) != Err(8) {
+                exit(98)
+            }
+            exit(11)
+        }
+        12 => {
+            if recv(0, now() + 1_000_000_000) != Ok(12) || recv(0, now() + 1_000_000_000) != Ok(34)
+            {
+                exit(99)
+            }
+            exit(12)
+        }
+        9 => unsafe { asm!("brk #1", options(noreturn)) },
+        _ => exit(95),
+    }
+}
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    exit(92)
+}

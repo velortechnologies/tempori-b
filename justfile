@@ -154,3 +154,7 @@ test-aspace:
     cargo test -p kernel --lib elf_aarch64
     python3 scripts/aspace-smoke.py 5
     python3 scripts/bsh-smoke.py --isolated
+
+test-dynamic:
+    cargo test -p kernel --lib runqueue
+    python3 scripts/dynamic-smoke.py 5

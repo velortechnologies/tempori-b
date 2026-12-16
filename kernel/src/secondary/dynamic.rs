@@ -1,0 +1,691 @@
+//! Opt-in native supervisor. Only the owning PE touches its TCB, ready
+//! queue and switch data. The fixed directory contains publication records,
+//! not runnable threads. CPU0 and reserved PEs keep the static scheduler.
+use super::{GO, MAX_CPUS, REPORTS, RESULTS, notify};
+use crate::{el0, native, ram, sched, time};
+use core::{
+    arch::{asm, global_asm},
+    ptr,
+    sync::atomic::{AtomicU64 as A, Ordering::*},
+};
+use kernel::{
+    mail::{Packet, Slot},
+    runqueue::{EDF, IDLE, N, RR, Ready, inherit},
+};
+const EMPTY: u64 = 0;
+const START: u64 = 1;
+const RUN: u64 = 2;
+const EXIT: u64 = 3;
+const DONE: u64 = 4;
+const NONE: u64 = u64::MAX;
+const QUANTUM: u64 = 1_000_000;
+pub static ENABLED: A = A::new(0);
+static OWNED: [A; MAX_CPUS] = [const { A::new(0) }; MAX_CPUS];
+static TICK: [A; MAX_CPUS] = [const { A::new(0) }; MAX_CPUS];
+pub fn timer_irq() {
+    TICK[sched::cpu_id()].fetch_add(1, Relaxed);
+}
+static ACTIVE: [A; MAX_CPUS] = [const { A::new(0) }; MAX_CPUS];
+static mut FS: Option<kernel::ramfs::RamFs<'static>> = None;
+struct Record {
+    pid: A,
+    state: A,
+    cpu: A,
+    pa: A,
+    base: A,
+    effective: A,
+    stop: A,
+    result: A,
+    signals: A,
+    wait: A,
+    sending: A,
+    peer: A,
+    kill_right: A,
+    held: A,
+}
+static DIR: [Record; N] = [const {
+    Record {
+        pid: A::new(0),
+        state: A::new(EMPTY),
+        cpu: A::new(0),
+        pa: A::new(0),
+        base: A::new(0),
+        effective: A::new(0),
+        stop: A::new(0),
+        result: A::new(0),
+        signals: A::new(0),
+        wait: A::new(NONE),
+        sending: A::new(0),
+        peer: A::new(NONE),
+        kill_right: A::new(NONE),
+        held: A::new(0),
+    }
+}; N];
+static BOXES: [[Slot; N]; N] = [const { [const { Slot::empty() }; N] }; N];
+fn index(p: u64) -> usize {
+    (p as usize) & (N - 1)
+}
+fn live(p: u64) -> bool {
+    let r = &DIR[index(p)];
+    matches!(r.state.load(Acquire), START | RUN) && r.pid.load(Acquire) == p
+}
+fn poke(i: usize) {
+    notify(DIR[i].cpu.load(Acquire) as usize);
+}
+fn peers() {
+    for cpu in 1..MAX_CPUS {
+        if ACTIVE[cpu].load(Acquire) != 0 {
+            notify(cpu);
+        }
+    }
+}
+#[repr(C, align(16))]
+struct Fp([u64; 68]);
+impl Fp {
+    const fn zero() -> Self {
+        Self([0; 68])
+    }
+}
+global_asm!(include_str!("dynamic-fp.s"));
+unsafe extern "C" {
+    fn dyn_fp_save(p: *mut Fp);
+    fn dyn_fp_load(p: *const Fp);
+}
+#[derive(Clone, Copy)]
+enum Block {
+    No,
+    Signal(u64),
+    Join(usize),
+    Receive(u64),
+    Send(u64),
+    Sleep,
+}
+#[repr(C, align(16))]
+struct Tcb {
+    sp: u64,
+    root: u64,
+    fp: Fp,
+    policy: u8,
+    preemptions: u64,
+    due: u64,
+    until: u64,
+    block: Block,
+    image: &'static [u8],
+    arg: u64,
+}
+const _: () = assert!(size_of::<Tcb>() <= 4096);
+struct Local {
+    q: Ready,
+    current: usize,
+    idle_sp: u64,
+    idle_fp: Fp,
+    reclaim: usize,
+    slice: u64,
+}
+static mut CPU: [Local; MAX_CPUS] = [const {
+    Local {
+        q: Ready::new(),
+        current: IDLE,
+        idle_sp: 0,
+        idle_fp: Fp::zero(),
+        reclaim: IDLE,
+        slice: NONE,
+    }
+}; MAX_CPUS];
+fn local() -> *mut Local {
+    unsafe { ptr::addr_of_mut!(CPU[sched::cpu_id()]) }
+}
+fn tcb(i: usize) -> *mut Tcb {
+    DIR[i].pa.load(Acquire) as *mut Tcb
+}
+pub fn active() -> bool {
+    ACTIVE[sched::cpu_id()].load(Acquire) != 0
+}
+pub fn current() -> usize {
+    unsafe { (*local()).current }
+}
+pub fn stopping(i: usize) -> bool {
+    DIR[i].stop.load(Acquire) != 0
+}
+pub fn set_root(root: u64) {
+    unsafe { (*tcb(current())).root = root }
+}
+pub unsafe fn boot(fs: &kernel::ramfs::RamFs<'_>, root: &[u8]) {
+    // The immutable initrd, unlike the temporary node index, is permanently
+    // reserved in ram::init. Copy the index, never retain a boot stack pointer.
+    unsafe {
+        ptr::addr_of_mut!(FS).write(Some(core::mem::transmute::<
+            kernel::ramfs::RamFs<'_>,
+            kernel::ramfs::RamFs<'static>,
+        >(fs.clone())))
+    };
+    ENABLED.store(1, Release);
+    // Role assignment is published later by start().
+    create(0, root, 0, 1, 16, RR, NONE, NONE, false).expect("dynamic root");
+}
+fn create(
+    i: usize,
+    path: &[u8],
+    arg: u64,
+    cpu: usize,
+    priority: u8,
+    policy: u8,
+    due: u64,
+    peer: u64,
+    held: bool,
+) -> Result<u64, u64> {
+    let fs = unsafe { (*ptr::addr_of!(FS)).as_ref().unwrap() };
+    let image = fs.read(path).map_err(|_| 3u64)?;
+    kernel::program(image).map_err(|_| 3u64)?;
+    let r = &DIR[i];
+    let pid = if i == 0 {
+        0
+    } else {
+        r.pid.load(Acquire).checked_add(N as u64).ok_or(2u64)? | i as u64
+    };
+    let pa = ram::take(3).ok_or(12u64)?;
+    unsafe {
+        ptr::write_bytes(pa as *mut u8, 0, 12288);
+        let sp = sched::new_frame(pa + 4096, 8192, worker);
+        (pa as *mut Tcb).write(Tcb {
+            sp,
+            root: 0,
+            fp: Fp::zero(),
+            policy,
+            preemptions: 0,
+            due,
+            until: NONE,
+            block: Block::No,
+            image,
+            arg,
+        });
+    }
+    r.pa.store(pa as u64, Relaxed);
+    r.cpu.store(cpu as u64, Relaxed);
+    r.pid.store(pid, Relaxed);
+    r.stop.store(0, Relaxed);
+    r.signals.store(0, Relaxed);
+    r.base.store(priority as u64, Relaxed);
+    r.effective.store(priority as u64, Relaxed);
+    r.peer.store(peer, Relaxed);
+    r.kill_right.store(NONE, Relaxed);
+    r.held.store(held as u64, Relaxed);
+    r.wait.store(NONE, Relaxed);
+    r.state.store(START, Release);
+    OWNED[cpu].fetch_or(1 << i, Release);
+    if i != 0 {
+        poke(i);
+    }
+    Ok(pid)
+}
+// Called from echo after CPU0 has completed the legacy bring-up checks.
+pub fn takeover() -> ! {
+    while GO.load(Acquire) == 0 {
+        core::hint::spin_loop()
+    }
+    unsafe {
+        asm!("msr daifset,#0xf","mrs x9,cpacr_el1","orr x9,x9,#0x300000","msr cpacr_el1,x9","isb","msr cntp_ctl_el0,xzr",out("x9") _,options(nostack))
+    }
+    ACTIVE[sched::cpu_id()].store(1, Release);
+    unsafe { asm!("msr daifclr,#3", "isb", options(nostack)) }
+    native::yield_cpu();
+    loop {
+        unsafe { asm!("wfi", options(nostack)) }
+    }
+}
+extern "C" fn worker() -> ! {
+    let i = current();
+    let r = &DIR[i];
+    let (image, arg) = unsafe { ((*tcb(i)).image, (*tcb(i)).arg) };
+    let mut args = [0; 256];
+    args[..8].copy_from_slice(&arg.to_le_bytes());
+    args[8..16].copy_from_slice(&r.peer.load(Acquire).to_le_bytes());
+    let status = unsafe {
+        el0::prepare_job(i, image, &args, 0);
+        el0::run_job(i)
+    };
+    unsafe { asm!("msr daifset,#0xf", options(nostack)) }
+    if stopping(i) {
+        r.result.store(2 << 32, Release)
+    } else if status != 1 {
+        r.result
+            .store(if status == 5 { 3 << 32 } else { 1 << 32 }, Release)
+    }
+    if i == 0 {
+        for j in 1..N {
+            if matches!(DIR[j].state.load(Acquire), START | RUN) {
+                DIR[j].stop.store(1, Release);
+                poke(j);
+            }
+        }
+        for j in 1..N {
+            if DIR[j].state.load(Acquire) != EMPTY {
+                let _ = wait(0, Block::Join(j), NONE);
+            }
+        }
+    }
+    r.state.store(EXIT, Release);
+    native::yield_cpu();
+    unreachable!()
+}
+fn arm(when: u64) {
+    unsafe {
+        asm!("msr cntp_ctl_el0,xzr", "isb", options(nostack));
+        if when != NONE {
+            let delta = when.saturating_sub(time::monotonic_ns());
+            let ticks = time::ns_interval_to_counter_ticks(delta, time::freq().max(1)).max(1);
+            let until = time::counter().saturating_add(ticks);
+            asm!("msr cntp_cval_el0,{}","msr cntp_ctl_el0,{}","isb",in(reg)until,in(reg)1u64,options(nostack));
+        }
+    }
+}
+fn ready(i: usize, b: Block) -> bool {
+    match b {
+        Block::No => true,
+        Block::Signal(mask) => DIR[i].signals.load(Acquire) & mask != 0,
+        Block::Join(j) => DIR[j].state.load(Acquire) == DONE,
+        Block::Receive(p) => !live(p) || BOXES[index(p)][i].ready(),
+        Block::Send(p) => !live(p) || !BOXES[i][index(p)].ready(),
+        Block::Sleep => false,
+    }
+}
+// Called on a PE-private IRQ stack with local interrupts masked. The old
+// kernel stack remains live until a subsequent exception on the new stack.
+pub unsafe fn dispatch(voluntary: bool) {
+    unsafe {
+        let l = &mut *local();
+        let cpu = sched::cpu_id();
+        if l.reclaim < N {
+            let j = core::mem::replace(&mut l.reclaim, IDLE);
+            let r = &DIR[j];
+            OWNED[cpu].fetch_and(!(1 << j), Release);
+            ram::give(r.pa.swap(0, AcqRel) as usize, 3);
+            r.state.store(DONE, Release);
+            if j == 0 {
+                if r.result.load(Acquire) != 0 {
+                    kernel::bsp::uart::puts("dyn: root error ");
+                    kernel::bsp::uart::put_u64_decimal(r.result.load(Acquire));
+                    kernel::bsp::uart::puts("\n");
+                }
+                RESULTS[0].store(if r.result.load(Acquire) == 0 { 1 } else { 3 }, Release);
+            } else {
+                peers()
+            }
+        }
+        let now = time::monotonic_ns();
+        let from = l.current;
+        let mut alarm = NONE;
+        let mut pri = [0; N];
+        let mut pid = [NONE; N];
+        let mut wait = [NONE; N];
+        for (i, r) in DIR.iter().enumerate() {
+            if matches!(r.state.load(Acquire), START | RUN) {
+                pri[i] = r.base.load(Acquire) as u8;
+                pid[i] = r.pid.load(Acquire);
+                wait[i] = r.wait.load(Acquire);
+            }
+        }
+        let effective = inherit(pri, pid, wait);
+        let owned = OWNED[cpu].load(Acquire);
+        for (i, r) in DIR.iter().enumerate() {
+            if owned & (1 << i) == 0 {
+                continue;
+            }
+            let state = r.state.load(Acquire);
+            if state == EMPTY || state == DONE || r.cpu.load(Acquire) != cpu as u64 {
+                continue;
+            }
+            if state == EXIT {
+                l.q.remove(i);
+                assert_eq!(i, from);
+                l.reclaim = i;
+                notify(cpu);
+                continue;
+            }
+            if state == START {
+                r.state.store(RUN, Release)
+            }
+            let t = &mut *tcb(i);
+            let stop = stopping(i);
+            if !stop && (r.held.load(Acquire) != 0 || (!ready(i, t.block) && now < t.until)) {
+                l.q.remove(i);
+                alarm = alarm.min(t.until);
+                continue;
+            }
+            let p = if stop {
+                31
+            } else {
+                effective[i].max(r.base.load(Acquire) as u8)
+            };
+            r.effective.store(p as u64, Release);
+            l.q.put(i, p, if stop { 0 } else { t.due });
+        }
+        let expired = now >= l.slice && l.slice != NONE;
+        if expired && from < N {
+            (*tcb(from)).preemptions += 1;
+        }
+        if voluntary || expired {
+            l.q.rotate(from)
+        }
+        let next = l.q.first();
+        if next != from {
+            let (old, fp) = if from == IDLE {
+                (&raw mut l.idle_sp, &raw mut l.idle_fp)
+            } else {
+                (&raw mut (*tcb(from)).sp, &raw mut (*tcb(from)).fp)
+            };
+            let (sp, root, newfp) = if next == IDLE {
+                (l.idle_sp, 0, &raw const l.idle_fp)
+            } else {
+                let t = tcb(next);
+                ((*t).sp, (*t).root, &raw const (*t).fp)
+            };
+            dyn_fp_save(fp);
+            dyn_fp_load(newfp);
+            sched::switch_dynamic(old, sp, root);
+            l.current = next;
+            // A stopped process may have a previously preempted EL0 frame.
+            if next < N && stopping(next) {
+                notify(cpu);
+            }
+        }
+        if next != IDLE && (*tcb(next)).policy == RR && l.q.contested(next) {
+            if from != next || expired || voluntary || l.slice == NONE {
+                l.slice = now + QUANTUM
+            }
+        } else {
+            l.slice = NONE
+        }
+        arm(alarm.min(l.slice))
+    }
+}
+
+fn park(b: Block, until: u64) {
+    let t = tcb(current());
+    unsafe {
+        (*t).until = until;
+        (*t).block = b;
+    }
+    native::yield_cpu();
+    unsafe {
+        (*t).until = NONE;
+        (*t).block = Block::No;
+    }
+}
+fn wait(i: usize, b: Block, until: u64) -> Result<(), u64> {
+    loop {
+        if stopping(i) {
+            return Err(7);
+        }
+        if ready(i, b) {
+            return Ok(());
+        }
+        if time::monotonic_ns() >= until {
+            return Err(6);
+        }
+        park(b, until)
+    }
+}
+static SERIAL: A = A::new(0);
+struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {
+        SERIAL.store(0, Release)
+    }
+}
+fn transaction() -> Guard {
+    // All holders run in masked SVC context and never block or issue SVC.
+    while SERIAL
+        .compare_exchange_weak(0, 1, Acquire, Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop()
+    }
+    Guard
+}
+fn channel(i: usize, p: u64) -> Result<usize, u64> {
+    let j = index(p);
+    if i == j || !live(p) {
+        return Err(3);
+    }
+    if i != 0
+        && j != 0
+        && DIR[i].peer.load(Acquire) != p
+        && DIR[j].peer.load(Acquire) != DIR[i].pid.load(Acquire)
+    {
+        return Err(8);
+    }
+    Ok(j)
+}
+// All edge insertions and mailbox transitions are serialized. An edge
+// satisfied by a queued word or freed lane is no longer a dependency.
+fn link(i: usize, p: u64, sending: bool) -> Result<(), u64> {
+    let mut edge = p;
+    for _ in 0..N {
+        if !live(edge) {
+            break;
+        }
+        let at = index(edge);
+        if at == i {
+            return Err(9);
+        }
+        let next = DIR[at].wait.load(Acquire);
+        if next == NONE {
+            break;
+        }
+        let j = index(next);
+        if if DIR[at].sending.load(Acquire) != 0 {
+            !BOXES[at][j].ready()
+        } else {
+            BOXES[j][at].ready()
+        } {
+            break;
+        }
+        edge = next;
+    }
+    DIR[i].sending.store(sending as u64, Release);
+    DIR[i].wait.store(p, Release);
+    Ok(())
+}
+fn blocked(i: usize, b: Block, until: u64) -> Result<(), u64> {
+    peers();
+    let result = wait(i, b, until);
+    DIR[i].wait.store(NONE, Release);
+    peers();
+    result
+}
+fn send(i: usize, p: u64, value: u64, deadline: Option<u64>) -> Result<u64, u64> {
+    let mut packet = Packet::EMPTY;
+    packet.len = 8;
+    packet.data[..8].copy_from_slice(&value.to_le_bytes());
+    loop {
+        let until;
+        {
+            let _g = transaction();
+            let j = channel(i, p)?;
+            if BOXES[i][j].send(&packet).is_ok() {
+                poke(j);
+                return Ok(0);
+            }
+            until = deadline.ok_or(2u64)?;
+            link(i, p, true)?;
+        }
+        blocked(i, Block::Send(p), until)?;
+    }
+}
+fn recv(i: usize, p: u64, until: u64) -> Result<u64, u64> {
+    let j;
+    {
+        let _g = transaction();
+        let k = index(p);
+        if DIR[k].pid.load(Acquire) == p
+            && DIR[k].state.load(Acquire) != EMPTY
+            && let Ok(packet) = BOXES[k][i].recv()
+        {
+            poke(k);
+            return Ok(u64::from_le_bytes(packet.data[..8].try_into().unwrap()));
+        }
+        j = channel(i, p)?;
+        link(i, p, false)?;
+    }
+    blocked(i, Block::Receive(p), until)?;
+    let _g = transaction();
+    if DIR[j].pid.load(Acquire) != p {
+        return Err(3);
+    }
+    let packet = BOXES[j][i].recv().map_err(|_| 4u64)?;
+    poke(j);
+    Ok(u64::from_le_bytes(packet.data[..8].try_into().unwrap()))
+}
+fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u64, u64> {
+    let me = &DIR[i];
+    let j = index(a);
+    let r = &DIR[j];
+    match op {
+        26 => Ok(time::monotonic_ns()),
+        67 => Ok(unsafe { (*tcb(i)).preemptions }),
+        27 => Ok(me.effective.load(Acquire)),
+        30..=33 => Ok(el0::heap_call(i, op, a, b)),
+        55 => Ok(me.pid.load(Acquire)),
+        56 if i == 0 || i == j => {
+            if r.pid.load(Acquire) != a || r.state.load(Acquire) == EMPTY {
+                return Err(3);
+            }
+            Ok((r.cpu.load(Acquire) << 8) | r.state.load(Acquire))
+        }
+        57 if i == 0 => {
+            if a < N as u64 && r.state.load(Acquire) != EMPTY {
+                Ok(r.pid.load(Acquire))
+            } else {
+                Err(3)
+            }
+        }
+        61 if i == 0 => {
+            let mut path = Packet::EMPTY;
+            if b == 0 || b > 255 || !el0::job_input(i, a, b, &mut path) {
+                return Err(3);
+            }
+            let cpu = (d & 255) as usize;
+            let pri = ((d >> 8) & 255) as u8;
+            let policy = ((d >> 16) & 255) as u8;
+            let due = if policy == EDF {
+                time::monotonic_ns().checked_add(d >> 32).ok_or(3u64)?
+            } else {
+                NONE
+            };
+            if cpu == 0
+                || cpu >= MAX_CPUS
+                || REPORTS[cpu].role.load(Acquire) != 1
+                || pri > 31
+                || policy > EDF
+                || d & 0xfe000000 != 0
+                || (policy == EDF && (d >> 32) == 0)
+                || (e != NONE && !live(e))
+            {
+                return Err(3);
+            }
+            let slot = (1..N)
+                .find(|&k| DIR[k].state.load(Acquire) == EMPTY)
+                .ok_or(2u64)?;
+            create(
+                slot,
+                &path.data[..b as usize],
+                c,
+                cpu,
+                pri,
+                policy,
+                due,
+                e,
+                d & (1 << 24) != 0,
+            )
+        }
+        62 if i == 0 && j != 0 && live(a) => {
+            r.held.store(0, Release);
+            poke(j);
+            Ok(0)
+        }
+        68 => Ok(TICK[sched::cpu_id()].load(Relaxed)),
+        69 if i == 0 && j != 0 => {
+            let _g = transaction();
+            if !live(a) || (b != NONE && (b == 0 || b == a || !live(b))) {
+                return Err(3);
+            }
+            r.kill_right.store(b, Release);
+            Ok(0)
+        }
+        51 if j != 0 => {
+            let _g = transaction();
+            if i != 0 && me.kill_right.load(Acquire) != a {
+                return Err(8);
+            }
+            if !live(a) {
+                return Err(3);
+            }
+            r.stop.store(1, Release);
+            poke(j);
+            Ok(0)
+        }
+        52 if i == 0 && j != 0 => {
+            if r.pid.load(Acquire) != a || r.state.load(Acquire) == EMPTY {
+                return Err(3);
+            }
+            wait(i, Block::Join(j), b)?;
+            let _g = transaction();
+            for k in 0..N {
+                let _ = BOXES[j][k].recv();
+                let _ = BOXES[k][j].recv();
+            }
+            let code = r.result.load(Acquire);
+            r.state.store(EMPTY, Release);
+            Ok(code)
+        }
+        53 => {
+            let _g = transaction();
+            channel(i, a)?;
+            if b == 0 {
+                return Err(3);
+            }
+            r.signals.fetch_or(b, AcqRel);
+            poke(j);
+            Ok(0)
+        }
+        54 if a != 0 => {
+            wait(i, Block::Signal(a), b)?;
+            Ok(me.signals.fetch_and(!a, AcqRel) & a)
+        }
+        63 | 70 => send(i, a, b, (op == 70).then_some(c)),
+        64 => recv(i, a, b),
+        65 => {
+            native::yield_cpu();
+            Ok(0)
+        }
+        66 => {
+            while time::monotonic_ns() < a && !stopping(i) {
+                park(Block::Sleep, a)
+            }
+            Ok(0)
+        }
+        _ => Err(8),
+    }
+}
+pub fn syscall(regs: &mut [u64; 20], esr: u64) -> u64 {
+    let i = current();
+    if stopping(i) {
+        return 4;
+    }
+    if esr >> 26 != 0x15 || esr & 0xffff != native::GATE {
+        return 3;
+    }
+    match regs[8] {
+        6 => {
+            DIR[i].result.store(regs[0] & 0xffff_ffff, Release);
+            return 1;
+        }
+        5 => regs[0] = el0::job_write(i, regs[0], regs[1]),
+        op => {
+            let result = invoke(i, op, regs[0], regs[1], regs[2], regs[3], regs[4]);
+            (regs[0], regs[1]) = result.map_or_else(|e| (0, e), |v| (v, 0));
+        }
+    }
+    if stopping(i) { 4 } else { 0 }
+}

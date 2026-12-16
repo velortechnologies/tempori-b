@@ -21,6 +21,7 @@ pub struct DirEntry<'a> {
 #[derive(Clone, Copy, Default)]
 pub struct Dir(usize);
 
+#[derive(Clone)]
 pub struct RamFs<'a> {
     nodes: [Node<'a>; MAX_NODES],
     used: usize,

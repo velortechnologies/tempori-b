@@ -175,3 +175,7 @@ See [capd and the scheduled ABI](docs/caps.md). Run `./run smp=3 user=caps`.
 See [lifecycle and native signals](docs/process.md). Run `./run smp=3 user=proc`.
 
 Native process status and PID-scoped channels: `just test-bird` ([ABI](docs/process.md#generation-safe-channel-and-native-proc-view)).
+
+### Scheduler v2 and dynamic processes (opt-in)
+
+See [dynamic EL0](docs/dynamic.md). Run `just test-dynamic` or `./run smp=3 dynroot=/sbin/dyninit`. Static and boot-shell profiles remain available.

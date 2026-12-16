@@ -878,3 +878,19 @@ pub unsafe fn wake_mail() {
 pub unsafe fn current_root(root: u64) {
     (*local()).threads[(*local()).current].ttbr0_root = root;
 }
+
+#[cfg(all(board = "qemu_virt", feature = "smp"))]
+pub(crate) unsafe fn new_frame(pa: usize, size: usize, entry: extern "C" fn() -> !) -> u64 {
+    push_synthetic_frame(pa as *const u8, size, entry as *const () as usize)
+}
+#[cfg(all(board = "qemu_virt", feature = "smp"))]
+pub(crate) unsafe fn switch_dynamic(old: *mut u64, sp: u64, root: u64) {
+    assert!(sp != 0);
+    (*local()).switch = SchedIrqSwitch {
+        old_saved_sp: old,
+        new_sp: sp,
+        new_ttbr0: sched_resolved_ttbr0(root),
+        do_switch: 1,
+    };
+    fence(Ordering::SeqCst);
+}

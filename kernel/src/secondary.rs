@@ -1,8 +1,11 @@
 //! QEMU virt only: dense Aff0 CPU IDs, PSCI via HVC, no hotplug.
+pub(crate) mod dynamic;
 pub(crate) mod process;
 use crate::{sched, time};
 pub fn kill_on_irq(f: &mut crate::El1IrqFrame) {
-    if sched::cpu_id() != 0 && process::enabled() && process::stopping(current()) {
+    if (dynamic::active() && dynamic::stopping(dynamic::current()))
+        || (sched::cpu_id() != 0 && process::enabled() && process::stopping(current()))
+    {
         unsafe extern "C" {
             fn killed_job();
         }
@@ -398,6 +401,9 @@ fn echo(id: usize) -> ! {
             park()
         }
     }
+    if shared && dynamic::ENABLED.load(Acquire) != 0 {
+        dynamic::takeover()
+    }
     run_assigned(id, 1);
     // No workload after this bounded bring-up demo.
     crate::native::sleep_until(u64::MAX);
@@ -474,7 +480,7 @@ pub fn release_jobs() {
     GO.store(1, Release);
 }
 pub fn has_jobs() -> bool {
-    ROUTE[0].load(Acquire) != 0
+    dynamic::ENABLED.load(Acquire) != 0 || ROUTE[0].load(Acquire) != 0
 }
 pub unsafe fn prepare_jobs(
     plan: &Plan,
@@ -482,6 +488,20 @@ pub unsafe fn prepare_jobs(
     user: Option<&[u8]>,
     fs: &kernel::ramfs::RamFs<'_>,
 ) {
+    if user == Some(b"user=dynamic")
+        || boot
+            .split(|b| b.is_ascii_whitespace() || *b == 0)
+            .any(|s| s.starts_with(b"dynroot="))
+    {
+        let root = boot
+            .split(|b| b.is_ascii_whitespace() || *b == 0)
+            .find_map(|s| s.strip_prefix(b"dynroot="))
+            .unwrap_or(b"/sbin/dyninit");
+        assert!(plan.count > 1 && plan.roles[1] == Role::Shared);
+        unsafe { dynamic::boot(fs, root) };
+        DEMO.store(if user == Some(b"user=dynamic") { 17 } else { 0 }, Release);
+        return;
+    }
     let (demo, args): (u64, &[u8]) = match user {
         Some(b"user=pi") => (1, b"job=1:/sbin/init job=2:/sbin/init"),
         Some(b"user=pi-fault") => (2, b"job=1:/sbin/init job=2:/sbin/init"),
@@ -757,6 +777,9 @@ pub fn can_wake(local: usize, source: Option<TaskId>) -> bool {
 }
 // Only register values cross the EL0 boundary. Caller identity is never supplied by EL0.
 pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
+    if dynamic::active() {
+        return dynamic::syscall(regs, esr);
+    }
     let i = current();
     if cfg!(debug_assertions) || DEMO.load(Acquire) != 0 {
         assert_asid(i);
@@ -983,7 +1006,7 @@ fn assert_asid(i: usize) {
 }
 fn verify_pair() {
     let deadline = time::monotonic_ns()
-        + if matches!(DEMO.load(Acquire), 10 | 14 | 15 | 16) {
+        + if matches!(DEMO.load(Acquire), 10 | 14 | 15 | 16 | 17) {
             25_000_000_000
         } else {
             5_000_000_000
@@ -1001,7 +1024,7 @@ fn verify_pair() {
         return;
     }
     let mode = DEMO.load(Acquire);
-    if matches!(mode, 14 | 15 | 16) {
+    if matches!(mode, 14 | 15 | 16 | 17) {
         while RESULTS[0].load(Acquire) == 0 {
             assert!(time::monotonic_ns() < deadline)
         }

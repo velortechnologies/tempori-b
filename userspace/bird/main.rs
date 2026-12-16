@@ -49,7 +49,10 @@ unsafe extern "C" fn _start() -> ! {
             check(send(old, 9) == Err(8), 15)
         }
         let h = grant(d);
-        check(h != old && send(h, 77).is_ok(), 17);
+        check(h != old, 17);
+        if let Err(e) = send(h, 77) {
+            exit(100 + e)
+        }
         signal(target, 1).unwrap();
         join(target);
         let next = spawn(b"/sbin/pltest", 8).unwrap();

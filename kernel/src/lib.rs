@@ -170,3 +170,5 @@ mod tests {
         assert_eq!(PPI_ARCH_TIMER, 30);
     }
 }
+
+pub mod runqueue;

@@ -226,7 +226,7 @@ mod jobs {
         Ordering::{Acquire, Release},
     };
     use kernel::memory::UserMap;
-    use kernel::topology::JOBS;
+    const JOBS: usize = kernel::runqueue::N;
     const HEAP_BASE: u64 = kernel::STACK_TOP + PAGE as u64;
     // Each scheduled job is pinned to one PE and may have only one
     // synchronous exception in this code at a time. Never hold a reference
@@ -419,14 +419,26 @@ mod jobs {
             // TCR.AS=0: eight ASID bits. Zero remains the untagged kernel/shell.
             let tag = ((i + 1) as u64) << 48;
             let tagged = root | tag;
-            crate::sched::current_root(tagged);
+            if crate::secondary::dynamic::active() {
+                crate::secondary::dynamic::set_root(tagged)
+            } else {
+                crate::sched::current_root(tagged)
+            }
             asm!("dsb ishst","msr ttbr0_el1, {}","isb",in(reg)tagged,options(nostack));
-            let result = if crate::secondary::process::stopping(i) {
+            let result = if if crate::secondary::dynamic::active() {
+                crate::secondary::dynamic::stopping(i)
+            } else {
+                crate::secondary::process::stopping(i)
+            } {
                 4
             } else {
                 enter_init(entry, SP, ptr::null())
             };
-            crate::sched::current_root(0);
+            if crate::secondary::dynamic::active() {
+                crate::secondary::dynamic::set_root(0)
+            } else {
+                crate::sched::current_root(0)
+            }
             for k in 0..N {
                 shrink(i, k);
             }

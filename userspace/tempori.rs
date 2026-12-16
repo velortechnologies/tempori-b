@@ -273,3 +273,71 @@ pub mod bird {
         Ok(n)
     }
 }
+
+/// Dynamic supervisor profile. All time values are monotonic ns.
+pub mod dynamic {
+    use super::{caps::invoke, process::Pid};
+    #[derive(Clone, Copy)]
+    pub enum Policy {
+        Fifo,
+        RoundRobin,
+        Edf(u32),
+    }
+    #[derive(Clone, Copy)]
+    pub struct Launch {
+        pub cpu: u8,
+        pub priority: u8,
+        pub policy: Policy,
+        pub held: bool,
+        pub peer: Option<Pid>,
+    }
+    impl Launch {
+        pub fn spawn(self, path: &[u8], arg: u64) -> Result<Pid, u64> {
+            let kind = match self.policy {
+                Policy::Fifo => 0,
+                Policy::RoundRobin => 1,
+                Policy::Edf(ns) => 2 | ((ns as u64) << 16),
+            };
+            let config = self.cpu as u64
+                | (self.priority as u64) << 8
+                | kind << 16
+                | (self.held as u64) << 24;
+            let mut a = path.as_ptr() as u64;
+            let mut b = path.len() as u64;
+            unsafe {
+                core::arch::asm!("svc #26",in("x8")61u64,inlateout("x0")a,inlateout("x1")b,in("x2")arg,in("x3")config,in("x4")self.peer.unwrap_or(u64::MAX));
+            }
+            if b == 0 { Ok(a) } else { Err(b) }
+        }
+    }
+    pub fn resume(p: Pid) -> Result<u64, u64> {
+        invoke(62, p, 0, 0)
+    }
+    pub fn send(p: Pid, v: u64) -> Result<u64, u64> {
+        invoke(63, p, v, 0)
+    }
+    pub fn recv(p: Pid, deadline: u64) -> Result<u64, u64> {
+        invoke(64, p, deadline, 0)
+    }
+    pub fn yield_cpu() {
+        invoke(65, 0, 0, 0).unwrap();
+    }
+    pub fn sleep_until(t: u64) {
+        invoke(66, t, 0, 0).unwrap();
+    }
+    pub fn send_until(p: Pid, value: u64, deadline: u64) -> Result<u64, u64> {
+        invoke(70, p, value, deadline)
+    }
+    pub fn timer_irqs() -> u64 {
+        invoke(68, 0, 0, 0).unwrap()
+    }
+    pub fn grant_kill(holder: Pid, target: Option<Pid>) -> Result<u64, u64> {
+        invoke(69, holder, target.unwrap_or(u64::MAX), 0)
+    }
+    pub fn preemptions() -> u64 {
+        invoke(67, 0, 0, 0).unwrap()
+    }
+    pub fn priority() -> u64 {
+        invoke(27, 0, 0, 0).unwrap()
+    }
+}

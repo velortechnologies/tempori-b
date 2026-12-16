@@ -102,6 +102,16 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
         secondary::kill_on_irq(unsafe { &mut *_frame });
     }
     #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    if secondary::dynamic::active() && (id == PPI_ARCH_TIMER || id == kernel::bsp::gic::MAIL_SGI) {
+        if id == PPI_ARCH_TIMER {
+            secondary::dynamic::timer_irq()
+        }
+        unsafe { secondary::dynamic::dispatch(false) };
+        kernel::bsp::gic::eoir1(id);
+        kernel::bsp::gic::dir(id);
+        return;
+    }
+    #[cfg(all(board = "qemu_virt", feature = "smp"))]
     if id == kernel::bsp::gic::MAIL_SGI {
         secondary::on_mail();
     }
@@ -246,6 +256,11 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
             }
             match (*frame).gpr[8] {
                 native::YIELD => {
+                    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+                    if secondary::dynamic::active() {
+                        secondary::dynamic::dispatch(true);
+                        return;
+                    }
                     sched::yield_current(frame);
                     if sched::cpu_id() != 0 {
                         arch_timer::rearm();
@@ -482,7 +497,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                 assert!(users.next().is_none(), "only one user mode allowed");
                 let jobs = bootargs
                     .split(|b| b.is_ascii_whitespace() || *b == 0)
-                    .any(|s| s.starts_with(b"job="));
+                    .any(|s| s.starts_with(b"job=") || s.starts_with(b"dynroot="));
                 if jobs
                     || matches!(
                         user,
@@ -500,6 +515,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                                 | b"user=heap"
                                 | b"user=proc"
                                 | b"user=bird"
+                                | b"user=dynamic"
                                 | b"user=aspace"
                                 | b"user=caps"
                                 | b"user=heap-fault"

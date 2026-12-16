@@ -360,7 +360,10 @@ fn live(pid: u64) -> Result<usize, u64> {
 pub(super) fn cap(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64> {
     // A pool without an issuer has no capability channel. Do not contend
     // with an unrelated reap just to reject an unauthorized operation.
-    if ISSUER.load(Acquire) == 0 {
+    // Never let an unauthorized issue/revoke attempt claim the transaction
+    // or return retryable BUSY instead of DENIED. Recheck under the guard.
+    let candidate = ISSUER.load(Acquire);
+    if candidate == 0 || (matches!(op, 40 | 41) && candidate != SLOTS[i].pid.load(Acquire)) {
         return Err(DENIED);
     }
     let _guard = claim()?;
