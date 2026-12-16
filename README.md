@@ -95,9 +95,9 @@ automatically for these modes. Prebuilt images must already include it.
     just test-smp
 
 The launcher passes the same CPU count to the DTB builder and QEMU. It
-enables Cargo feature `smp` for 2–8 CPUs. A normal ./run remains a one-CPU
-shell without secondary stacks. With explicit user=bsh, exit the early EL0
-shell with Ctrl+D before the schedulers start. smp=probe is the older
+enables Cargo feature `smp` for 2–8 CPUs. With no arguments ./run starts eight
+CPUs and then enters bsh on CPU0. Use ./run smp=1 user=bsh for the small
+single-CPU shell. Ctrl+D hands CPU0 to its scheduler. smp=probe is the older
 two-PE mailbox test, not the scheduler mode.
 
 CPU0 owns the console, external interrupts and the existing IPC broker.

@@ -22,7 +22,12 @@ def expect(marker):
 
 
 try:
-    expect(b"Bird Shell\r\nbsh> ")
+    boot = expect(b"Bird Shell\r\nbsh> ")
+    for cpu in range(8):
+        if f"smp: CPU{cpu} shared online".encode() not in boot:
+            raise RuntimeError(boot[-1500:])
+    if boot.count(b"affinity OK") != 7:
+        raise RuntimeError(boot[-1500:])
     cases = [
         (b"ls", b"bin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
         (b"ls /bin", b"bsh\r\nls\r\nenv\r\ncat\r\n"),

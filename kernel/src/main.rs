@@ -411,6 +411,21 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
             }
         }
 
+        // Start secondary PEs before the synchronous shell blocks CPU0.
+        // CPU0 keeps IRQs masked until its own scheduler is initialized.
+        #[cfg(board = "qemu_virt")]
+        kernel::bsp::gic::init();
+        #[cfg(board = "qemu_virt")]
+        if !plan.probe
+            && bootargs
+                .split(|b| b.is_ascii_whitespace() || *b == 0)
+                .any(|s| s.starts_with(b"smp="))
+        {
+            kernel::bsp::uart::puts("smp: CPU0 shared online\n");
+            #[cfg(feature = "smp")]
+            secondary::start(&plan);
+        }
+
         if boot_mode == BootMode::Regular {
             kernel::bsp::uart::puts(NUCLEUS_PARATUS_ASCII);
             unsafe {
@@ -441,20 +456,11 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
             }
         }
 
+        #[cfg(not(board = "qemu_virt"))]
         kernel::bsp::gic::init();
         #[cfg(board = "rpi5")]
         kernel::bsp::gic::report_bringup_snapshot();
         unsafe { sched::init(boot_mode) };
-        #[cfg(board = "qemu_virt")]
-        if !plan.probe
-            && bootargs
-                .split(|b| b.is_ascii_whitespace() || *b == 0)
-                .any(|s| s.starts_with(b"smp="))
-        {
-            kernel::bsp::uart::puts("smp: CPU0 shared online\n");
-            #[cfg(feature = "smp")]
-            secondary::start(&plan);
-        }
         #[cfg(all(board = "qemu_virt", target_os = "none", not(test)))]
         if boot_mode == BootMode::TestMmuB {
             kernel::bsp::uart::puts(
