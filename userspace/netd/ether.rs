@@ -1,4 +1,4 @@
-//! Ethernet II with ARP and local IPv4 Echo. No VLAN, FCS or routing.
+//! Ethernet II with ARP and local ICMP and UDP Echo. No VLAN, FCS or routing.
 #[path = "ipv4.rs"]
 mod ipv4;
 pub type Mac = [u8; 6];

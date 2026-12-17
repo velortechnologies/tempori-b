@@ -1,7 +1,13 @@
 //! Single-link IPv4 /24 endpoint. Input is an Ethernet frame without FCS.
 use super::{IP, Mac, valid};
 
+#[path = "udp.rs"]
+mod udp;
+
 fn checksum(bytes: &[u8]) -> u16 {
+    finish(sum(bytes))
+}
+fn sum(bytes: &[u8]) -> u32 {
     // At most 1500 bytes; the unfolded sum fits in u32.
     let mut pairs = bytes.chunks_exact(2);
     let mut sum: u32 = pairs
@@ -11,6 +17,9 @@ fn checksum(bytes: &[u8]) -> u16 {
     if let [tail] = pairs.remainder() {
         sum += (*tail as u32) << 8;
     }
+    sum
+}
+fn finish(mut sum: u32) -> u16 {
     while sum > 0xffff {
         sum = (sum & 0xffff) + (sum >> 16);
     }
@@ -33,7 +42,7 @@ pub(super) fn echo(mac: Mac, f: &[u8], out: &mut [u8]) -> usize {
         || end > f.len()
         || wire > out.len()
         || h[8] == 0
-        || h[9] != 1
+        || !matches!(h[9], 1 | 17)
         || u16::from_be_bytes([h[6], h[7]]) & !0x4000 != 0
         || h[16..20] != IP
         || h[12..15] != IP[..3]
@@ -44,23 +53,41 @@ pub(super) fn echo(mac: Mac, f: &[u8], out: &mut [u8]) -> usize {
         return 0;
     }
     let msg = &f[34..end];
-    if msg[..2] != [8, 0] || checksum(msg) != 0 {
-        return 0;
-    }
+    if h[9] == 17 {
+        let addr = [h[12], h[13], h[14], h[15]];
+        let Some(req) = udp::parse(addr, msg) else {
+            return 0;
+        };
+        if req.dst != udp::ECHO || req.src == 0 || req.src == udp::ECHO {
+            return 0;
+        }
+        let reply = udp::Datagram {
+            src: req.dst,
+            dst: req.src,
+            payload: req.payload,
+        };
+        if udp::encode(addr, reply, &mut out[34..end]).is_none() {
+            return 0;
+        }
+    } else {
+        if msg[..2] != [8, 0] || checksum(msg) != 0 {
+            return 0;
+        }
 
+        out[34..38].fill(0);
+        out[38..end].copy_from_slice(&msg[4..]);
+        let c = checksum(&out[34..end]);
+        out[36..38].copy_from_slice(&c.to_be_bytes());
+    }
     out[..6].copy_from_slice(&peer);
     out[6..12].copy_from_slice(&mac);
     out[12..14].copy_from_slice(&[8, 0]);
     let ip = &mut out[14..34];
-    ip[..12].copy_from_slice(&[0x45, 0, h[2], h[3], 0, 0, 0x40, 0, 64, 1, 0, 0]);
+    ip[..12].copy_from_slice(&[0x45, 0, h[2], h[3], 0, 0, 0x40, 0, 64, h[9], 0, 0]);
     ip[12..16].copy_from_slice(&IP);
     ip[16..20].copy_from_slice(&h[12..16]);
     let c = checksum(ip);
     ip[10..12].copy_from_slice(&c.to_be_bytes());
-    out[34..38].fill(0);
-    out[38..end].copy_from_slice(&msg[4..]);
-    let c = checksum(&out[34..end]);
-    out[36..38].copy_from_slice(&c.to_be_bytes());
     out[end..wire].fill(0);
     wire
 }

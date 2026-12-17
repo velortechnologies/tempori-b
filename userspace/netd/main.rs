@@ -39,7 +39,7 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         if size != 0 {
             replies += 1
         }
-        if test && replies == 64 {
+        if test && replies == 96 {
             assert!(iface.gateway.is_some());
             send(peer, 2).unwrap();
             wait_signal(1, u64::MAX).unwrap();

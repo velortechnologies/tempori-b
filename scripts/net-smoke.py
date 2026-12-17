@@ -66,6 +66,43 @@ def check_echo(peer):
             expected.clear()
 
 
+def udp(payload, port, reply=False, *, dst_port=7007, omit=False,
+        length=None, pseudo_src=None, flags=0):
+    src, dst = (LOCAL, ROUTER) if reply else (ROUTER, LOCAL)
+    sport, dport = (dst_port, port) if reply else (port, dst_port)
+    n = 8 + len(payload)
+    body = struct.pack("!HHHH", sport, dport, n if length is None else length, 0) + payload
+    if not omit:
+        pseudo = (pseudo_src or src) + dst + struct.pack("!HH", 17, n)
+        body = checked(pseudo + body, 18)[12:]
+        if body[6:8] == bytes(2):
+            body = body[:6] + b"\xff\xff" + payload
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20+n, 0 if reply else 123,
+                     0x4000 if reply else flags, 64 if reply else 39, 17, 0, src, dst)
+    frame = (GW+NIC if reply else NIC+GW) + b"\x08\x00" + checked(ip, 10) + body
+    return frame.ljust(60, b"\0" if reply else b"\xa5")
+
+
+def check_udp(peer):
+    base = udp(b"pi" * 17, 54000)
+    bad = [base[:-1], base[:-1] + bytes([base[-1] ^ 1]), BC + base[6:],
+           udp(b"pi", 0), udp(b"pi", 7007), udp(b"pi", 54000, dst_port=7008),
+           udp(b"pi", 54000, pseudo_src=LOCAL), udp(b"pi", 54000, flags=0x2000)]
+    bad += [udp(b"pi", 54000, length=n, omit=True) for n in (0, 7, 8, 11, 65535)]
+    expected = []
+    sizes = [0, 1, 2, 17, 18, 19, 255, 512, 1471, 1472]
+    for i in range(32):
+        if i < len(bad):
+            send(peer, bad[i])
+        payload = bytes((i+j) % 256 for j in range(sizes[i % len(sizes)]))
+        send(peer, udp(payload, 54000+i, omit=i%3 == 0))
+        expected.append(udp(payload, 54000+i, reply=True))
+        if i < 16 or i%8 == 7:
+            for frame in expected:
+                expect(peer, frame)
+            expected.clear()
+
+
 def send(peer, frame):
     peer.sendall(struct.pack("!I", len(frame)) + frame)
 
@@ -123,6 +160,7 @@ def boot(opts):
                             expect(peer, frame)
                         expected.clear()
                 check_echo(peer)
+                check_udp(peer)
                 deadline = time.monotonic()+4
                 while time.monotonic()<deadline and b"] 0: ready" not in log:
                     for f in select.select([p.stdout,peer],[],[],0.1)[0]:
@@ -146,7 +184,7 @@ def boot(opts):
             log.extend(tail)
             if sys.exc_info()[0]:
                 print(log.decode(errors="replace")[-1700:],flush=True)
-        print(opts, "gateway + 32 ARP + 32 ICMP replies + 26 drops + fault/restart OK",flush=True)
+        print(opts, "gateway + 32 ARP + 32 ICMP + 32 UDP replies + 39 drops + fault/restart OK",flush=True)
 
 
 if __name__=="__main__":

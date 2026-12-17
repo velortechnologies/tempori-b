@@ -1,4 +1,4 @@
-# Ethernet II + ARP + IPv4 Echo on QEMU virt
+# Ethernet II + ARP + IPv4 ICMP/UDP Echo on QEMU virt
 
     ./run smp=3 user=net
 
@@ -22,7 +22,7 @@ A private socket and an independent Python peer are used by test-net.
 * netd has no device rights. It emits a gateway ARP request, learns the
   gateway from a matching Ethernet/IPv4 ARP reply and answers broadcast
   or locally addressed requests for the guest identity. Frames are padded
-  to 60 bytes without FCS. No TCP, UDP, DHCP, routing, VLAN,
+  to 60 bytes without FCS. No TCP, DHCP, routing, VLAN,
   cache expiration or authentication. ARP is not an identity guarantee.
 * netd answers unicast IPv4 ICMP Echo Requests from other hosts on
   10.0.2.0/24 only. It checks both checksums, lengths, nonzero TTL and
@@ -30,6 +30,14 @@ A private socket and an independent Python peer are used by test-net.
   TTL 64, DF set, ID zero. Echo identifier, sequence and 0..1472 data bytes
   are preserved; input padding is ignored. No outbound ping client.
   Use the isolated test peer below, not host ping through user-mode NAT.
+* UDP Echo is built into netd on 10.0.2.15:7007 under the same local-only
+  IPv4 policy. The UDP length must match the IP payload exactly. RX accepts
+  an omitted IPv4 UDP checksum; otherwise it verifies the pseudo-header
+  and datagram. TX always checksums (computed zero becomes 0xffff).
+  Echo returns 0..1472 bytes to the source port, excluding zero and 7007
+  to avoid invalid replies and same-port echo loops. Other ports are
+  silently dropped. This is a test endpoint on an isolated network,
+  not a socket API or a service to expose on a public interface.
 * The driver owns a nine-page shared packet arena. The first page carries
   the MAC and two 8-entry SPSC descriptor rings. Then come eight RX and
   eight TX slots (2048 bytes each, with 12 bytes reserved headroom). IPC
@@ -64,5 +72,6 @@ RX DMA armed, verifies reclamation, starts a fresh driver and stack, and
 requires IRQ affinity and final page balance. This is a supervisor test,
 not a production watchdog. For each 2/3/8 CPU boot the peer checks the
 outgoing gateway request, sends the corresponding reply, injects 6 invalid ARP and
-20 rejected IPv4 frames, and compares 32 ARP and 32 Echo replies byte-for-byte, including bursts of
+20 rejected ICMP-test and 13 rejected UDP-test frames, and compares
+32 ARP, 32 ICMP and 32 UDP replies byte-for-byte, including bursts of
 eight. The 8-CPU case mixes shared, isolated, dedicated and bare roles.
