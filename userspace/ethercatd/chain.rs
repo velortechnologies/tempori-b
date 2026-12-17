@@ -14,6 +14,7 @@ pub struct Chain {
     count: usize,
     period: u64,
     dc: bool,
+    overlap: bool,
     operational: bool,
     pub active: bool,
     pub next: u64,
@@ -41,6 +42,7 @@ impl Chain {
             count: 0,
             period: 0,
             dc: false,
+            overlap: false,
             operational: false,
             active: false,
             next: 0,
@@ -110,18 +112,32 @@ impl Master {
         }
         Ok(())
     }
+    fn reset_fmmus(&mut self, p: u8) -> R<()> {
+        if self.word(p, 0x130)? != 1 {
+            return Err(13);
+        }
+        let count = self.word(p, 4)? & 0xff;
+        if count > 16 {
+            return Err(22);
+        }
+        for slot in 0..count {
+            self.checked_reg(p, 0x600 + slot * 16, [0; 16])?;
+        }
+        Ok(())
+    }
     fn chain_prepare(&mut self, c: &mut Chain, config: &[u8]) -> R<()> {
         let period = u32::from_le_bytes(config[..4].try_into().unwrap());
         let count = config[4] as usize;
         if !(1..=NODES).contains(&count)
             || !(250_000..=10_000_000).contains(&period)
             || config[5] > 1
-            || config[6..8] != [0; 2]
+            || config[6] > 1 || config[7] != 0
         {
             return Err(8);
         }
         c.period = period as u64;
         c.dc = config[5] != 0;
+        c.overlap = config[6] != 0;
         if self.wire(7, 0, 0x130, &mut [0; 2])? as usize != count {
             return Err(20);
         }
@@ -173,7 +189,7 @@ impl Master {
             c.outputs += e.outputs as usize;
             c.inputs += e.inputs as usize;
         }
-        let plan = Plan::new(LOGICAL, &c.nodes[..count]).map_err(|_| 22u64)?;
+        let plan = Plan::with_overlap(LOGICAL, &c.nodes[..count], c.overlap).map_err(|_| 22u64)?;
         if plan.bytes() as usize > IMAGE {
             return Err(22);
         }
@@ -231,7 +247,7 @@ impl Master {
             )?;
         }
         for (i, s) in plan.segments().enumerate() {
-            c.expected[i] = s.expected
+            c.expected[if c.overlap { 0 } else { i }] += s.expected
         }
         if c.dc {
             self.sync_start(c)?
@@ -270,7 +286,7 @@ impl Master {
                 }
             }
         }
-        let plan = Plan::new(LOGICAL, &c.nodes[..count]).map_err(|_| 22u64)?;
+        let plan = Plan::with_overlap(LOGICAL, &c.nodes[..count], c.overlap).map_err(|_| 22u64)?;
         for m in plan.mappings() {
             let i = m.position as usize;
             c.position = m.position;
@@ -384,16 +400,25 @@ impl Master {
         if c.dc {
             self.sync_check(c)?
         }
-        let plan = Plan::new(LOGICAL, &c.nodes[..c.count]).map_err(|_| 22u64)?;
+        let plan = Plan::with_overlap(LOGICAL, &c.nodes[..c.count], c.overlap).map_err(|_| 22u64)?;
         // The previous snapshot is inaccessible during tick; only commit on full success.
         c.image.fill(0);
         c.image[..c.outputs].copy_from_slice(&c.pending[..c.outputs]);
         for (i, s) in plan.segments().enumerate() {
             let off = (s.address - LOGICAL) as usize;
             let data = &mut c.image[off..off + s.bytes as usize];
-            c.measured[i] = self.datagram(s.command as u8, s.address, data)?;
-            if c.measured[i] != s.expected {
+            if c.overlap {
+                c.position = i as u8;
+            }
+            let actual = self.datagram(s.command as u8, s.address, data)?;
+            let counter = &mut c.measured[if c.overlap { 0 } else { i }];
+            *counter = counter.saturating_add(actual);
+            if actual != s.expected {
                 return Err(5);
+            }
+            if c.overlap {
+                c.image.copy_within(off..off + s.bytes as usize, c.outputs + off);
+                c.position = 255;
             }
         }
         c.image[..c.outputs].copy_from_slice(&c.pending[..c.outputs]);

@@ -5,6 +5,11 @@ impl Ethercat {
         period_ns: u32,
         sync0: bool,
     ) -> Result<(), u64> {
+        self.start_chain_with_overlap(expected, period_ns, sync0, false)
+    }
+    pub fn start_chain_with_overlap(
+        &mut self, expected: &[Expected], period_ns: u32, sync0: bool, overlap: bool,
+    ) -> Result<(), u64> {
         if !(1..=NODES).contains(&expected.len()) {
             return Err(8);
         }
@@ -12,6 +17,7 @@ impl Ethercat {
         buf[..4].copy_from_slice(&period_ns.to_le_bytes());
         buf[4] = expected.len() as u8;
         buf[5] = sync0 as u8;
+        buf[6] = overlap as u8;
         for (e, b) in expected.iter().zip(buf[8..].chunks_exact_mut(RECORD)) {
             e.encode(b.try_into().unwrap())
         }

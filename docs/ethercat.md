@@ -70,7 +70,7 @@ Final AL=1 code=0. SDO download packet tests only, not hardware writes.
 
 tempori::ethercat::plan::Plan takes verified station descriptions in physical
 order. It packs outputs then inputs into disjoint byte ranges, one contiguous
-SM per direction per station, one free FMMU per nonempty range. No overlap,
+SM per direction per station, one free FMMU per nonempty range. By default no overlap,
 bit offsets, or splitting one SM across datagrams. LRW requires all mapped
 stations to support it; otherwise use LWR then LRD. WKC per datagram:
 LRW reads +1, writes +2; separate LRD/LWR +1 per participating station.
@@ -105,6 +105,20 @@ byte counts and known LRW support. 1..16 CoE nodes, 250000..10000000 ns,
 combined image <=1486 bytes. No bit-level, multi-SM, arbitrary PDO reassignment
 or branched DC support. SII/CoE must describe the active assignment. The
 existing TGZD 44/32 mismatch must fail validation. Require unused FMMUs.
+On an explicit INIT -> PRE-OP transition the master clears each reported
+FMMU slot (maximum 16) with per-station writes and readback before setting
+up mailboxes. This requires exclusive bus ownership. A station already in
+PRE-OP is not reset; active mappings there still fail preflight (22).
+
+start_chain_with_overlap(&expected, period_ns, sync0, true) sets CONFIG
+byte 6 to 1. This opt-in layout requires symmetric nonempty Rx/Tx sizes
+and LRW support throughout. For each station both FMMUs start at the
+same logical address. Issue one LRW per station, checking WKC 3 before
+advancing. The existing two-counter header reports [sum, 0] in this mode;
+fault_position identifies a failed LRW. Host image offsets are unchanged.
+The TGZD bench uses this layout (40 bytes on wire, 80 in the host image).
+A two-drive model is tested; hardware validation remains outstanding.
+
 SM/FMMU programming changes live ESC state. Partial preparation is not
 transactional. A rejected preflight makes no AL transition. After configuration
 starts, failure or stop requests broadcast INIT, verifies each AL status and

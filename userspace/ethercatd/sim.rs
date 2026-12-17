@@ -33,6 +33,8 @@ struct Bus {
     nodes: Vec<Vec<u8>>,
     reply: Vec<u8>,
     wc: i16,
+    bad_lrw: Option<u32>,
+    lrw_trace: Vec<(u32, usize)>,
     stale: bool,
     drop: bool,
     objects: Vec<u8>,
@@ -109,7 +111,7 @@ impl Bus {
         b[9..12].copy_from_slice(&q[9..12]);
         let idx = u(&q[9..]);
         let sub = q[11];
-        let e = identity(i);
+        let e = if self.tgzd { bench_identity() } else { identity(i) };
         match q[8] {
             0x40 if self.abort => {
                 b[8] = 0x80;
@@ -228,6 +230,8 @@ impl Bus {
                                 a @ (8 | 10 | 12 | 14) => {
                                     e.identity[((a - 8) / 2) as usize].to_le_bytes()
                                 }
+                                0x18 => [0, 16, 32, 0],
+                                0x1a => [0, 17, 32, 0],
                                 0x1c => [4, 0, 0, 0],
                                 0x40 => [41, 0, 16, 0],
                                 0x4a => [0, 18, 0, 0],
@@ -297,6 +301,12 @@ impl Bus {
                             }
                             wc += if cmd == 12 { 2 } else { 1 }
                         }
+                    }
+                }
+                if cmd == 12 && self.tgzd {
+                    self.lrw_trace.push((address, n));
+                    if self.bad_lrw == Some(address) {
+                        wc = 2;
                     }
                 }
                 wc = wc.wrapping_add_signed(self.wc)
@@ -1002,5 +1012,76 @@ fn bench_op_pending_or_mismatched_never_enables() {
             assert!(s.controls.iter().all(|&cw| cw == 0));
             assert_eq!(s.nodes[0][0x130], 1);
         });
+    }
+}
+
+#[test]
+fn reset_stale_fmmus_only_in_init() {
+    let (mut m, _, _) = setup(1);
+    with(|s| {
+        let r = &mut s.nodes[0];
+        r[4] = 3;
+        r[0x600..0x640].fill(0xff);
+    });
+    assert_eq!(m.reset_fmmus(0), Err(13));
+    with(|s| {
+        assert_eq!(s.nodes[0][0x60c], 0xff);
+        s.nodes[0][0x130] = 1;
+    });
+    m.transition(0, BusState::PreOp).unwrap();
+    with(|s| {
+        assert_eq!(s.nodes[0][0x130], 2);
+        assert_eq!(s.nodes[0][0x600..0x630], [0; 48]);
+        assert_eq!(s.nodes[0][0x630..0x640], [0xff; 16]);
+        s.nodes[0][0x130] = 1;
+        s.corrupt = true;
+    });
+    assert_eq!(m.transition(0, BusState::PreOp), Err(25));
+    with(|s| assert_eq!(s.nodes[0][0x130], 1));
+}
+
+#[test]
+fn overlap_two_drives_one_lrw_each() {
+    let (mut m, mut c, mut cfg) = setup(2);
+    cfg[6] = 1;
+    for rec in cfg[8..].chunks_exact_mut(RECORD).take(2) {
+        bench_identity().encode(rec.try_into().unwrap());
+    }
+    with(|s| {
+        s.tgzd = true;
+        s.nodes[0][0x1300..0x1328].fill(0x11);
+        s.nodes[1][0x1300..0x1328].fill(0x22);
+    });
+    m.chain_call(&mut c, CHAIN_START, &mut cfg).unwrap();
+    assert_eq!(c.measured, [6, 0]);
+    assert_eq!(c.expected, [6, 0]);
+    assert_eq!(c.image[..80], [0; 80]);
+    assert_eq!(c.image[80..120], [0x11; 40]);
+    assert_eq!(c.image[120..160], [0x22; 40]);
+    with(|s| {
+        assert_eq!(s.lrw_trace, [(LOGICAL, 40), (LOGICAL + 40, 40)]);
+        for r in &s.nodes {
+            assert_eq!(r[0x600..0x604], r[0x610..0x614]);
+        }
+        s.bad_lrw = Some(LOGICAL + 40);
+    });
+    sleep_until(c.next);
+    assert_eq!(m.chain_tick(&mut c), Err(5));
+    assert_eq!(c.position, 1);
+    assert_eq!(c.seq, 1);
+    m.chain_shutdown(&mut c, 5).unwrap();
+}
+
+#[test]
+fn overlap_rejects_asymmetry_or_blocked_lrw() {
+    for blocked in [false, true] {
+        let (mut m, mut c, mut cfg) = setup(1);
+        cfg[6] = 1;
+        if blocked {
+            cfg[8 + 16] = 4;
+            cfg[8 + 20] = 0;
+        }
+        assert_eq!(m.chain_call(&mut c, CHAIN_START, &mut cfg), Err(22));
+        with(|s| assert_eq!(s.nodes[0][0x130], 2));
     }
 }

@@ -268,6 +268,8 @@ impl Master {
             return Err(13);
         }
         if raw == 1 && target == BusState::PreOp {
+            // INIT only, before mailbox setup. Never overwrite live PRE-OP mappings.
+            self.reset_fmmus(p)?;
             self.ctr[p as usize] = [0; 2];
             self.setup(p)?
         }

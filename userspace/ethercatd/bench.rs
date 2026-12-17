@@ -76,6 +76,7 @@ impl Master {
         cfg[..4].copy_from_slice(&period.to_le_bytes());
         cfg[4] = 1;
         cfg[5] = 1;
+        cfg[6] = 1; // One overlapping LRW per physical TGZD.
         Expected {
             identity: [fixed::ID[0], fixed::ID[1], fixed::ID[2], serial],
             inputs: 40,

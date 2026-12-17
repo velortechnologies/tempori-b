@@ -13,6 +13,7 @@ pub struct Station {
 pub enum Error {
     Topology,
     NoImage,
+    UnsupportedOverlap,
     NoFmmu,
     Oversized,
     AddressOverflow,
@@ -49,15 +50,23 @@ pub struct Plan<'a> {
     base: u32,
     bytes: u32,
     lrw: bool,
+    overlap: bool,
 }
 impl<'a> Plan<'a> {
     pub fn new(base: u32, stations: &'a [Station]) -> Result<Self, Error> {
+        Self::with_overlap(base, stations, false)
+    }
+    /// Symmetric overlap uses one LRW per node; bytes() remains the host size.
+    pub fn with_overlap(base: u32, stations: &'a [Station], overlap: bool) -> Result<Self, Error> {
         if !(1..=255).contains(&stations.len()) {
             return Err(Error::Topology);
         }
         let mut bytes = 0u32;
         let mut lrw = true;
         for s in stations {
+            if overlap && (!s.lrw || s.outputs == 0 || s.outputs != s.inputs) {
+                return Err(Error::UnsupportedOverlap);
+            }
             let need = (s.outputs != 0) as u8 + (s.inputs != 0) as u8;
             if need > s.free_fmmus {
                 return Err(Error::NoFmmu);
@@ -76,12 +85,14 @@ impl<'a> Plan<'a> {
         if bytes == 0 {
             return Err(Error::NoImage);
         }
-        base.checked_add(bytes - 1).ok_or(Error::AddressOverflow)?;
+        let wire = if overlap { bytes / 2 } else { bytes };
+        base.checked_add(wire - 1).ok_or(Error::AddressOverflow)?;
         Ok(Self {
             stations,
             base,
             bytes,
             lrw,
+            overlap,
         })
     }
     pub fn bytes(&self) -> u32 {
@@ -98,7 +109,8 @@ impl<'a> Plan<'a> {
             })
             .filter(|t| t.2 != 0)
             .map(move |(p, input, bytes)| {
-                let address = self.base + offset;
+                let logical = if self.overlap && input { offset - self.bytes / 2 } else { offset };
+                let address = self.base + logical;
                 offset += u32::from(bytes);
                 Mapping {
                     position: p as u8,
@@ -120,6 +132,15 @@ impl<'a> Plan<'a> {
             }
         };
         core::iter::from_fn(move || {
+            if self.overlap {
+                let m = maps.next()?;
+                return (!m.input).then_some(Segment {
+                    command: Command::Lrw,
+                    address: m.address,
+                    bytes: m.bytes,
+                    expected: 3,
+                });
+            }
             let first = maps.peek()?;
             let mut seg = Segment {
                 command: command(first),
