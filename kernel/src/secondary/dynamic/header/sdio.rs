@@ -92,7 +92,7 @@ pub(super) fn call(op: u64, off: u64, value: u64) -> Result<u64, u64> {
                 mode(pin, 7)
             }
         }
-        (0, 0x10 | 0x20 | 0x24 | 0x28 | 0x2c | 0x30 | 0x40 | 0xfc) => {
+        (0, 0x08 | 0x10 | 0x20 | 0x24 | 0x28 | 0x2c | 0x30 | 0x40 | 0xfc) => {
             return Ok(read(H + off as usize) as u64);
         }
         (1, 0x04) if v >> 16 == 1 && (1..=512).contains(&(v & 65535)) => write(H + 4, v),

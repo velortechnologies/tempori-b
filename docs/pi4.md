@@ -205,3 +205,9 @@ relaunches failed with 0x2c (zero TCM), 0x0e (zero chip ID), 0x29
 (chip ID returned instead of EROM pointer), even with host reset and
 longer WL_ON timings. Do not treat successful enumeration as association.
 Check F1 window readback, controller timing and fresh F2 state before join.
+
+Pending bench validation: guard non-FIFO identification writes by 20 us
+and check SDHCI ARG1 before issuing a slow-clock command (error 0x3d).
+Read back all three F1 backplane window bytes before CMD53 (0x3e on
+mismatch). These checks do not retry writes. Compare cold probe and
+three consecutive relaunches, including the control reply on each.

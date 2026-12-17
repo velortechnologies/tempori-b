@@ -9,14 +9,7 @@ impl Bus {
         Self { sd, seq: 0, id: 0 }
     }
     fn window(&self) -> R<()> {
-        for i in 0..3 {
-            wr(
-                1,
-                0x1000a + i,
-                ((self.sd & 0xffff8000) >> (8 + i * 8)) as u8,
-            )?
-        }
-        Ok(())
+        select_window(self.sd)
     }
     fn receive(&self, b: &mut [u8]) -> R<usize> {
         let end = now() + 400_000_000;

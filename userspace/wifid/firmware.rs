@@ -114,6 +114,7 @@ pub fn start() -> R<()> {
     w(0x2c, 0xe1001)?;
     until(0x2c, 2, 2)?;
     w(0x2c, 0xe1005)?;
+    IDENT.store(false, Relaxed);
     let (cr, wrap, sd) = cores()?;
     reset(wrap, true)?;
     let cap = get(cr + 4)?;

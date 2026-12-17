@@ -8,7 +8,7 @@ mod protocol;
 use tempori::{
     dynamic::sleep_until,
     exit,
-    header::sdio::{self, read as r, write as w},
+    header::sdio::{self, read as r},
     process::now,
     write,
 };
@@ -23,6 +23,20 @@ fn log(prefix: &[u8], x: u32) {
 }
 fn pause(ms: u64) {
     sleep_until(now() + ms * 1_000_000)
+}
+// Single-owner controller. Guard slow-clock register writes, never FIFO data.
+// Delay only during identification, not the firmware bulk transfer.
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+static IDENT: AtomicBool = AtomicBool::new(true);
+fn w(off: u64, value: u32) -> R<()> {
+    sdio::write(off, value)?;
+    if off != 0x20 && IDENT.load(Relaxed) {
+        let start = now();
+        while now().wrapping_sub(start) < 20_000 {
+            core::hint::spin_loop();
+        }
+    }
+    Ok(())
 }
 fn until(off: u64, mask: u32, want: u32) -> R<()> {
     let end = now() + 100_000_000;
@@ -45,6 +59,10 @@ fn cmd(idx: u32, arg: u32, flags: u32) -> R<u32> {
     until(0x24, if idx == 53 { 3 } else { 1 }, 0)?;
     w(0x30, !0)?;
     w(8, arg)?;
+    if IDENT.load(Relaxed) && r(8)? != arg {
+        log(b"sdio: argument mismatch CMD ", idx);
+        return Err(61);
+    }
     w(12, (idx << 24) | flags)?;
     until(0x30, 1, 1)?;
     w(0x30, 1)?;
@@ -81,13 +99,29 @@ fn xfer(f: u8, a: u32, buf: &mut [u8], tx: bool, inc: bool) -> R<()> {
     until(0x30, 2, 2)?;
     w(0x30, 2)
 }
+fn select_window(addr: u32) -> R<()> {
+    let want = protocol::window_bytes(addr);
+    for (i, &byte) in want.iter().enumerate() {
+        wr(1, 0x1000a + i as u32, byte)?;
+    }
+    for (i, &byte) in want.iter().enumerate() {
+        let got = rd(1, 0x1000a + i as u32)?;
+        if got != byte {
+            log(b"sdio: bad window for ", addr);
+            log(
+                b"sdio: index/want/got ",
+                ((i as u32) << 16) | ((byte as u32) << 8) | got as u32,
+            );
+            return Err(62);
+        }
+    }
+    Ok(())
+}
 fn backplane(mut addr: u32, mut bytes: &mut [u8], tx: bool) -> R<()> {
     let mut window = None;
     while !bytes.is_empty() {
         if window != Some(addr >> 15) {
-            for (i, b) in (addr & 0xffff8000).to_le_bytes()[1..].iter().enumerate() {
-                wr(1, 0x1000a + i as u32, *b)?
-            }
+            select_window(addr)?;
             window = Some(addr >> 15)
         }
         let n = protocol::chunk(addr, bytes.len()).min(64);
@@ -181,6 +215,7 @@ fn probe() -> R<()> {
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
     let result = probe();
+    IDENT.store(true, Relaxed);
     let _ = w(0x34, 0);
     let _ = w(0x2c, 1 << 24);
     let _ = until(0x2c, 1 << 24, 0);

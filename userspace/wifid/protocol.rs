@@ -77,3 +77,18 @@ fn control_bounds() {
     b[7] = 255;
     assert!(response(&b, 2, 1).is_err());
 }
+
+pub fn window_bytes(addr: u32) -> [u8; 3] {
+    let [_, lo, mid, hi] = addr.to_le_bytes();
+    [lo & 0x80, mid, hi]
+}
+#[cfg(test)]
+#[test]
+fn chip_windows() {
+    assert_eq!(window_bytes(0x180000fc), [0, 0, 0x18]);
+    assert_eq!(window_bytes(0x1810a000), [0x80, 0x10, 0x18]);
+    assert_eq!(window_bytes(0x198000), [0x80, 0x19, 0]);
+    for offset in 0..0x8000 {
+        assert_eq!(window_bytes(0x18000000 + offset), [0, 0, 0x18]);
+    }
+}
