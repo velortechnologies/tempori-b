@@ -121,6 +121,20 @@ pub struct UdpSocket {
 }
 #[cfg(not(test))]
 impl UdpSocket {
+    fn claim(stack: Pid, tx: &Slot, p: u16, deadline: u64) -> Result<Slot, u64> {
+        if p != 0 && !allowed(p) {
+            return Err(8);
+        }
+        send(stack, p as u64)?;
+        super::process::signal(stack, 8)?;
+        super::process::wait_signal(8, deadline)?;
+        let port = tx.config(4).load(Acquire) as u16;
+        if port == 0 {
+            return Err(2);
+        }
+        tx.reserve(port)
+    }
+
     /// # Safety
     /// Trusted stack must keep the mapping live. One single-threaded client;
     /// call bind once, then bind_more. Bindings live until process exit.
@@ -133,7 +147,7 @@ impl UdpSocket {
             return Err(8);
         }
         let tx = Slot(h.map(Access::ReadWrite)?);
-        let rx = tx.reserve(port)?;
+        let rx = Self::claim(stack, &tx, port, deadline)?;
         Ok(Self {
             stack,
             tx,
@@ -142,13 +156,28 @@ impl UdpSocket {
         })
     }
     pub fn bind_more(&mut self, port: u16) -> Result<Self, u64> {
-        let rx = self.tx.reserve(port)?;
+        let rx = Self::claim(self.stack, &self.tx, port, u64::MAX)?;
         Ok(Self {
             stack: self.stack,
             tx: Slot(self.tx.0),
             port: rx.port(),
             rx,
         })
+    }
+    pub fn bound(&self) -> [u8; 4] {
+        self.rx.local()
+    }
+    pub fn bind_addr(&mut self, ip: [u8; 4]) -> Result<(), u64> {
+        if ip != [0; 4]
+            && ip != self.tx.local()
+            && u32::from_be_bytes(ip) as u64 != self.tx.config(3).load(Acquire)
+        {
+            return Err(8);
+        }
+        self.rx
+            .config(0)
+            .store(u32::from_be_bytes(ip) as u64, Release);
+        Ok(())
     }
     pub fn local_port(&self) -> u16 {
         self.port
@@ -173,20 +202,18 @@ impl UdpSocket {
     }
     /// Success means queued, not delivered. 2 busy, 3 invalid, 8 off-link.
     pub fn send_to(&mut self, data: &[u8], to: Endpoint) -> Result<usize, u64> {
-        if !on_link(self.tx.local(), to.0) {
+        if self.tx.local()[0] == 0 || !matches!(to.0[0],1..=126|128..=223) {
             return Err(8);
         }
         if self.tx.state().load(Acquire) != 0 {
             return Err(2);
         }
         self.tx.config(1).store(self.port as u64, Relaxed);
+        self.tx
+            .config(2)
+            .store(u32::from_be_bytes(self.bound()) as u64, Release);
         let n = self.tx.put(data, to)?;
-        // This lane carries only TX-ready. A pending notification also
-        // covers a subsequent publication consumed after the first slot.
-        match send(self.stack, 1) {
-            Ok(_) | Err(2) => (),
-            Err(e) => return Err(e),
-        }
+        super::process::signal(self.stack, 4)?;
         Ok(n)
     }
     /// Absolute monotonic ns. Too-small buffer consumes the datagram.
@@ -197,11 +224,20 @@ impl UdpSocket {
 }
 #[cfg(not(test))]
 pub struct Server {
+    page: Handle,
     app: Pid,
     tx: Slot,
 }
 #[cfg(not(test))]
 impl Server {
+    pub fn close(self) -> Result<(), u64> {
+        self.page.close()
+    }
+    pub fn ack(&self, p: u16) {
+        self.tx.config(4).store(p as u64, Release);
+        let _ = super::process::signal(self.app, 8);
+    }
+
     pub fn grant(app: Pid, ip: [u8; 4]) -> Result<Self, u64> {
         let page = create(PAGES)?;
         let base = page.map(Access::ReadWrite)?;
@@ -210,9 +246,21 @@ impl Server {
             .store(u32::from_be_bytes(ip) as u64, Release);
         page.send_to(app, Access::ReadWrite)?;
         Ok(Self {
+            page,
             app,
             tx: Slot(base),
         })
+    }
+    pub fn secondary(&self, ip: [u8; 4]) {
+        self.tx
+            .config(3)
+            .store(u32::from_be_bytes(ip) as u64, Release)
+    }
+    pub fn source(&self) -> [u8; 4] {
+        (self.tx.config(2).load(Acquire) as u32).to_be_bytes()
+    }
+    pub fn owner(&self, p: u16) -> Option<[u8; 4]> {
+        self.tx.find(p).map(|s| s.local())
     }
     pub fn configure(&self, ip: [u8; 4]) {
         self.tx

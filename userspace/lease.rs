@@ -9,8 +9,7 @@ pub fn pack(ip: [u8; 4], seconds: u32) -> u64 {
 pub fn unpack(v: u64) -> Option<([u8; 4], u32)> {
     let ip = (v as u32).to_be_bytes();
     let s = (v >> 32) as u32;
-    (s >= 10 && (1..224).contains(&ip[0]) && ip[0] != 127 && !matches!(ip[3], 0 | 255))
-        .then_some((ip, s))
+    (s >= 10 && (1..224).contains(&ip[0]) && ip[0] != 127).then_some((ip, s))
 }
 pub fn inbound(f: &[u8]) -> bool {
     f.len() >= 282 && f[12..15] == [8, 0, 69] && f[23] == 17 && f[34..38] == [0, 67, 0, 68]

@@ -3,19 +3,40 @@ use super::{
     ether::{Ip, Mac},
     *,
 };
-use tempori::socket::{Server, on_link};
+use tempori::socket::Server;
 #[derive(Default)]
 pub struct Neighbor {
-    cache: Option<(Ip, Mac, u64)>,
+    cache: [Option<(Ip, Mac, u64)>; 8],
     query: Option<(Ip, u64)>,
+    next: usize,
 }
 impl Neighbor {
+    pub fn pending(&self) -> Option<Ip> {
+        self.query.map(|v| v.0)
+    }
     pub fn deadline(&self) -> u64 {
         self.query.map_or(u64::MAX, |q| q.1)
     }
+    pub fn entry(&self, i: usize) -> Option<(Ip, Mac)> {
+        self.cache
+            .get(i)
+            .copied()
+            .flatten()
+            .filter(|v| now() < v.2)
+            .map(|v| (v.0, v.1))
+    }
     pub fn learn(&mut self, ip: Ip, mac: Mac) {
-        self.cache = Some((ip, mac, now() + 30_000_000_000));
-        if self.query.is_some_and(|q| q.0 == ip) {
+        let i = self
+            .cache
+            .iter()
+            .position(|v| v.is_some_and(|a| a.0 == ip))
+            .unwrap_or_else(|| {
+                let k = self.next;
+                self.next = (k + 1) % 8;
+                k
+            });
+        self.cache[i] = Some((ip, mac, now() + 30_000_000_000));
+        if self.pending() == Some(ip) {
             self.query = None
         }
     }
@@ -40,21 +61,20 @@ impl Neighbor {
         self.learn(ip, f[6..12].try_into().unwrap());
         true
     }
-    pub fn tx(&mut self, s: &mut Server, local: Ip, mac: Mac, out: &mut [u8]) -> usize {
-        let Some(ip) = s.destination() else { return 0 };
-        if !on_link(local, ip) || self.deadline() <= now() {
-            self.query = None;
-            s.discard();
-            return 0;
-        }
-        if let Some((addr, dst, until)) = self.cache
-            && addr == ip
-            && now() < until
-        {
+    pub fn tx(
+        &mut self,
+        s: &mut Server,
+        local: Ip,
+        mac: Mac,
+        ip: Ip,
+        dest: Ip,
+        out: &mut [u8],
+    ) -> usize {
+        if let Some((_, dst)) = (0..8).filter_map(|i| self.entry(i)).find(|v| v.0 == ip) {
             let mut data = [0; tempori::socket::MAX];
             if let Some(src) = s.port()
                 && let Ok((n, to)) = s.outgoing(&mut data)
-                && to.0 == ip
+                && to.0 == dest
             {
                 return ether::ipv4::outgoing(mac, dst, (local, src), to, &data[..n], out);
             }

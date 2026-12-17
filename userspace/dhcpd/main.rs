@@ -49,12 +49,16 @@ fn run(peer: u64) -> Result<(), u64> {
                     (5, Some(a))
                         if o.server == a.server
                             && o.ip == a.ip
-                            && o.mask == [255, 255, 255, 0]
+                            && o.mask != [0; 4]
                             && lease::unpack(lease::pack(o.ip, o.seconds)).is_some() =>
                     {
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(o.mask.as_ptr(), p.add(8), 4);
+                            core::ptr::copy_nonoverlapping(o.gateway.as_ptr(), p.add(12), 4)
+                        };
                         ack = lease::pack(o.ip, o.seconds);
                         next = u64::MAX;
-                        write(b"dhcpd: ACK /24\n");
+                        write(b"dhcpd: ACK\n");
                     }
                     (6, Some(a)) if o.server == a.server => {
                         ack = 4096;

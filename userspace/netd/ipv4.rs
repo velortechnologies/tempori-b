@@ -78,13 +78,21 @@ pub(super) fn dispatch(
     out: &mut [u8],
     deliver: impl FnMut([u8; 4], u16, u16, &[u8]),
 ) -> usize {
-    local(IP, mac, f, out, deliver)
+    local(
+        IP,
+        mac,
+        f,
+        out,
+        |peer| peer[..3] == IP[..3] && !matches!(peer[3], 0 | 255),
+        deliver,
+    )
 }
 pub(crate) fn local(
     ip: [u8; 4],
     mac: Mac,
     f: &[u8],
     out: &mut [u8],
+    allowed: impl FnOnce([u8; 4]) -> bool,
     mut deliver: impl FnMut([u8; 4], u16, u16, &[u8]),
 ) -> usize {
     if !(42..=1514).contains(&f.len()) || f[..6] != mac {
@@ -105,8 +113,7 @@ pub(crate) fn local(
         || !matches!(h[9], 1 | 17)
         || u16::from_be_bytes([h[6], h[7]]) & !0x4000 != 0
         || h[16..20] != ip
-        || h[12..15] != ip[..3]
-        || matches!(h[15], 0 | 255)
+        || !allowed(h[12..16].try_into().unwrap())
         || h[12..16] == ip
         || checksum(h) != 0
     {

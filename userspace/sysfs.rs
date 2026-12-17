@@ -26,6 +26,21 @@ enum Node<'a> {
 fn lookup(p: &[u8]) -> Option<Node<'static>> {
     use Node::*;
     Some(match p {
+        b"/" if tempori::net::devices() != 0 => Dir(
+            &[
+                b"cpu",
+                b"memory",
+                b"irq",
+                b"processes",
+                b"drivers",
+                b"bare",
+                b"net",
+            ],
+            true,
+        ),
+        b"/net" if tempori::net::devices() != 0 => {
+            Dir(&[b"link", b"addr", b"route", b"neigh"], false)
+        }
         b"/" => Dir(
             &[b"cpu", b"memory", b"irq", b"processes", b"drivers", b"bare"],
             true,
@@ -124,6 +139,29 @@ impl Backend for Sys {
         name.len() as i64 + if dirs { 65536 } else { 0 }
     }
     fn read(&self, p: &[u8], offset: u64, out: &mut [u8]) -> i64 {
+        if let Some(field) = p.strip_prefix(b"/net/") {
+            let Ok(field) = core::str::from_utf8(field) else {
+                return -2;
+            };
+            if !matches!(field, "link" | "addr" | "route" | "neigh") {
+                return -2;
+            }
+            let mut data = [0; 1024];
+            let mut len = 0;
+            let mask = tempori::net::devices();
+            if mask == 0 {
+                return -2;
+            }
+            for i in 0..2 {
+                if mask & (1 << i) != 0 {
+                    len += tempori::net::render(i, field, &mut data[len..]);
+                }
+            }
+            let src = data[..len].get(offset as usize..).unwrap_or_default();
+            let n = out.len().min(src.len());
+            out[..n].copy_from_slice(&src[..n]);
+            return n as i64;
+        }
         let mut buf = [0u8; 64];
         let n = match lookup(p) {
             None => return -2,

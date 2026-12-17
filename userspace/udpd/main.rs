@@ -11,10 +11,23 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     let mode = unsafe { args.read_unaligned() };
     let test = mode == 1;
     let stack = unsafe { args.add(1).read_unaligned() };
-    let mut socket =
-        unsafe { UdpSocket::bind(stack, if mode == 4 { 17026 } else { PORT }, u64::MAX) }.unwrap();
+    let mut socket = unsafe {
+        UdpSocket::bind(
+            stack,
+            if mode == 4 {
+                17026
+            } else if mode == 5 {
+                18026
+            } else {
+                PORT
+            },
+            u64::MAX,
+        )
+    }
+    .unwrap();
     let mut extra = if test {
         assert!(matches!(socket.bind_more(PORT), Err(2)));
+        assert!(matches!(socket.bind_more(18026), Err(2)));
         let second = socket.bind_more(0).unwrap();
         assert_eq!(second.local_port(), 49152);
         Some(second)
@@ -22,12 +35,12 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         None
     };
     let mut buf = [0; MAX];
-    if mode == 3 {
+    if mode == 3 || mode == 5 {
         tempori::dynamic::send(0, 1).unwrap();
     }
     if test {
         assert_eq!(socket.recv_from(&mut buf, now() + 1_000_000), Err(6));
-        assert_eq!(socket.send_to(b"pi", ([10, 0, 3, 3], 9000)), Err(8));
+        assert_eq!(socket.send_to(b"pi", ([224, 0, 3, 3], 9000)), Err(8));
         assert_eq!(socket.send_to(&[0; MAX + 1], (HOST, 9000)), Err(3));
         socket.send_to(b"pi", (HOST, 9000)).unwrap();
         let end = now() + 1_000_000_000;
@@ -46,7 +59,7 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
             _ => &mut socket,
         };
         let (n, from) = active.recv_from(&mut buf, u64::MAX).unwrap();
-        if matches!(from.1, 7 | 7007 | 7026 | 17026) {
+        if matches!(from.1, 7 | 7007 | 7026 | 17026 | 18026) {
             continue;
         }
         match active.send_to(&buf[..n], from) {

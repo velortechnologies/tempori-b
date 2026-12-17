@@ -7,6 +7,7 @@ pub struct Offer {
     pub server: Ip,
     pub seconds: u32,
     pub mask: Ip,
+    pub gateway: Ip,
 }
 pub fn checksum(p: &[u8]) -> u16 {
     let mut s = 0u32;
@@ -36,7 +37,7 @@ pub fn request(f: &mut [u8], m: Mac, x: [u8; 4], offer: Option<Offer>) -> usize 
     b[4..8].copy_from_slice(&x);
     b[10] = 128;
     b[28..34].copy_from_slice(&m);
-    b[236..247].copy_from_slice(&[
+    b[236..248].copy_from_slice(&[
         99,
         130,
         83,
@@ -45,11 +46,12 @@ pub fn request(f: &mut [u8], m: Mac, x: [u8; 4], offer: Option<Offer>) -> usize 
         1,
         if offer.is_some() { 3 } else { 1 },
         55,
-        2,
+        3,
         1,
+        3,
         51,
     ]);
-    let mut i = 247;
+    let mut i = 248;
     if let Some(o) = offer {
         for (k, v) in [(50, o.ip), (54, o.server)] {
             b[i] = k;
@@ -100,6 +102,7 @@ pub fn reply(f: &[u8], m: Mac, x: Ip) -> Option<(u8, Offer)> {
         server: [0; 4],
         seconds: 0,
         mask: [0; 4],
+        gateway: [0; 4],
     };
     let mut k = 0;
     let mut p = &b[240..];
@@ -118,6 +121,8 @@ pub fn reply(f: &[u8], m: Mac, x: Ip) -> Option<(u8, Offer)> {
         match t {
             53 if len == 1 => k = v[0],
             54 => o.server = v.try_into().ok()?,
+            3 if len >= 4 && len % 4 == 0 => o.gateway = v[..4].try_into().ok()?,
+            3 => return None,
             1 => o.mask = v.try_into().ok()?,
             51 => o.seconds = u32::from_be_bytes(v.try_into().ok()?),
             _ => {}
@@ -139,9 +144,13 @@ fn handshake() {
     f[34..38].copy_from_slice(&[0, 67, 0, 68]);
     f[42] = 2;
     f[58..62].copy_from_slice(&[10, 0, 0, 1]);
-    f[282..292].copy_from_slice(&[53, 1, 2, 54, 4, 10, 0, 0, 254, 255]);
+    f[282..304].copy_from_slice(&[
+        53, 1, 2, 54, 4, 10, 0, 0, 254, 1, 4, 255, 255, 254, 0, 3, 4, 10, 0, 1, 1, 255,
+    ]);
     let (kind, o) = reply(&f, m, x).unwrap();
     assert_eq!(kind, 2);
+    assert_eq!(o.gateway, [10, 0, 1, 1]);
+    assert_eq!(o.mask, [255, 255, 254, 0]);
     for i in 0..342 {
         assert!(reply(&f[..i], m, x).is_none())
     }
@@ -151,5 +160,5 @@ fn handshake() {
     assert!(reply(&f, m, x).is_none());
     request(&mut f, m, x, Some(o));
     assert_eq!(f[284], 3);
-    assert_eq!(&f[291..295], &o.ip)
+    assert_eq!(&f[292..296], &o.ip)
 }

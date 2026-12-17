@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 
+mod ip;
 #[path = "../tempori.rs"]
 mod tempori;
 use tempori::{exit, write};
@@ -75,6 +76,12 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         .split(|b| b.is_ascii_whitespace())
         .filter(|s| !s.is_empty());
     let Some(cmd) = words.next() else { return };
+    if cmd == b"ip" {
+        if ip::run(line).is_none() {
+            write(b"ip: unavailable or invalid request\r\n")
+        }
+        return;
+    }
     if cmd == b"ecat-ctl" && cfg!(pi_lab) {
         let tail = &line[(cmd.as_ptr() as usize - line.as_ptr() as usize) + cmd.len()..];
         let Some(packet) = ec_cli::parse(tail) else {

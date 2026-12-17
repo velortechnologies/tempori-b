@@ -49,3 +49,7 @@ mod cycle;
 mod dhcp;
 #[cfg(test)]
 mod lease;
+
+#[cfg(test)]
+#[path="netd/routes.rs"]
+mod routes;

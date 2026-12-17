@@ -152,7 +152,7 @@ def boot(opts):
                 for i, size in enumerate([0, 1, 17, 18, 19, 255, 1471, 1472] * 2):
                     payload = bytes((i+j) % 256 for j in range(size))
                     dest = dict(neighbor=other, hw=hw) if i % 2 else {}
-                    local_port = 49152 if i % 4 >= 2 else 7026
+                    local_port = [7026,18026,49152][i % 3]
                     send(peer, udp(payload, 56000+i, dst_port=local_port, **dest))
                     expect(peer, udp(payload, 56000+i, reply=True, dst_port=local_port, **dest))
                 bad = arp(BC, GW, 1, ROUTER, ZERO, LOCAL)
@@ -183,7 +183,7 @@ def boot(opts):
                             raise RuntimeError("early guest exit")
                         log.extend(data)
                 for marker in (b"armed RX crash probe", b"fault EC=60 ISS=9", b"armed fault + reset + reclaim OK",
-                               b"gateway ARP learned", b"SDK timeout + TX OK", b"IRQ48 + three EL0 processes + page balance OK",
+                               b"gateway ARP learned", b"SDK timeout + TX OK", b"dual link DHCP install and withdraw OK", b"IRQ48 + six EL0 processes + page balance OK",
                                b"proc: lifecycle OK", b"] 0: ready"):
                     if marker not in log:
                         raise RuntimeError("missing "+str(marker))
