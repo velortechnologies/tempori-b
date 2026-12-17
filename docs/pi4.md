@@ -217,3 +217,10 @@ use ecprobe instead of start net, once per boot (GENET DMA quarantine).
 genetd sends eight BRD reads of AL Status 0x0130, no state writes,
 PDOs or motor commands. Pi 4: PHY 100 full, 8/8 WKC=1 AL=0001.
 Test parser: rustc --edition 2024 --test userspace/genetd/ec.rs -o target/ec-test && target/ec-test
+
+Update: on this BCM4345 revision a one-word skew after warm restart
+was visible via alternating ChipCommon/EROM reads. A single conditional
+FIFO read and two matching ID/EROM pairs precede upload. Handle DEVREADY
+and pending FIFO data even without a new frame indication. Local builds
+also embed CLM (not for distribution). Cold + three warm probes passed
+including readback, MAC and clmload_status=0. No association in wifiprobe.

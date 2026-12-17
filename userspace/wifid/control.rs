@@ -15,11 +15,18 @@ impl Bus {
         let end = now() + 400_000_000;
         loop {
             let status = firmware::get(self.sd + 0x20)?;
-            if status & 0x40 != 0 {
+            firmware::mail(self.sd, status)?;
+            if status & (0x40 | (1 << 23)) != 0 {
                 firmware::put(self.sd + 0x20, 0x40)?;
                 break;
             }
             if now() >= end {
+                log(b"sdpcm status ", status);
+                log(b"sdpcm mailbox ", firmware::get(self.sd + 0x4c)?);
+                log(
+                    b"sdpcm fifo ",
+                    rd(1, 0x1001b)? as u32 | ((rd(1, 0x1001c)? as u32) << 8),
+                );
                 return Err(54);
             }
             pause(1)
@@ -57,6 +64,7 @@ impl Bus {
         xfer(2, 0x8000, &mut buf[..(len as usize + 3) & !3], true, true)?;
         for _ in 0..6 {
             let n = self.receive(&mut buf)?;
+
             if let Some(b) = protocol::response(&buf[..n], self.id, cmd)? {
                 let k = b.len().min(out.len());
                 out[..k].copy_from_slice(&b[..k]);
@@ -67,7 +75,6 @@ impl Bus {
     }
 }
 pub fn check(sd: u32) -> R<()> {
-    firmware::put(sd + 0x24, 0xf0)?;
     let mut bus = Bus::new(sd);
     let mut mac = [0; 6];
     if bus.ctl(262, false, b"cur_etheraddr\0", &mut mac)? != 6
@@ -79,5 +86,32 @@ pub fn check(sd: u32) -> R<()> {
         return Err(58);
     }
     write(b"wifid: SDPCM control, unicast MAC OK\n");
+    clm(&mut bus)?;
+    write(b"wifid: CLM OK\n");
+    Ok(())
+}
+fn clm(bus: &mut Bus) -> R<()> {
+    let blob = include_bytes!(concat!(env!("BIRD_WIFI_ASSETS"), "/clm"));
+    let mut packet = [0u8; 472];
+    for (i, piece) in blob.chunks(448).enumerate() {
+        packet.fill(0);
+        packet[..8].copy_from_slice(b"clmload\0");
+        let mut flags = 0x1000u16;
+        if i == 0 {
+            flags |= 2
+        }
+        if (i + 1) * 448 >= blob.len() {
+            flags |= 4
+        }
+        packet[8..10].copy_from_slice(&flags.to_le_bytes());
+        packet[10..12].copy_from_slice(&2u16.to_le_bytes());
+        packet[12..16].copy_from_slice(&(piece.len() as u32).to_le_bytes());
+        packet[20..20 + piece.len()].copy_from_slice(piece);
+        bus.ctl(263, true, &packet[..(20 + piece.len() + 7) & !7], &mut [])?;
+    }
+    let mut status = [0; 4];
+    if bus.ctl(262, false, b"clmload_status\0", &mut status)? != 4 || status != [0; 4] {
+        return Err(65);
+    }
     Ok(())
 }

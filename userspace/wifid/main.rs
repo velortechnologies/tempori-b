@@ -201,7 +201,33 @@ fn probe() -> R<()> {
     }
     pause(1);
     let mut b = [0; 4];
-    backplane(0x18000000, &mut b, false)?;
+    // Synchronize F1 reads using immutable registers only, never retry writes.
+    let mut matched = 0;
+    let mut drained = false;
+    for _ in 0..8 {
+        backplane(0x18000000, &mut b, false)?;
+        let mut ptr = [0; 4];
+        backplane(0x180000fc, &mut ptr, false)?;
+        if u32::from_le_bytes(b) == 0x15264345 && u32::from_le_bytes(ptr) == 0x1810a000 {
+            matched += 1;
+            if matched == 2 {
+                break;
+            }
+        } else {
+            matched = 0;
+            log(b"sdio: sync ID ", u32::from_le_bytes(b));
+            log(b"sdio: sync EROM ", u32::from_le_bytes(ptr));
+            if !drained && u32::from_le_bytes(ptr) == 0x15264345 {
+                until(0x24, 3, 0)?;
+                log(b"sdio: residual FIFO ", r(32)?);
+                drained = true;
+            }
+            pause(2);
+        }
+    }
+    if matched != 2 {
+        return Err(64);
+    }
     let chip = u32::from_le_bytes(b);
     log(b"wifid: ChipCommon ", chip);
     if chip & 0xffff != 0x4345 {

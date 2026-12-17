@@ -154,19 +154,31 @@ pub fn start() -> R<()> {
         }
         pause(2)
     }
+    put(sd + 0x24, 0xf0)?;
     let end = now() + 500_000_000;
     loop {
-        let v = get(sd + 0x4c)?;
-        if v & 0x88 != 0 {
-            log(b"wifid: firmware ready ", v);
-            put(sd + 0x40, 2)?;
-            super::control::check(sd)?;
-            return Ok(());
+        if let Some(v) = mail(sd, get(sd + 0x20)?)? {
+            log(b"wifid: mailbox ", v);
+            if v & 2 != 0 {
+                return super::control::check(sd);
+            }
         }
         if now() >= end {
-            log(b"mailbox ", v);
+            log(b"mail timeout ", get(sd + 0x4c)?);
             return Err(47);
         }
-        pause(5)
+        pause(2)
     }
+}
+pub fn mail(sd: u32, status: u32) -> R<Option<u32>> {
+    if status & 0x80 == 0 {
+        return Ok(None);
+    }
+    put(sd + 0x20, 0x80)?;
+    let data = get(sd + 0x4c)?;
+    put(sd + 0x40, 2)?;
+    if data & 0x10 != 0 {
+        return Err(63);
+    }
+    Ok(Some(data))
 }
