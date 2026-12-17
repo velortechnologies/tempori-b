@@ -146,3 +146,15 @@ fn roundtrip() {
     }
     assert_eq!(b.try_recv(0), None);
 }
+
+/// Synchronous shell ABI. Only the trusted barectl ELF holds this right.
+#[cfg(not(test))]
+pub fn control(cpu: u64, op: u64, path: &[u8]) -> i64 {
+    super::call(123, cpu, op, path.as_ptr() as u64, path.len() as u64, 0)
+}
+impl Bare {
+    /// Optional cooperative stop point. Quiesce hardware before exiting.
+    pub fn stop_requested(&self) -> bool {
+        self.0.at(6).load(Acquire) != 0
+    }
+}

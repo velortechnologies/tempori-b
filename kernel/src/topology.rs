@@ -86,7 +86,7 @@ pub fn parse(args: &[u8]) -> Result<Plan, &'static str> {
     if p.roles[p.count..].iter().any(|r| *r != Role::Shared) {
         return Err("role outside active CPUs");
     }
-    bare_jobs(&p, args)?;
+    bare_locks(&p, args)?;
     Ok(p)
 }
 #[cfg(test)]
@@ -267,5 +267,39 @@ fn bare_rejects_conflicts() {
         "smp=probe bare=1",
     ] {
         assert!(parse(s.as_bytes()).is_err(), "{s}");
+    }
+}
+
+pub fn bare_locks(plan: &Plan, args: &[u8]) -> Result<[bool; MAX_CPUS], &'static str> {
+    let jobs = bare_jobs(plan, args)?;
+    let mut locked = [false; MAX_CPUS];
+    for word in args.split(|b| b.is_ascii_whitespace() || *b == 0) {
+        if word == b"barelock" {
+            return Err("missing barelock CPU");
+        }
+        if let Some(value) = word.strip_prefix(b"barelock=") {
+            for id in value.split(|&v| v == b',') {
+                let cpu = number(id)?;
+                if cpu >= plan.count || jobs[cpu].is_none() || locked[cpu] {
+                    return Err("invalid barelock placement");
+                }
+                locked[cpu] = true;
+            }
+        }
+    }
+    Ok(locked)
+}
+#[test]
+fn locks_require_unique_boot_payloads() {
+    let args = b"smp=4 bare=2-3 barejob=3:/sbin/foo barelock=3";
+    assert!(bare_locks(&parse(args).unwrap(), args).unwrap()[3]);
+    for x in [
+        "smp=2 barelock=1",
+        "smp=2 bare=1 barelock=1",
+        "smp=2 bare=1 barejob=1:/x barelock=1,1",
+        "smp=2 bare=1 barejob=1:/x barelock=8",
+        "smp=2 barelock",
+    ] {
+        assert!(parse(x.as_bytes()).is_err())
     }
 }

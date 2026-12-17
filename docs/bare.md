@@ -13,12 +13,12 @@ EL1; physical and virtual timer controls disabled. No device IRQ routing
 in v1. No background statistics. CPU role 4 is inspect::Role::Bare.
 
 CPU0 loads a private ELF from the boot RAMFS before CPU_ON. Its page
-tables and frames remain reserved until reset even after return or fault;
+tables and frames remain reserved until replacement or reset;
 the lifecycle test counts them separately. Not a PID or IPC endpoint.
 Entry x0 points at a startup block; first LE u64 is the CPU index.
 SVC #26 only: x8=26 monotonic ns, 82 CPU id, 6 exit (x0 status).
 Unsupported calls return x0=-38, x1=38. Exit or synchronous fault parks
-the PE. No restart, scheduler syscalls, I/O, SHM or hotplug. Boot normally
+the PE. No automatic restart, scheduler syscalls, generic SHM or hotplug. Boot normally
 continues without waiting for the payload. Add barewait only for finite
 tests: CPU0 waits up to 2 seconds per image and reports exit/fault.
 
@@ -57,3 +57,42 @@ No allocation or wait in the data path. Client restart preserves queued
 messages and latest values; protocols requiring replay protection must
 supply their own epoch/sequence. No watchdog, automatic recovery, or
 real-time latency guarantee. Never use demo values to authorize motion.
+
+## Lifecycle v1 (QEMU virt / bsh)
+
+    ./run smp=4 bare=2-3 barejob=2:/sbin/bareio barelock=2 user=bsh
+    barectl status 2
+    barectl load 3 /sbin/bareio
+    barectl start 3
+    barectl status 3
+    barectl load 3 /sbin/barecheck
+    barectl restart 3
+    cat /bird/sys/bare/3/state
+    cat /bird/sys/bare/3/staged
+    cat /bird/sys/bare/2/locked
+
+Boot ordering is unchanged: CPU0 loads barejob ELF before CPU_ON of
+that PE. Unassigned bare PEs park in WFE; CPU0 publishes work with SEV.
+barelock=2,3 requires distinct boot-assigned bare CPUs. Until reboot
+it denies every lifecycle mutation, including after exit/fault. It does
+not prevent the payload itself from exiting or faulting.
+
+Synchronous SVC 123 belongs only to the bootstrap shell child whose
+image is the immutable RAMFS /bin/barectl. Trusted local shell only.
+Not a transferable dynamic capability; dynamic and bsh modes are exclusive.
+Load validates an absolute RAMFS ELF and prepares a fresh address space
+and channel pair. Failed loads preserve both slots. Start requires an
+inactive PE. Restart selects staged if present, otherwise rebuilds active
+from RAMFS. Neither successful publication nor ELF validation implies
+application readiness. No automatic rollback or retained third image.
+
+Stop requests set metadata word 6. Bare::stop_requested() is optional.
+The demo exits cleanly; real code must quiesce hardware before exit.
+CPU0 waits up to 250 ms. A timeout does NOT withdraw the request, start
+another image, or reset the PE. A delayed exit can still occur. Check
+status before issuing another command. The running PE never takes a
+management IRQ. A fresh program gets fresh channels, unlike restarting
+a scheduled client. No platform forced-reset implementation.
+
+Run python3 scripts/bare-lifecycle.py for a locked boot PE alongside
+runtime replacement, fault recovery, memory and uncooperative-stop tests.

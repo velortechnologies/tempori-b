@@ -1,22 +1,22 @@
-//! Single-shot, never scheduled. CPU0 owns the immutable boot images.
+//! CPU0 owns both slots. A bare PE only borrows ACTIVE while RUNNING.
 //! No GIC connection, timer, mail polling or runtime accounting.
 use super::*;
 use crate::{el0::BareImage, native};
 use core::ptr;
-static mut IMAGES: [Option<BareImage>; MAX_CPUS] = [const { None }; MAX_CPUS];
+mod lifecycle;
+pub(crate) use lifecycle::control;
+pub(crate) use lifecycle::pinned_pages;
+use lifecycle::{boot, run_loop};
 static DONE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static WAIT: AtomicU64 = AtomicU64::new(0);
 
 /// CPU0 only before CPU_ON. The role release/acquire publishes every image.
 pub unsafe fn prepare(plan: &Plan, args: &[u8], fs: &kernel::ramfs::RamFs<'_>) {
     let paths = kernel::topology::bare_jobs(plan, args).unwrap();
+    let locks = kernel::topology::bare_locks(plan, args).unwrap();
     for (id, path) in paths.into_iter().enumerate() {
         if let Some(path) = path {
-            let pa = crate::ram::take(3).expect("bare link pages");
-            unsafe { ptr::write_bytes(pa as *mut u8, 0, 12288) };
-            let payload = BareImage::load(fs.read(path).expect("missing bare image"), id, pa);
-            BASES[id].store(pa as u64, Release);
-            unsafe { ptr::addr_of_mut!(IMAGES[id]).write(Some(payload)) };
+            boot(id, path, fs, locks[id]);
         }
     }
     if args
@@ -25,16 +25,6 @@ pub unsafe fn prepare(plan: &Plan, args: &[u8], fs: &kernel::ramfs::RamFs<'_>) {
     {
         WAIT.store(1, Release);
     }
-}
-fn image(id: usize) -> Option<&'static BareImage> {
-    // No writes after boot; an exited payload stays reserved until reset.
-    unsafe { (&*ptr::addr_of!(IMAGES[id])).as_ref() }
-}
-pub(super) fn pinned_pages() -> usize {
-    (1..MAX_CPUS)
-        .filter_map(image)
-        .map(|b| b.pinned_pages() + 3)
-        .sum()
 }
 fn quiet(id: usize) -> bool {
     let ctl: u64;
@@ -60,16 +50,12 @@ pub(super) fn enter(id: usize) -> ! {
         park()
     }
     ONLINE[id].store(1, Release);
-    if let Some(payload) = image(id) {
-        let result = unsafe { payload.run() };
-        DONE[id].store(if quiet(id) { result } else { 4 }, Release);
-    }
-    park()
+    run_loop(id)
 }
 pub(super) fn verify(id: usize) {
     uart::puts("smp: bare CPU");
     uart::put_u64_decimal(id as u64);
-    if image(id).is_none() {
+    if base(id).is_none() {
         uart::puts(" parked\n");
         return;
     }
@@ -117,10 +103,11 @@ pub(super) fn base(id: usize) -> Option<usize> {
     (p != 0).then_some(p as usize)
 }
 pub(super) fn metric(key: u64, id: usize) -> u64 {
-    let Some(pa) = base(id) else { return 0 };
-    if key == 7 {
-        return 1 + DONE[id].load(Acquire);
+    if key == 7 || key == 14 || key == 15 {
+        return lifecycle::metric(id, key);
     }
+    let Some(pa) = base(id) else { return 0 };
+
     // Fixed-size numeric ABI; never follow payload-controlled pointers.
     let i = (key - 8) as usize;
     unsafe { (&*(pa as *const AtomicU64).add(i)).load(Acquire) }

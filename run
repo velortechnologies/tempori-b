@@ -12,20 +12,20 @@ fi
 export RTOS_BOARD=qemu-virt RTOS_KERNEL_RELEASE=1
 unset CARGO_TARGET_DIR
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd" "$tmp/udpd" "$tmp/bareio" "$tmp/bclient" "$tmp/broot" "$tmp/vfsd"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd" "$tmp/udpd" "$tmp/bareio" "$tmp/bclient" "$tmp/broot" "$tmp/vfsd" "$tmp/barectl" "$tmp/bareignore"; rmdir "$tmp"' EXIT
 rustc --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes userspace/lib.rs -o "$tmp/libtempori.rlib"
 apps="init bsh ls env cat capd procd"
 case " $* " in *" user=bsh "*|"  ") apps="$apps vfsd";; esac
 for word do case "$word" in user=dynamic|dynroot=*) apps="$apps dyninit dynchild";; user=aspace) apps="$apps ascheck aschild";; user=bird) apps="$apps bird pltest";; user=proc) apps="$apps pltest";; user=caps) apps="$apps captest";; esac; done
 case " $* " in *" user=net "*|*" user=nettest "*) apps="$apps netinit virtio-netd netd udpd";; esac
 case " $* " in *" user=drivers "*|*" drivers=virt "*) apps="$apps drvinit uartd dmad";; esac
-case " $* " in *" barejob="*) apps="$apps barecheck barefault";; esac
-case " $* " in *"/sbin/bareio "*) apps="$apps bareio broot bclient";; esac
+case " $* " in *" bare="*) apps="$apps barecheck barefault bareio"; case " $* " in *" user=bsh "*) apps="$apps barectl bareignore";; *"dynroot=/sbin/broot "*) apps="$apps broot bclient";; esac;; esac
 for app in $apps; do
     extra=""
     case "$app" in barefault) extra="--cfg bare_fault";; esac
     src=$app
     if [ "$app" = barefault ]; then src=barecheck; fi
+    if [ "$app" = bareignore ]; then src=bareio; extra="--cfg ignore_stop"; fi
     if [ "$app" = init ]; then
         for word do case "$word" in user=heap|user=heap-fault) src=heap;; user=load|user=contract|user=donate|user=cycle) src=contract;; user=quad|user=local|user=gone|user=preempt|user=pi|user=pi-fault) src=pi;; esac; done
     fi

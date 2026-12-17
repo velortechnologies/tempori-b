@@ -53,7 +53,15 @@ fn lookup(p: &[u8]) -> Option<Node<'static>> {
             }
             match key {
                 None => Dir(
-                    &[b"state", b"name", b"version", b"heartbeat", b"channels"],
+                    &[
+                        b"state",
+                        b"name",
+                        b"version",
+                        b"heartbeat",
+                        b"channels",
+                        b"locked",
+                        b"staged",
+                    ],
                     false,
                 ),
                 Some(b"state") => Text(match state {
@@ -61,11 +69,15 @@ fn lookup(p: &[u8]) -> Option<Node<'static>> {
                     1 => b"running",
                     2 => b"exited",
                     3 => b"fault",
+                    4 => b"nonzero",
+                    6 => b"loaded",
                     _ => b"failed",
                 }),
                 Some(b"name") => Name(i),
                 Some(b"version") => Number(metric(13, i)),
                 Some(b"heartbeat") => Number(metric(9, i)),
+                Some(b"locked") => Number(metric(14, i)),
+                Some(b"staged") => Number(metric(15, i)),
                 Some(b"channels") => Text(if state == 0 {
                     b"none"
                 } else {

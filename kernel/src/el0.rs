@@ -16,6 +16,7 @@ struct Context<'a> {
     cwd: Cell<Dir>,
     server: Option<&'a server::Server>,
     identity: u64,
+    can_manage_bare: bool,
     reply: Cell<Option<i64>>,
     sdk_path: Cell<[u8; 256]>,
 }
@@ -133,6 +134,19 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
     regs[0] = match (esr & 0xffff, regs[8]) {
         (native::GATE, 5) => write(ctx.slot, regs[0], regs[1]),
         (native::GATE, 6) => return if regs[0] == 0 { 1 } else { 3 },
+        #[cfg(feature = "smp")]
+        (native::GATE, 123) if ctx.can_manage_bare => {
+            let mut path = [0; 256];
+            let n = if regs[1] == 1 {
+                match copy_in(ctx.slot, regs[2], regs[3], &mut path) {
+                    Ok(n) => n,
+                    Err(e) => return e,
+                }
+            } else {
+                0
+            };
+            crate::secondary::bare::control(ctx.fs, regs[0] as usize, regs[1], &path[..n]) as u64
+        }
         (native::GATE, 122) if ctx.identity == 2 => {
             ctx.reply.set(Some(regs[0] as i64));
             return 1;
@@ -223,6 +237,11 @@ fn spawn_wait(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
     let child = Context {
         server: ctx.server,
         identity,
+        can_manage_bare: ctx.server.is_some()
+            && ctx
+                .fs
+                .read(b"/bin/barectl")
+                .is_ok_and(|bin| ptr::eq(bin, image)),
         reply: Cell::new(None),
         fs: ctx.fs,
         slot: space.0,
@@ -249,7 +268,11 @@ unsafe fn launch(ctx: &Context<'_>, entry: u64, restore: u64) -> u64 {
 /// # Safety
 /// Only once on CPU0 with interrupts masked, before scheduler initialization.
 pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
-    let before = crate::ram::free();
+    #[cfg(feature = "smp")]
+    let pinned = crate::secondary::bare::pinned_pages();
+    #[cfg(not(feature = "smp"))]
+    let pinned = 0;
+    let before = crate::ram::free() + pinned;
     let mut args = [0; 256];
     args[..name.len()].copy_from_slice(name);
     let mut env = [0; 256];
@@ -271,6 +294,7 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
     let ctx = Context {
         server: server.as_ref(),
         identity: 1,
+        can_manage_bare: false,
         reply: Cell::new(None),
         fs,
         slot: space.0,
@@ -281,7 +305,9 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
     let status = unsafe { launch(&ctx, entry, mmu::default_kernel_ttbr0()) };
     drop(space);
     drop(server);
-    assert_eq!(crate::ram::free(), before);
+    #[cfg(feature = "smp")]
+    let pinned = crate::secondary::bare::pinned_pages();
+    assert_eq!(crate::ram::free() + pinned, before);
     uart::puts(match status {
         0 => "el0: init exit 0\n",
         139 => "el0: fault contained\n",
@@ -579,15 +605,15 @@ static BARE_TAG: u64 = 0;
 pub struct BareImage(Space, u64);
 #[cfg(feature = "smp")]
 impl BareImage {
-    pub fn load(image: &[u8], id: usize, pa: usize) -> Self {
+    pub fn load(image: &[u8], id: usize, pa: usize) -> Result<Self, i64> {
         let mut args = [0; 256];
         args[..8].copy_from_slice(&(id as u64).to_le_bytes());
         args[8..16].copy_from_slice(&(aspace::USER_GIB4_BASE + (49 << 21)).to_le_bytes());
-        let (space, pc) = Space::load(image, &args, &[0; 256], 0).expect("bare ELF");
+        let (space, pc) = Space::load(image, &args, &[0; 256], 0)?;
         unsafe {
             aspace::bare_link(space.0.root, pa + 8192, pa, true);
         }
-        Self(space, pc)
+        Ok(Self(space, pc))
     }
     // Four translation tables plus one frame per private leaf (Space::drop).
     pub fn pinned_pages(&self) -> usize {
