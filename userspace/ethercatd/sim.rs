@@ -515,13 +515,35 @@ struct CspPreview {
 }
 
 impl CspPreview {
+    fn timed_sample(
+        &mut self,
+        seq: u64,
+        wkc: u16,
+        input: &[u8],
+        goal: i32,
+        times: (u64, u64),
+        period: u64,
+    ) -> Option<[u8; 40]> {
+        let (captured, now) = times;
+        if !matches!(now.checked_sub(captured), Some(age) if age < period) {
+            self.failed = true;
+            return None;
+        }
+        self.sample(seq, wkc, input, goal)
+    }
+
     fn sample(&mut self, seq: u64, wkc: u16, input: &[u8], goal: i32) -> Option<[u8; 40]> {
         if self.failed || seq != self.next || wkc != 1 {
             self.failed = true;
             return None;
         }
         self.failed = true;
-        let actual = fixed::feedback(input)?[0].position;
+        let axes = fixed::feedback(input)?;
+        // Preview only: never assume an already enabled axis is a clean start.
+        if self.last.is_none() && axes.iter().any(|a| a.status & 4 != 0) {
+            return None;
+        }
+        let actual = axes[0].position;
         let target = match self.last {
             None => actual,
             Some(last) => {
@@ -546,7 +568,7 @@ fn tgzd_csp_simulated_round_trip() {
     // Synthetic feedback: one sample delay, ideal tracking, not a drive model.
     let mut input = [0; 40];
     input[..4].copy_from_slice(&[0xe0, 0xca, 0x0b, 0]);
-    input[20..].fill(0xff);
+    input[20..24].fill(0xff);
     let mut preview = CspPreview::default();
     let mut expected = 772832_i32;
     for seq in 0..=32 {
@@ -597,4 +619,28 @@ fn tgzd_csp_short_final_step() {
         assert_eq!(&out[..4], &expected.to_le_bytes());
         input[..4].copy_from_slice(&out[..4]);
     }
+}
+
+#[test]
+fn tgzd_csp_bench_start_and_sample_age() {
+    let mut b = [0; 40];
+    b[..4].copy_from_slice(&772832_i32.to_le_bytes());
+    b[32..34].copy_from_slice(&0x0600_u16.to_le_bytes());
+    for (sw, stamp) in [(0x1237_u16, 1000), (0x1240, 500), (0x1240, 1001)] {
+        let mut s = CspPreview::default();
+        b[12..14].copy_from_slice(&sw.to_le_bytes());
+        assert!(
+            s.timed_sample(0, 1, &b, 772712, (stamp, 1000), 500)
+                .is_none()
+        );
+        b[12..14].copy_from_slice(&0x1240_u16.to_le_bytes());
+        assert!(
+            s.timed_sample(0, 1, &b, 772712, (1000, 1000), 500)
+                .is_none()
+        );
+    }
+    let mut s = CspPreview::default();
+    let first = s.timed_sample(0, 1, &b, 772712, (999, 1000), 500).unwrap();
+    assert_eq!(first[..4], b[..4]);
+    assert!(s.timed_sample(1, 1, &b, 772712, (999, 1500), 500).is_none());
 }
