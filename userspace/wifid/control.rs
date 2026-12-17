@@ -12,6 +12,9 @@ impl Bus {
         select_window(self.sd)
     }
     fn receive(&self, b: &mut [u8]) -> R<usize> {
+        self.poll(b, false)
+    }
+    fn poll(&self, b: &mut [u8], quiet: bool) -> R<usize> {
         let end = now() + 400_000_000;
         loop {
             let status = firmware::get(self.sd + 0x20)?;
@@ -21,6 +24,9 @@ impl Bus {
                 break;
             }
             if now() >= end {
+                if quiet {
+                    return Err(54);
+                }
                 log(b"sdpcm status ", status);
                 log(b"sdpcm mailbox ", firmware::get(self.sd + 0x4c)?);
                 log(
@@ -89,7 +95,8 @@ pub fn check(sd: u32, pmk: Option<&[u8; 32]>) -> R<()> {
     clm(&mut bus)?;
     write(b"wifid: CLM OK\n");
     if let Some(key) = pmk {
-        return join(&mut bus, key);
+        join(&mut bus, key)?;
+        return online(&mut bus, mac);
     }
     Ok(())
 }
@@ -145,6 +152,9 @@ fn join(bus: &mut Bus, key: &[u8; 32]) -> R<()> {
         unsafe { core::ptr::write_volatile(x, 0) }
     }
     res.map_err(|_| 73u64)?;
+    associate(bus)
+}
+fn associate(bus: &mut Bus) -> R<()> {
     let mut ssid = [0; 36];
     ssid[0] = 7;
     ssid[4..11].copy_from_slice(b"at-lab1");
@@ -174,9 +184,82 @@ fn join(bus: &mut Bus, key: &[u8; 32]) -> R<()> {
         log(b"wifi event/status ", event << 16 | status);
         if event == 46 && status == 6 {
             write(b"wifid: WPA2 keyed\n");
-            pause(1000);
+
             return Ok(());
         }
     }
     Err(75)
+}
+
+fn online(bus: &mut Bus, mac: [u8; 6]) -> R<()> {
+    use tempori::{
+        dynamic::{recv, send},
+        link::{HEAD, Link},
+        shm::{Access::ReadWrite, create},
+    };
+    let peer = PEER.load(Relaxed);
+    let pool = create(9)?;
+    let base = pool.map(ReadWrite)?;
+    let link = unsafe { Link::new(base) };
+    unsafe { core::ptr::copy_nonoverlapping(mac.as_ptr(), base.add(1024), 6) }
+    pool.send_to(peer, ReadWrite)?;
+    let mut buf = [0; 2048];
+    loop {
+        if recv(peer, now() + 1_000_000_000)? != 1 {
+            return Err(81);
+        }
+        let (id, n) = link.pop(true)?;
+        if n != 0 {
+            let f = unsafe { core::slice::from_raw_parts(link.slot(true, id).add(HEAD), n) };
+            if f.get(6..12) != Some(mac.as_slice()) {
+                return Err(82);
+            }
+            let size = protocol::wrap(&mut buf, bus.seq, f)?;
+            bus.window()?;
+            for chunk in buf[..size].chunks_mut(512) {
+                xfer(2, 0x8000, chunk, true, true)?;
+            }
+            bus.seq = bus.seq.wrapping_add(1);
+        }
+        let len = match bus.poll(&mut buf, true) {
+            Ok(n) => {
+                if protocol::link_down(&buf[..n]) {
+                    write(b"wifid: link lost\n");
+                    let mut up = false;
+                    for delay in [250, 1000, 3000] {
+                        pause(delay);
+                        match associate(bus) {
+                            Ok(()) => {
+                                up = true;
+                                break;
+                            }
+                            Err(75) => continue,
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    if !up {
+                        return Err(75);
+                    }
+                    send(peer, 2)?;
+                    continue;
+                }
+                if let Some(f) = protocol::data(&buf[..n]) {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            f.as_ptr(),
+                            link.slot(false, 0).add(HEAD),
+                            f.len(),
+                        )
+                    }
+                    f.len()
+                } else {
+                    0
+                }
+            }
+            Err(54) => 0,
+            Err(e) => return Err(e),
+        };
+        link.push(false, 0, len)?;
+        send(peer, 1)?;
+    }
 }

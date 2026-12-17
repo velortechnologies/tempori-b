@@ -92,3 +92,89 @@ fn chip_windows() {
         assert_eq!(window_bytes(0x18000000 + offset), [0, 0, 0x18]);
     }
 }
+
+/// SDPCM data channel, BCDC v2. Length excludes SDIO word padding.
+pub fn wrap(buf: &mut [u8], seq: u8, frame: &[u8]) -> Result<usize, u64> {
+    if !(14..=1514).contains(&frame.len()) {
+        return Err(80);
+    }
+    let len = 16 + frame.len().max(60);
+    let n = (len + 3) & !3;
+    let b = buf.get_mut(..n).ok_or(80u64)?;
+    b.fill(0);
+    b[..2].copy_from_slice(&(len as u16).to_le_bytes());
+    b[2..4].copy_from_slice(&(!(len as u16)).to_le_bytes());
+    b[4] = seq;
+    b[5] = 2;
+    b[7] = 12;
+    b[12] = 0x20;
+    b[16..16 + frame.len()].copy_from_slice(frame);
+    Ok(n)
+}
+pub fn data(b: &[u8]) -> Option<&[u8]> {
+    if b.len() < 12 || b[5] & 15 != 2 || b[7] < 12 {
+        return None;
+    }
+    let len = u16::from_le_bytes([b[0], b[1]]);
+    if len != !u16::from_le_bytes([b[2], b[3]]) {
+        return None;
+    }
+    let p = b.get(b[7] as usize..len as usize)?;
+    if p.len() < 4 || p[0] >> 4 != 2 || p[2] & 15 != 0 {
+        return None;
+    }
+    let f = p.get(4 + 4 * p[3] as usize..)?;
+    (14..=1514).contains(&f.len()).then_some(f)
+}
+#[test]
+#[cfg(test)]
+fn data_wire() {
+    let mut buf = [0; 1536];
+    for n in [14, 60, 61, 512, 1514] {
+        let f = [9; 1514];
+        let size = wrap(&mut buf, 255, &f[..n]).unwrap();
+        assert_eq!(size % 4, 0);
+        assert_eq!(data(&buf[..size]).unwrap()[..n], f[..n]);
+        assert!(data(&buf[..15 + n]).is_none());
+        buf[5] = 1;
+        assert!(data(&buf).is_none());
+        buf[5] = 2;
+        buf[7] = 255;
+        buf[0] ^= 1;
+        assert!(data(&buf).is_none());
+    }
+}
+
+/// Firmware indications only, never events carried on the Ethernet data channel.
+pub fn link_down(b: &[u8]) -> bool {
+    if b.len() < 12 || b[5] & 15 != 1 || b[7] < 12 {
+        return false;
+    }
+    let off = b[7] as usize;
+    if off + 4 > b.len() {
+        return false;
+    }
+    let p = off + 4 + 4 * b[off + 3] as usize;
+    p + 36 <= b.len()
+        && b[p + 12..p + 14] == [0x88, 0x6c]
+        && b[p + 28..p + 32] == 16u32.to_be_bytes()
+        && b[p + 27] & 1 == 0
+}
+#[test]
+#[cfg(test)]
+fn loss_event() {
+    let mut b = [0; 54];
+    b[5] = 1;
+    b[7] = 12;
+    b[28..30].copy_from_slice(&[0x88, 0x6c]);
+    b[47] = 16;
+    assert!(link_down(&b));
+    for i in 0..52 {
+        assert!(!link_down(&b[..i]))
+    }
+    b[43] = 1;
+    assert!(!link_down(&b));
+    b[43] = 0;
+    b[5] = 2;
+    assert!(!link_down(&b));
+}

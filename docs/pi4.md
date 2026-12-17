@@ -227,7 +227,7 @@ including readback, MAC and clmload_status=0. No association in wifiprobe.
 
 ### Wi-Fi join bench test (private firmware build only)
 
-wifijoin is a transient association test, not a persistent interface.
+wifijoin starts the Wi-Fi interface (supersedes the transient join test).
 The lab profile targets at-lab1 (CZ, WPA2 PSK AES). Wait for PMK ready,
 then supply 64 hexadecimal digits representing the derived PMK and LF
 over trusted physical UART without echo. Never put this credential in
@@ -236,5 +236,16 @@ in RAM through bsh, devinit and IPC; this is not secure storage or
 a guarantee of complete memory erasure. The command dispatches
 asynchronously; require wifid: WPA2 keyed, not just a shell prompt.
 Two joins on Pi 4 reported AUTH/ASSOC/LINK status 0 and PSK_SUP 6.
-After one second the probe powers the radio down. No IP, DHCP or data
-path yet. ecprobe on the same image returned 8/8 WKC=1 AL=1.
+Current build: wifid on CPU3 stays up after PSK_SUP and shares an Ethernet
+link pool with a separate netd (mode 4, CPU1). No GENET ownership.
+The supervisor reaps the pair on failure. The firmware remains local;
+repeat wifijoin after reboot. Credentials are not persisted.
+
+SDPCM channel 2 / BCDC v2, polled F2 FIFO, one outstanding packet.
+netd requests an IPv4 /24 lease by DHCP and answers local ARP and ICMP
+Echo only. No Wi-Fi UDP sockets, routing or general subnet support yet.
+Five attempts per DHCP phase; reacquires at 90% rather than T1/T2 renewal.
+A firmware LINK-down indication starts up to three reassociation attempts
+using the firmware supplicant, followed by fresh DHCP. Loss detection
+without a firmware indication and real AP interruption are unverified.
+This is bench support, not a production or RT transport.

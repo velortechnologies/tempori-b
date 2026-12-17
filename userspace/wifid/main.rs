@@ -241,6 +241,7 @@ fn probe(_pmk: Option<&[u8; 32]>) -> R<()> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     let mut pmk = [0u8; 32];
+    PEER.store(unsafe { args.add(1).read_unaligned() }, Relaxed);
     let join = unsafe { args.read_unaligned() } == 1;
     if join {
         for b in pmk.chunks_mut(8) {
@@ -271,3 +272,5 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
 fn panic(_: &core::panic::PanicInfo) -> ! {
     exit(224)
 }
+
+static PEER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);

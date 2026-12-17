@@ -234,7 +234,7 @@ pub extern "C" fn _start() -> ! {
     let mut used = 25usize;
     let mut key = [0u64; 4];
     let mut k = 65usize;
-    let mut wifi = None;
+    let mut wifi: Option<(Pid, Pid)> = None;
     loop {
         let cmd = bootctl::next().unwrap();
         if cmd >> 63 != 0 {
@@ -257,8 +257,11 @@ pub extern "C" fn _start() -> ! {
                 devices.stop_net();
                 continue;
             }
-            if wifi == Some(p) {
-                wifi = None
+            if let Some((w, s)) = wifi
+                && (p == w || p == s)
+            {
+                wifi = None;
+                drain(if p == s { w } else { s });
             }
             if devices.ec.is_some_and(|(_, pid)| pid == p) {
                 devices.ec = None
@@ -291,8 +294,25 @@ pub extern "C" fn _start() -> ! {
             47 if k == 64 => {
                 k = 65;
                 let res = (|| -> Result<(), u64> {
-                    let pid = launch(3, b"/sbin/wifid", 1)?;
+                    let s = launch(1, b"/sbin/netd", 4)?;
+                    let pid = match (Launch {
+                        cpu: 3,
+                        priority: 12,
+                        policy: Policy::Fifo,
+                        held: true,
+                        peer: Some(s),
+                    })
+                    .spawn(b"/sbin/wifid", 1)
+                    {
+                        Ok(p) => p,
+                        Err(e) => {
+                            drain(s);
+                            return Err(e);
+                        }
+                    };
                     if let Err(e) = grant(pid, Device::Wifi)
+                        .and_then(|_| send(s, pid))
+                        .and_then(|_| resume(s))
                         .and_then(|_| resume(pid).map(|_| ()))
                         .and_then(|_| {
                             for &v in &key {
@@ -302,9 +322,10 @@ pub extern "C" fn _start() -> ! {
                         })
                     {
                         drain(pid);
+                        drain(s);
                         return Err(e);
                     }
-                    wifi = Some(pid);
+                    wifi = Some((pid, s));
                     Ok(())
                 })();
                 for v in &mut key {

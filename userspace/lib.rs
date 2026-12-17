@@ -43,3 +43,7 @@ mod fixed;
 #[cfg(test)]
 #[path="ethercatd/cycle.rs"]
 mod cycle;
+
+#[cfg(test)]
+#[path="netd/dhcp.rs"]
+mod dhcp;

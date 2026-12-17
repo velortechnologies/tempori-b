@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
+mod dhcp;
 mod ether;
+mod wireless;
 use tempori::{
     dynamic::*,
     exit,
@@ -15,6 +17,9 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     let mode = unsafe { args.read_unaligned() };
     let test = mode == 1;
     let peer = recv(0, u64::MAX).unwrap();
+    if mode == 4 {
+        exit(wireless::run(peer).err().unwrap_or(0))
+    }
     let app = recv(0, u64::MAX).unwrap();
     if test {
         assert_eq!(wait_any([None, None], 0, Interrupt::Virtio, 0), Err(8));

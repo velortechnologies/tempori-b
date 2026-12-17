@@ -68,6 +68,15 @@ pub(super) fn dispatch(
     mac: Mac,
     f: &[u8],
     out: &mut [u8],
+    deliver: impl FnMut([u8; 4], u16, &[u8]),
+) -> usize {
+    local(IP, mac, f, out, deliver)
+}
+pub(crate) fn local(
+    ip: [u8; 4],
+    mac: Mac,
+    f: &[u8],
+    out: &mut [u8],
     mut deliver: impl FnMut([u8; 4], u16, &[u8]),
 ) -> usize {
     if !(42..=1514).contains(&f.len()) || f[..6] != mac {
@@ -87,16 +96,19 @@ pub(super) fn dispatch(
         || h[8] == 0
         || !matches!(h[9], 1 | 17)
         || u16::from_be_bytes([h[6], h[7]]) & !0x4000 != 0
-        || h[16..20] != IP
-        || h[12..15] != IP[..3]
+        || h[16..20] != ip
+        || h[12..15] != ip[..3]
         || matches!(h[15], 0 | 255)
-        || h[12..16] == IP
+        || h[12..16] == ip
         || checksum(h) != 0
     {
         return 0;
     }
     let msg = &f[34..end];
     if h[9] == 17 {
+        if ip != IP {
+            return 0;
+        }
         let addr = [h[12], h[13], h[14], h[15]];
         let Some(req) = udp::parse(addr, msg) else {
             return 0;
@@ -129,9 +141,10 @@ pub(super) fn dispatch(
     out[..6].copy_from_slice(&peer);
     out[6..12].copy_from_slice(&mac);
     out[12..14].copy_from_slice(&[8, 0]);
+    let local_ip = ip;
     let ip = &mut out[14..34];
     ip[..12].copy_from_slice(&[0x45, 0, h[2], h[3], 0, 0, 0x40, 0, 64, h[9], 0, 0]);
-    ip[12..16].copy_from_slice(&IP);
+    ip[12..16].copy_from_slice(&local_ip);
     ip[16..20].copy_from_slice(&h[12..16]);
     let c = checksum(ip);
     ip[10..12].copy_from_slice(&c.to_be_bytes());
