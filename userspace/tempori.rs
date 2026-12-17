@@ -389,3 +389,16 @@ pub mod socket;
 
 #[path = "bare.rs"]
 pub mod bare;
+
+pub mod bootctl {
+    use super::caps::invoke;
+    pub fn request(cmd: u64) -> i64 {
+        super::call(124, cmd, 0, 0, 0, 0)
+    }
+    pub fn next() -> Result<u64, u64> {
+        invoke(124, 0, 0, 0)
+    }
+    pub fn reply(value: u64) -> Result<u64, u64> {
+        invoke(125, value, 0, 0)
+    }
+}

@@ -46,12 +46,20 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     let before = inspect::irq(cpu as u64, 48).unwrap().count;
     let stack = launch(1, None, b"/sbin/netd", test);
     let nic = launch(cpu, Some(stack), DRIVER, test);
-    let app=launch(1,Some(stack),b"/sbin/udpd",test);
+    let app = launch(1, Some(stack), b"/sbin/udpd", test);
     driver::grant(nic, Device::Virtio0).unwrap();
     assert!(driver::grant(stack, Device::Virtio0) == Err(2));
     send(stack, nic).unwrap();
+    if test != 0 {
+        // Held recipient: full mailbox must not leave a stray SHM grant.
+        let page = tempori::shm::create(1).unwrap();
+        let access = tempori::shm::Access::Read;
+        assert_eq!(page.send_to(stack, access), Err(2));
+        page.grant(stack, access).unwrap();
+        page.close().unwrap();
+    }
     resume(stack).unwrap();
-    send_until(stack,app,now()+2_000_000_000).unwrap();
+    send_until(stack, app, now() + 2_000_000_000).unwrap();
     resume(app).unwrap();
     resume(nic).unwrap();
     finish(
@@ -64,7 +72,7 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         },
     );
     kill(app).unwrap();
-    finish(app,KILLED,now()+2_000_000_000);
+    finish(app, KILLED, now() + 2_000_000_000);
     signal(stack, 1).unwrap();
     finish(stack, 0, now() + 2_000_000_000);
     assert!(inspect::irq(cpu as u64, 48).unwrap().count > before);

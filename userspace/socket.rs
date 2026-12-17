@@ -90,7 +90,12 @@ impl UdpSocket {
             return Err(8);
         }
         let n = self.tx.put(data, to.1)?;
-        send(self.stack, 1)?;
+        // This lane carries only TX-ready. A pending notification also
+        // covers a subsequent publication consumed after the first slot.
+        match send(self.stack, 1) {
+            Ok(_) | Err(2) => (),
+            Err(e) => return Err(e),
+        }
         Ok(n)
     }
     /// Absolute monotonic ns. Too-small buffer consumes the datagram.

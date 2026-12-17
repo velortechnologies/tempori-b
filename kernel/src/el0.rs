@@ -135,6 +135,10 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
         (native::GATE, 5) => write(ctx.slot, regs[0], regs[1]),
         (native::GATE, 6) => return if regs[0] == 0 { 1 } else { 3 },
         #[cfg(feature = "smp")]
+        (native::GATE, 124) if ctx.child && ctx.server.is_some() && regs[0] < 255 => {
+            crate::secondary::dynamic::console::rpc(regs[0])
+        }
+        #[cfg(feature = "smp")]
         (native::GATE, 123) if ctx.can_manage_bare => {
             let mut path = [0; 256];
             let n = if regs[1] == 1 {
@@ -302,7 +306,28 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
         cwd: Cell::default(),
         sdk_path: Cell::new([0; 256]),
     };
+    #[cfg(feature = "smp")]
+    let unified =
+        crate::secondary::dynamic::console::ENABLE.load(core::sync::atomic::Ordering::Acquire) != 0;
+    #[cfg(feature = "smp")]
+    if unified {
+        crate::secondary::release_jobs();
+        if crate::secondary::dynamic::console::rpc(1) != 0 {
+            uart::puts("unified: service startup failed; recovery shell\n");
+        }
+    }
     let status = unsafe { launch(&ctx, entry, mmu::default_kernel_ttbr0()) };
+    #[cfg(feature = "smp")]
+    if unified && !crate::secondary::dynamic::console::finish() {
+        uart::puts("unified: incomplete shutdown\n");
+        return;
+    }
+    #[cfg(feature = "smp")]
+    let before = if unified {
+        crate::ram::initial()
+    } else {
+        before
+    };
     drop(space);
     drop(server);
     #[cfg(feature = "smp")]

@@ -545,6 +545,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                                 | b"user=bird"
                                 | b"user=dynamic"
                                 | b"user=drivers"
+                                | b"user=unified"
                                 | b"user=net"
                                 | b"user=nettest"
                                 | b"user=aspace"
@@ -573,14 +574,14 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                     for token in bootargs.split(|b| b.is_ascii_whitespace() || *b == 0) {
                         let program = match token {
                             b"user=init" => Some(_image),
-                            b"user=bsh" => _fs.read(b"/bin/bsh").ok(),
+                            b"user=bsh" | b"user=unified" => _fs.read(b"/bin/bsh").ok(),
                             _ => continue,
                         };
                         if let Some(elf) = program {
                             el0::run(
                                 elf,
                                 _fs,
-                                if token == b"user=bsh" {
+                                if token == b"user=bsh" || token == b"user=unified" {
                                     b"bsh"
                                 } else {
                                     b"init"

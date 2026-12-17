@@ -12,7 +12,8 @@ use tempori::{
 };
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start(args: *const u64) -> ! {
-    let test = unsafe { args.read_unaligned() } != 0;
+    let mode = unsafe { args.read_unaligned() };
+    let test = mode == 1;
     let peer = recv(0, u64::MAX).unwrap();
     let app = recv(0, u64::MAX).unwrap();
     if test {
@@ -38,6 +39,9 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     let n = iface.request(frame(0));
     link.push(true, 0, n).unwrap();
     send(peer, 1).unwrap();
+    if mode == 3 {
+        send(0, 1).unwrap();
+    }
     let mut replies = 0;
     loop {
         let bits = wait_any([Some(peer), Some(app)], 0, Interrupt::None, u64::MAX).unwrap();
@@ -73,7 +77,9 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
                 let _ = endpoint.deliver((ip, port), body);
             });
             if iface.gateway != prev {
-                write(b"netd: gateway ARP learned\n");
+                if mode != 3 {
+                    write(b"netd: gateway ARP learned\n");
+                }
                 signal(peer, 2).unwrap()
             }
             (id, size)

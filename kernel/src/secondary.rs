@@ -503,7 +503,8 @@ pub unsafe fn prepare_jobs(
     user: Option<&[u8]>,
     fs: &kernel::ramfs::RamFs<'_>,
 ) {
-    let net = matches!(user, Some(b"user=net" | b"user=nettest"));
+    let unified = user == Some(b"user=unified");
+    let net = unified || matches!(user, Some(b"user=net" | b"user=nettest"));
     let drivers = user == Some(b"user=drivers");
     let device_profile = boot
         .split(|b| b.is_ascii_whitespace() || *b == 0)
@@ -519,7 +520,10 @@ pub unsafe fn prepare_jobs(
             .split(|b| b.is_ascii_whitespace() || *b == 0)
             .find_map(|s| s.strip_prefix(b"dynroot="))
             .unwrap_or(b"/sbin/dyninit");
-        let root = if net {
+        let root = if unified {
+            dynamic::console::ENABLE.store(1, Release);
+            &b"/sbin/init"[..]
+        } else if net {
             &b"/sbin/netinit"[..]
         } else if drivers {
             &b"/sbin/drvinit"[..]

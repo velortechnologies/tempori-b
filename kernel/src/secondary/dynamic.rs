@@ -14,6 +14,7 @@ use kernel::{
     runqueue::{EDF, IDLE, N, RR, Ready, inherit},
 };
 mod bare_client;
+pub(crate) mod console;
 pub(crate) mod driver;
 mod inspect;
 mod shm;
@@ -117,6 +118,7 @@ unsafe extern "C" {
 }
 #[derive(Clone, Copy)]
 enum Block {
+    Console,
     Any([u64; 4]),
     Virtio,
     Irq,
@@ -423,6 +425,7 @@ fn wait_any(i: usize, spec: [u64; 4], deadline: u64) -> Result<u64, u64> {
 }
 fn ready(i: usize, b: Block) -> bool {
     match b {
+        Block::Console => console::ready(),
         Block::Any(spec) => events(i, spec) != 0,
         Block::Virtio => virtio::pending(),
         Block::Irq => driver::ready(),
@@ -806,6 +809,8 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             Ok(0)
         }
         82 => Ok(sched::cpu_id() as u64),
+        124 | 125 => console::service(i, op, a),
+        116 | 117 if console::ENABLE.load(Acquire) != 0 => Err(8),
         116 | 117 => bare_client::call(i, op, a, b),
         118 => wait_any(i, [a, b, c, d], e),
         83..=89 | 119 => shm::call(i, op, a, b, c),

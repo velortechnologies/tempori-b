@@ -85,7 +85,11 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     pool.send_to(peer, ReadWrite).unwrap();
     assert_eq!(recv(peer, u64::MAX), Ok(1));
     transmit(&t, &mut tx, &link, 0);
-    write(b"virtio-netd: link up, IRQ48\n");
+    if mode == 3 {
+        send(0, 1).unwrap();
+    } else {
+        write(b"virtio-netd: link up, IRQ48\n");
+    }
     loop {
         if tempori::process::poll_signal(2).is_ok() {
             send(peer, 3).unwrap();

@@ -86,6 +86,69 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         }
         return;
     }
+    if cmd == b"ps" {
+        let mut d = [0u8; 20];
+        for (i, name) in [
+            b"init" as &[u8],
+            b"procd",
+            b"netd",
+            b"virtio-netd",
+            b"udpd",
+            b"beacon",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut pid = tempori::bootctl::request(16 + i as u64);
+            if pid == -1 {
+                continue;
+            }
+            if pid < 0 {
+                write(b"ps: unavailable\r\n");
+                return;
+            }
+            let mut n = 20;
+            loop {
+                n -= 1;
+                d[n] = b'0' + (pid % 10) as u8;
+                pid /= 10;
+                if pid == 0 {
+                    break;
+                }
+            }
+            write(&d[n..]);
+            write(b" ");
+            write(name);
+            write(b"\r\n");
+        }
+        write(b"boot:1 bsh\r\nboot:2 vfsd\r\n");
+        return;
+    }
+    if matches!(cmd, b"enable" | b"start" | b"restart") {
+        let k = match words.next() {
+            Some(b"net" | b"virtio-netd" | b"netd" | b"udpd") => 0,
+            Some(b"beacon") => 1,
+            _ => {
+                write(b"service: unknown\r\n");
+                return;
+            }
+        };
+        if words.next().is_some() {
+            write(b"service: one name required\r\n");
+            return;
+        }
+        let op = match cmd {
+            b"enable" => 2,
+            b"start" => 4,
+            _ => 6,
+        };
+        write(if tempori::bootctl::request(op + k) == 0 {
+            b"ok\r\n"
+        } else {
+            b"service: failed\r\n"
+        });
+        return;
+    }
     if cmd == b"unset" {
         let key = words.next().unwrap_or(b"");
         if words.next().is_some() {

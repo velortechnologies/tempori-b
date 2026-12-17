@@ -169,3 +169,6 @@ test-net:
     cargo test --locked -p kernel --lib
     cargo test --locked -p tempori --lib
     python3 scripts/net-smoke.py 4
+
+test-unified:
+    python3 scripts/unified-smoke.py

@@ -189,3 +189,5 @@ See [dynamic EL0](docs/dynamic.md), [native threads SDK](docs/threads.md), [shar
 [Ethernet II, ARP, IPv4 ICMP/UDP Echo and the EL0 VirtIO Net driver](docs/network.md): `./run smp=3 user=net`.
 
 [Boot VFS and sysfs](docs/vfs.md) · [Bare SDK and boot links](docs/bare.md)
+
+[Unified boot and service control](docs/unified.md): `./run smp=3 user=unified` · [IPC v2](docs/dynamic.md)
