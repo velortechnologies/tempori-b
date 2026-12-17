@@ -178,6 +178,16 @@ test-usb-qemu:
 qemu-zero2w-usb:
     python3 scripts/qemu-zero2w-usb.py run
 
+# QEMU virt + qemu-xhci + usb-storage topology probe (paused). Profile B — docs/usb.md.
+# Env: USB_HUB=1, USB_IMAGE=…, USB_RW=1, QEMU_AARCH64.
+test-usb-virt:
+    python3 scripts/qemu-virt-xhci-usb.py probe
+
+# Interactive QEMU monitor for virt xHCI USB stand-in (paused; topology only).
+# Guest boot with the same devices: USB_XHCI=1 ./run  (or --usb-xhci).
+boot-usb-virt:
+    python3 scripts/qemu-virt-xhci-usb.py run
+
 # Build RTOS_BOARD=rpi-zero2w → target/zero2w-kernel.img and boot on QEMU raspi3ap.
 boot-zero2w:
     python3 scripts/qemu-zero2w-boot.py run
