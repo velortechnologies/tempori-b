@@ -53,8 +53,10 @@ just test-usb-virt              # topology probe (paused; info usb → MSD)
 USB_HUB=1 just test-usb-virt    # storage behind usb-hub
 just test-usb-e2e               # virt + DWC2 probes + break-check + BOT markers
 just boot-usb-virt              # interactive monitor (paused)
-USB_XHCI=1 ./run                # guest boot with qemu-xhci + usb-storage
-# or: USB_XHCI=1 python3 scripts/qemu-boot.py
+USB_XHCI=1 ./run smp=2 user=usb   # usbinit grants Usb0; usbd xHCI Run/Stop
+just test-usb-xhci-ops            # greps usbd: xhci caps + usbd: xhci run
+# or: USB_XHCI=1 python3 scripts/qemu-boot.py smp=2 user=usb
+# BOT READ(10) / TEMPORI-USB-SECTOR0 still TODO — Run bit ≠ storage OK.
 # or: ./run --usb-xhci
 ```
 

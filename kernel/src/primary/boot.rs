@@ -393,6 +393,7 @@ pub(super) fn prepare_jobs(
                     | b"user=bird"
                     | b"user=dynamic"
                     | b"user=drivers"
+                    | b"user=usb"
                     | b"user=devfs"
                     | b"user=unified"
                     | b"user=net"

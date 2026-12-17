@@ -7,6 +7,7 @@ pub mod bot;
 pub mod hc;
 pub mod hub;
 pub mod vfs_names;
+pub mod xhci;
 
 pub use bot::{
     BotStatus, CBW_SIGNATURE, CSW_SIGNATURE, Cbw, Csw, READ10_OPCODE, SECTOR_SIZE, SECTOR0_MARK,
