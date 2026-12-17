@@ -33,7 +33,7 @@ pub fn rearm() {
     let periodic_next = now_c.wrapping_add(PERIOD_TICKS);
 
     // CPU0 benchmark modes still need housekeeping/diagnostic ticks.
-    let oneshot = cfg!(board = "qemu_virt")
+    let oneshot = cfg!(any(board = "qemu_virt", board = "rpi4"))
         && (sched::cpu_id() != 0 || kernel::kernel_boot_mode() == kernel::BootMode::Regular)
         && !sched::needs_quantum();
     let next_c = if let Some(d_ns) = sched::earliest_sleep_deadline_ns() {

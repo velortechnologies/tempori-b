@@ -5,10 +5,7 @@
 use core::arch::asm;
 use core::ptr::addr_of;
 
-use super::{
-    DTB_RAM_BASE, GIC_MMIO_SIZE, GICD_BASE, GICR_BASE, KERNEL_LINK_ADDR, PL011_BASE, PL011_SIZE,
-    RAM_IDENTITY_SIZE, UART_SLOT_SIZE,
-};
+use super::{DTB_RAM_BASE, GICD_BASE, PL011_BASE, RAM_IDENTITY_SIZE};
 
 /// [`TCR_EL1`] bit 23 — TTBR1_EL1 disabled so upper VA does not silently hit an empty TTBR1.
 pub const TCR_EL1_EPD1_TTBR1_DISABLED: u64 = 1 << 23;
@@ -161,6 +158,10 @@ fn classify_l3_page(
     if pages_overlap(page, dstart, stack_top) {
         return pte_l3_page(page, ATTR_NORMAL, AP_RW_EL1, 1, uxn);
     }
+    #[cfg(board = "rpi4")]
+    if page == 0 {
+        return pte_l3_page(0, ATTR_NORMAL, AP_RW_EL1, 1, 1);
+    }
     if pages_overlap(page, DTB_RAM_BASE, tboot) {
         return pte_l3_page(page, ATTR_NORMAL, AP_RO_EL1, 1, uxn);
     }
@@ -209,19 +210,19 @@ pub unsafe fn init_identity_el1() {
     l2_r.fill(0);
     l3.fill(0);
 
-    l1_tbl[0] = pte_l1_table(l2_mmio as u64);
-    l1_tbl[1] = pte_l1_table(l2_ram as u64);
+    l1_tbl[(GICD_BASE >> 30) as usize] = pte_l1_table(l2_mmio as u64);
+    l1_tbl[(DTB_RAM_BASE >> 30) as usize] = pte_l1_table(l2_ram as u64);
 
     let gic_block = (GICD_BASE >> 21) << 21;
     let uart_block = (PL011_BASE >> 21) << 21;
-    let gic_ix = (gic_block >> 21) as usize;
-    let uart_ix = (uart_block >> 21) as usize;
+    let gic_ix = (gic_block >> 21) as usize & 511;
+    let uart_ix = (uart_block >> 21) as usize & 511;
     /*
      * Device memory still needs a writable AP encoding on some EL1 stage-1 paths (QEMU `virt`
      * PL011/GIC stores faulted with `AP_RO` in bring-up — the Throne cares about working MMIO).
      */
     l2_m[gic_ix] = pte_l2_block(gic_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
-    #[cfg(feature = "smp")]
+    #[cfg(all(feature = "smp", board = "qemu_virt"))]
     {
         l2_m[0xa000000 >> 21] = pte_l2_block(0xa000000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
     }
@@ -250,17 +251,9 @@ pub unsafe fn init_identity_el1() {
     }
     unsafe {
         DEFAULT_KERNEL_TTBR0 = ttbr;
+        #[cfg(board = "rpi4")]
+        asm!("dc cvac, {}", "dsb sy", in(reg)addr_of!(DEFAULT_KERNEL_TTBR0),options(nostack));
     }
-
-    let _ = (
-        KERNEL_LINK_ADDR,
-        PL011_BASE,
-        PL011_SIZE,
-        GICD_BASE,
-        GIC_MMIO_SIZE,
-        UART_SLOT_SIZE,
-        GICR_BASE,
-    );
 }
 
 /// After [`init_identity_el1`]: default root (PA of L1) for kernel-only tasks and `ttbr0_root == 0`.
@@ -379,7 +372,7 @@ pub unsafe fn configure_ram(bytes: u64) {
                 table = alloc_pt_page().expect("L2") as *mut u64;
                 table.write_bytes(0, 512);
                 dsb_ishst();
-                root.add(1 + (i / 512) as usize)
+                root.add((DTB_RAM_BASE >> 30) as usize + (i / 512) as usize)
                     .write_volatile(pte_l1_table(table as u64));
             }
             let pa = DTB_RAM_BASE + i * BLOCK;

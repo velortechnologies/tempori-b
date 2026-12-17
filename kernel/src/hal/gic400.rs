@@ -97,3 +97,16 @@ pub fn eoir1(id: u32) {
 
 #[inline]
 pub fn dir(_id: u32) {}
+
+#[cfg(board = "rpi4")]
+pub const MAIL_SGI: u32 = 1;
+#[cfg(board = "rpi4")]
+pub fn enable_mail() {
+    mmio::write32(GICD_ISENABLER0, 1 << MAIL_SGI);
+}
+#[cfg(board = "rpi4")]
+pub fn send_mail(cpu: usize) {
+    assert!(cpu < 4);
+    unsafe { asm!("dsb ishst", options(nostack)) };
+    mmio::write32(GICD_BASE + 0xf00, (1u32 << (16 + cpu)) | MAIL_SGI);
+}

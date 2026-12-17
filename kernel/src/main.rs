@@ -11,7 +11,7 @@ mod asm;
 #[cfg(all(board = "odroid_n2", feature = "smp"))]
 #[path = "hal/odroid_n2/smp.rs"]
 mod board_smp;
-#[cfg(board = "qemu_virt")]
+#[cfg(any(board = "qemu_virt", board = "rpi4"))]
 mod el0;
 #[cfg(feature = "rt-bench")]
 mod hard_realtime;
@@ -20,10 +20,10 @@ mod intr_count;
 mod irq_latency;
 mod logging;
 mod native;
-#[cfg(board = "qemu_virt")]
+#[cfg(any(board = "qemu_virt", board = "rpi4"))]
 mod ram;
 mod sched;
-#[cfg(all(board = "qemu_virt", feature = "smp"))]
+#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
 mod secondary;
 #[cfg(board = "qemu_virt")]
 mod smp;
@@ -89,49 +89,52 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 #[unsafe(no_mangle)]
 pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
     unsafe { sched::clear_irq_switch_request() };
-    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
     let irq_start = secondary::stats::ticks();
     let iar = kernel::bsp::gic::iar1();
-    let id = iar & 0x00FF_FFFF;
+    #[cfg(board = "rpi4")]
+    let id = iar & 1023;
+    #[cfg(not(board = "rpi4"))]
+    let id = iar & 0xffffff;
     #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    let device_irq = id == kernel::bsp::gic::uart1::IRQ || id == kernel::bsp::gic::virtio0::IRQ;
+    #[cfg(all(board = "rpi4", feature = "smp"))]
+    let device_irq = false;
+    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
     let _irq = secondary::stats::Interrupt::start(irq_start, id);
     if id == 1023 {
         unsafe { sched::clear_irq_switch_request() };
         return;
     }
-    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(board = "qemu_virt")]
     if id == kernel::bsp::gic::virtio0::IRQ {
         secondary::dynamic::virtio::interrupt();
     }
-    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(board = "qemu_virt")]
     if id == kernel::bsp::gic::uart1::IRQ {
         secondary::dynamic::driver::interrupt();
     }
-    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
     if unsafe { (*_frame).spsr_el1 } & 15 == 0
-        && (id == PPI_ARCH_TIMER
-            || id == kernel::bsp::gic::MAIL_SGI
-            || id == kernel::bsp::gic::uart1::IRQ
-            || id == kernel::bsp::gic::virtio0::IRQ)
+        && (id == PPI_ARCH_TIMER || id == kernel::bsp::gic::MAIL_SGI || device_irq)
     {
         secondary::kill_on_irq(unsafe { &mut *_frame });
     }
-    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
     if secondary::dynamic::active()
-        && (id == PPI_ARCH_TIMER
-            || id == kernel::bsp::gic::MAIL_SGI
-            || id == kernel::bsp::gic::uart1::IRQ
-            || id == kernel::bsp::gic::virtio0::IRQ)
+        && (id == PPI_ARCH_TIMER || id == kernel::bsp::gic::MAIL_SGI || device_irq)
     {
         if id == PPI_ARCH_TIMER {
             secondary::dynamic::timer_irq()
         }
         unsafe { secondary::dynamic::dispatch(false) };
-        kernel::bsp::gic::eoir1(id);
+        kernel::bsp::gic::eoir1(iar);
         kernel::bsp::gic::dir(id);
         return;
     }
-    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
     if id == kernel::bsp::gic::MAIL_SGI {
         secondary::on_mail();
     }
@@ -157,7 +160,7 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
             } else {
                 crate::time::monotonic_ns()
             };
-        #[cfg(all(board = "qemu_virt", feature = "smp"))]
+        #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
         if unsafe { (*_frame).spsr_el1 } & 15 == 0 {
             secondary::note_user_tick();
         }
@@ -174,7 +177,7 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
             irq_latency::irq_finish_record(exit_pct);
         }
     }
-    kernel::bsp::gic::eoir1(id);
+    kernel::bsp::gic::eoir1(iar);
     kernel::bsp::gic::dir(id);
 }
 
@@ -276,7 +279,7 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
             }
             match (*frame).gpr[8] {
                 native::YIELD => {
-                    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+                    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
                     if secondary::dynamic::active() {
                         secondary::dynamic::dispatch(true);
                         return;
@@ -322,7 +325,7 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
                         irq_latency::irq_finish_record(exit_pct);
                     }
                 }
-                #[cfg(all(board = "qemu_virt", feature = "smp"))]
+                #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
                 native::mail::SEND
                 | native::mail::RECV
                 | native::mail::WAIT
@@ -360,7 +363,11 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
 }
 
 /// Stage-1B: deliberate user-window EL1 data abort in `mode=test-mmu-b` is skipped (`ELR+4`), not a kernel panic.
-#[cfg(all(board = "qemu_virt", target_os = "none", not(test)))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4"),
+    target_os = "none",
+    not(test)
+))]
 fn mmu_b_try_handle_user_data_abort(frame: *mut El1IrqFrame, esr: u64, ec: u64) -> bool {
     if kernel::kernel_boot_mode() != BootMode::TestMmuB {
         return false;
@@ -383,7 +390,11 @@ fn mmu_b_try_handle_user_data_abort(frame: *mut El1IrqFrame, esr: u64, ec: u64) 
     true
 }
 
-#[cfg(not(all(board = "qemu_virt", target_os = "none", not(test))))]
+#[cfg(not(all(
+    any(board = "qemu_virt", board = "rpi4"),
+    target_os = "none",
+    not(test)
+)))]
 const fn mmu_b_try_handle_user_data_abort(_frame: *mut El1IrqFrame, _esr: u64, _ec: u64) -> bool {
     false
 }
@@ -417,12 +428,12 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
             kernel::bsp::init_mmu_el1_identity();
         }
         kernel::bsp::uart::boot_init(dtb);
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
         unsafe {
             ram::init(dtb);
             ram::report();
         }
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
         kernel::bsp::uart::puts("temporis stage0: mmu-a: EL1 stage-1 MMU on (identity PA==VA)\n");
 
         let mut boot_buf = [0u8; 512];
@@ -432,24 +443,25 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
             kernel::bsp::uart::puts("bootargs: FDT read failed\n");
             &[]
         };
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
         let plan = kernel::topology::parse(bootargs).unwrap_or_else(|e| {
             kernel::bsp::uart::puts("smp: invalid topology: ");
             kernel::bsp::uart::puts(e);
             panic!("bad SMP configuration")
         });
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
         if bootargs
             .split(|b| b.is_ascii_whitespace() || *b == 0)
             .any(|s| s == b"mm=probe")
         {
             ram::probe();
         }
+        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
         #[cfg(board = "qemu_virt")]
         if plan.probe {
             smp::probe();
         }
-        #[cfg(all(board = "qemu_virt", not(feature = "smp")))]
+        #[cfg(all(any(board = "qemu_virt", board = "rpi4"), not(feature = "smp")))]
         if plan.count > 1 {
             kernel::bsp::uart::puts("smp: requires --features smp\n");
             panic!()
@@ -499,9 +511,9 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
 
         // Start secondary PEs before the synchronous shell blocks CPU0.
         // CPU0 keeps IRQs masked until its own scheduler is initialized.
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
         kernel::bsp::gic::init();
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
         if !plan.probe
             && bootargs
                 .split(|b| b.is_ascii_whitespace() || *b == 0)
@@ -570,7 +582,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
             kernel::bsp::uart::puts(NUCLEUS_PARATUS_ASCII);
             unsafe {
                 kernel::usermode1::probe_usermode1_from_dtb(dtb, |_image, _fs| {
-                    #[cfg(board = "qemu_virt")]
+                    #[cfg(any(board = "qemu_virt", board = "rpi4"))]
                     for token in bootargs.split(|b| b.is_ascii_whitespace() || *b == 0) {
                         let program = match token {
                             b"user=init" => Some(_image),
@@ -596,7 +608,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
             }
         }
 
-        #[cfg(not(board = "qemu_virt"))]
+        #[cfg(not(any(board = "qemu_virt", board = "rpi4")))]
         kernel::bsp::gic::init();
         #[cfg(any(board = "rpi4", board = "rpi5"))]
         kernel::bsp::gic::report_bringup_snapshot();
@@ -605,7 +617,11 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         if boot_mode == BootMode::TestScheduler {
             board_smp::start();
         }
-        #[cfg(all(board = "qemu_virt", target_os = "none", not(test)))]
+        #[cfg(all(
+            any(board = "qemu_virt", board = "rpi4"),
+            target_os = "none",
+            not(test)
+        ))]
         if boot_mode == BootMode::TestMmuB {
             kernel::bsp::uart::puts(
                 "temporis stage1: mmu-b: address spaces (see docs/stage-1b-aspace.md)\n",
@@ -618,7 +634,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
         arch_timer::uart_report_cntp_line(b"temporis stage0: arch-timer-post-rearm");
         logging::task_puts(kernel::ipc::TaskId::new(0).unwrap(), "ready\n");
         logging::enable_async_uart_queue();
-        #[cfg(all(board = "qemu_virt", feature = "smp"))]
+        #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
         secondary::release_jobs();
         unsafe {
             /* Kernel stack must use SP_EL1 for IRQ SPx vectors (offset 0x280). */
@@ -743,7 +759,7 @@ fn pi5_serial_probe_loop(dtb: *const u8) -> ! {
 /// Pi RT measurement modes: timer ticks must not be driven through idle `svc #26, x8=2` (PPI-only path).
 #[inline]
 fn omit_idle_timer_poll_for_pi_rt_measurement() -> bool {
-    if cfg!(all(board = "odroid_n2", feature = "smp")) {
+    if cfg!(board = "rpi4") || cfg!(all(board = "odroid_n2", feature = "smp")) {
         return true;
     }
     #[cfg(board = "rpi5")]
@@ -759,7 +775,7 @@ fn omit_idle_timer_poll_for_pi_rt_measurement() -> bool {
 /// Thread 0 body: drive scheduler ticks via `svc #26, x8=2` so we always have a real EL1 sync frame for `switch_context` (TCG may not deliver timer IRQ/ISTATUS reliably).
 /// Pi RT measurement modes (`kernel::pi_rt_measurement_boot`) omit these polls on **Pi 5** so timer work runs only through the PPI IRQ path; QEMU `virt` keeps them for TCG liveness.
 fn idle_thread_main() -> ! {
-    #[cfg(board = "qemu_virt")]
+    #[cfg(any(board = "qemu_virt", board = "rpi4"))]
     if kernel::kernel_boot_mode() == BootMode::Regular {
         loop {
             while logging::drain_uart_step() {}

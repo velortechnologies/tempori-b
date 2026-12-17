@@ -11,6 +11,12 @@ if [ -x "$tools/usr/bin/qemu-system-aarch64" ]; then
 fi
 export RTOS_BOARD=qemu-virt RTOS_KERNEL_RELEASE=1
 unset CARGO_TARGET_DIR
+pi4=false
+if [ "${1:-}" = --pi4-ramfs ]; then
+    shift
+    pi4=true
+    mkdir -p target
+fi
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd" "$tmp/udpd" "$tmp/bareio" "$tmp/bclient" "$tmp/broot" "$tmp/vfsd" "$tmp/barectl" "$tmp/bareignore" "$tmp/beacon"; rmdir "$tmp"' EXIT
 rustc --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes userspace/lib.rs -o "$tmp/libtempori.rlib"
@@ -33,6 +39,16 @@ for app in $apps; do
     rustc $extra --edition 2024 --target aarch64-unknown-none-softfloat -C panic=abort -C opt-level=z -C lto=fat \
     -C link-arg=-Tuserspace/init/init.ld -C link-arg=-zmax-page-size=4096 --extern tempori="$tmp/libtempori.rlib" userspace/"$src"/main.rs -o "$tmp/$app"
 done
+if "$pi4"; then
+PYTHONPATH=scripts python3 - "$tmp" <<'PY'
+from pathlib import Path
+import sys
+from usermode1_common import write_initrd_tar
+root=Path(sys.argv[1])
+write_initrd_tar("target/bird.tar",(root/"init").read_bytes(),root)
+PY
+exit 0
+fi
 export TEMPORI_BIN="$tmp"
 export TEMPORI_INIT="$tmp/init"
 if [ "$#" = 0 ]; then set -- smp=8 user=bsh; fi

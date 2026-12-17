@@ -11,3 +11,17 @@ pub const UART_FBRD: u32 = 3;
 pub mod gic;
 #[path = "../qemu_virt/uart.rs"]
 pub mod uart;
+
+pub const DTB_RAM_BASE: u64 = 0;
+pub const RAM_IDENTITY_SIZE: u64 = 32 << 20;
+static RAM_BYTES: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(RAM_IDENTITY_SIZE);
+pub fn ram_bytes() -> u64 {
+    RAM_BYTES.load(core::sync::atomic::Ordering::Acquire)
+}
+#[cfg(all(target_os = "none", not(test)))]
+#[path = "../qemu_virt/aspace.rs"]
+pub mod aspace;
+#[cfg(all(target_os = "none", not(test)))]
+#[path = "../qemu_virt/mmu.rs"]
+pub mod mmu;

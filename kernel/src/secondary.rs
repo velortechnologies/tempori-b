@@ -144,6 +144,7 @@ pe_start:
     b pe_rust
 "#,stride=const size_of::<Stacks>(),top=const core::mem::offset_of!(Stacks,boot)+16384);
 unsafe extern "C" {
+    #[cfg(board = "qemu_virt")]
     fn pe_start();
 }
 #[unsafe(no_mangle)]
@@ -180,7 +181,10 @@ extern "C" fn pe_rust(id: usize) -> ! {
             park()
         }
     }
+    #[cfg(board = "qemu_virt")]
     kernel::bsp::gic::init_local(id);
+    #[cfg(board = "rpi4")]
+    kernel::bsp::gic::init_local();
     if role == Role::Shared {
         kernel::bsp::gic::enable_mail();
     }
@@ -202,7 +206,43 @@ fn park() -> ! {
     }
 }
 
+#[cfg(board = "rpi4")]
+global_asm!(
+    r#"
+.section .text.pe,"ax"
+.balign 16
+.global pi4_pe
+pi4_pe:
+    msr daifset,#0xf
+    mrs x0,mpidr_el1
+    and x0,x0,#255
+    mrs x1,CurrentEL
+    cmp x1,#4
+    b.eq pe_start
+    mov x1,#0x80000000
+    msr hcr_el2,x1
+    mov x1,#3
+    msr cnthctl_el2,x1
+    msr cntvoff_el2,xzr
+    msr cptr_el2,xzr
+    mrs x1,sctlr_el1
+    bic x1,x1,#1
+    bic x1,x1,#4
+    msr sctlr_el1,x1
+    mov x1,#0x3c5
+    msr spsr_el2,x1
+    adr x1,pe_start
+    msr elr_el2,x1
+    eret
+"#
+);
+#[cfg(board = "rpi4")]
+unsafe extern "C" {
+    fn pi4_pe();
+}
 pub fn start(plan: &Plan) {
+    #[cfg(board = "rpi4")]
+    assert!(plan.count <= 4);
     for id in 1..plan.count {
         REPORTS[id].role.store(
             match plan.roles[id] {
@@ -213,7 +253,17 @@ pub fn start(plan: &Plan) {
             },
             Release,
         );
+        #[cfg(board = "rpi4")]
+        let status = unsafe {
+            // Firmware armstub waits in EL2 on the low-memory spin table.
+            let slot = (0xd8 + 8 * id) as *mut u64;
+            slot.write_volatile(pi4_pe as *const () as u64);
+            asm!("dc cvac, {}", "dsb sy","sev",in(reg)slot,options(nostack));
+            0u64
+        };
+        #[cfg(board = "qemu_virt")]
         let status: u64;
+        #[cfg(board = "qemu_virt")]
         unsafe {
             asm!("dsb sy","hvc #0",
     inlateout("x0") 0xc4000003u64=>status,
@@ -530,6 +580,12 @@ pub unsafe fn prepare_jobs(
         } else {
             root
         };
+        #[cfg(board = "rpi4")]
+        assert!(
+            !net && !drivers && !device_profile,
+            "virtual devices unavailable"
+        );
+        #[cfg(board = "qemu_virt")]
         if net {
             dynamic::driver::ENABLE.store(2, Release);
             dynamic::virtio::TEST.store((user == Some(b"user=nettest")) as u64, Release)
@@ -1212,7 +1268,10 @@ pub(crate) fn shell_metric(key: u64, cpu: u64) -> u64 {
         4 => stats::query(cpu, Some(kernel::bsp::PPI_ARCH_TIMER as u64))
             .map_or(u64::MAX, |row| row[2]),
         5 => dynamic::contexts(),
+        #[cfg(board = "qemu_virt")]
         6 => dynamic::driver::leases(),
+        #[cfg(board = "rpi4")]
+        6 => 0,
         7..=15 => bare::metric(key, id),
         _ => u64::MAX,
     }

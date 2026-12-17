@@ -47,7 +47,7 @@ pub fn ipc_user_recv(out: &mut Message, from: TaskId) -> Result<(), IpcError> {
     })
 }
 
-#[cfg(all(board = "qemu_virt", feature = "smp"))]
+#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
 pub mod mail {
     use super::invoke;
     use kernel::{ipc::IpcError, mail::Packet};

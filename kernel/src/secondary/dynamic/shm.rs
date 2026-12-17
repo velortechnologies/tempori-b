@@ -70,7 +70,11 @@ impl Object {
         for j in 0..N {
             self.remove(slot, j)
         }
-        if !virtio::quarantined(self.pa) {
+        #[cfg(board = "qemu_virt")]
+        let reclaim = !virtio::quarantined(self.pa);
+        #[cfg(board = "rpi4")]
+        let reclaim = true;
+        if reclaim {
             unsafe { ram::give(self.pa, self.pages) }
         }
         self.pa = 0;
@@ -136,9 +140,11 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
     if g.pid != pid || g.handle != a {
         return Err(8);
     }
+    #[cfg(board = "qemu_virt")]
     if matches!(op, 86 | 88) && virtio::pinned(a) {
         return Err(2);
     }
+    #[cfg(board = "qemu_virt")]
     if matches!(op, 84 | 119) && virtio::private_ring(a) {
         return Err(8);
     }
@@ -238,6 +244,7 @@ pub(super) fn process_usage(lock: &mut Guard, pid: u64) -> (u64, u64) {
 
 // Only a mapped owner's own full-generation handle may be pinned. Device
 // ring memory must be private; its descriptor table remains kernel-only.
+#[cfg(board = "qemu_virt")]
 pub(super) fn dma_owner(
     g: &mut Guard,
     pid: u64,

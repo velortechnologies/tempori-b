@@ -41,6 +41,12 @@ pub unsafe fn init(dtb: *const u8) {
     }
     let blob = unsafe { kernel::dtb_as_slice(dtb) }.expect("virt DTB");
     let info = kernel::virt_ram(blob).expect("unsupported virt memory map");
+    #[cfg(board = "rpi4")]
+    let info = {
+        let mut m = info;
+        m.bytes = m.bytes.min(128 << 20);
+        m
+    };
     let top = core::ptr::addr_of!(__stack_top) as usize;
     let end = BASE + info.bytes as usize;
     assert!(
@@ -57,8 +63,14 @@ pub unsafe fn init(dtb: *const u8) {
         for (a, b) in info.reserved {
             p.reserve(a, b)
         }
-        p.reserve(0x40a00000, 0x40a02000);
-        p.reserve(0x40c00000, 0x40c01000);
+        p.reserve(
+            kernel::phys::BASE as u64 + 0xa00000,
+            kernel::phys::BASE as u64 + 0xa02000,
+        );
+        p.reserve(
+            kernel::phys::BASE as u64 + 0xc00000,
+            kernel::phys::BASE as u64 + 0xc01000,
+        );
         p.available()
     });
     INITIAL.store(total, Release);

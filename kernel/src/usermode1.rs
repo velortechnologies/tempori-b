@@ -22,13 +22,13 @@ fn initrd_phys_range_ok(start: u64, end: u64) -> bool {
     if len == 0 || len > MAX_INITRD_BYTES {
         return false;
     }
-    #[cfg(board = "qemu_virt")]
+    #[cfg(any(board = "qemu_virt", board = "rpi4"))]
     {
         let b = crate::bsp::DTB_RAM_BASE;
         let hi = b.saturating_add(crate::bsp::ram_bytes());
         start >= b && end <= hi
     }
-    #[cfg(any(board = "rpi4", board = "odroid_n2"))]
+    #[cfg(board = "odroid_n2")]
     {
         // No ramdisk accepted until the board reserved-memory layout is validated.
         false

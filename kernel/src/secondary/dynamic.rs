@@ -15,15 +15,19 @@ use kernel::{
 };
 mod bare_client;
 pub(crate) mod console;
+#[cfg(board = "qemu_virt")]
 pub(crate) mod driver;
 mod inspect;
 mod shm;
 mod threads;
+#[cfg(board = "qemu_virt")]
 pub(crate) mod virtio;
 pub(crate) use threads::drain;
 pub(crate) fn release_shm(i: usize) {
+    #[cfg(board = "qemu_virt")]
     virtio::cleanup(i);
     shm::cleanup(i);
+    #[cfg(board = "qemu_virt")]
     driver::cleanup(i)
 }
 use threads::{group, leader};
@@ -120,7 +124,9 @@ unsafe extern "C" {
 enum Block {
     Console,
     Any([u64; 4]),
+    #[cfg(board = "qemu_virt")]
     Virtio,
+    #[cfg(board = "qemu_virt")]
     Irq,
     No,
     Signal(u64),
@@ -200,7 +206,10 @@ pub unsafe fn boot(fs: &kernel::ramfs::RamFs<'_>, root: &[u8]) {
     create(
         0,
         root,
+        #[cfg(board = "qemu_virt")]
         virtio::TEST.load(Acquire),
+        #[cfg(board = "rpi4")]
+        0,
         1,
         16,
         RR,
@@ -371,6 +380,8 @@ fn arm(when: u64) {
 // Level-triggered, non-consuming. Bits 4/5 denote peer closure.
 fn events(i: usize, spec: [u64; 4]) -> u64 {
     let [a, b, signals, irq] = spec;
+    #[cfg(board = "rpi4")]
+    let _ = irq;
     let mut mask = 0;
     for (n, p) in [a, b].into_iter().enumerate() {
         if p == NONE {
@@ -387,6 +398,7 @@ fn events(i: usize, spec: [u64; 4]) -> u64 {
     if DIR[i].signals.load(Acquire) & signals != 0 {
         mask |= 4
     }
+    #[cfg(board = "qemu_virt")]
     if (irq == 1 && virtio::pending()) || (irq == 2 && driver::ready()) {
         mask |= 8
     }
@@ -394,6 +406,9 @@ fn events(i: usize, spec: [u64; 4]) -> u64 {
 }
 fn wait_any(i: usize, spec: [u64; 4], deadline: u64) -> Result<u64, u64> {
     let [a, b, signals, irq] = spec;
+    if cfg!(board = "rpi4") && irq != 0 {
+        return Err(8);
+    }
     if (a == b && (a != NONE || signals == 0 && irq == 0)) || irq > 2 {
         return Err(3);
     }
@@ -404,6 +419,7 @@ fn wait_any(i: usize, spec: [u64; 4], deadline: u64) -> Result<u64, u64> {
                 channel(i, p)?;
             }
         }
+        #[cfg(board = "qemu_virt")]
         if irq != 0 {
             let expected = if irq == 1 {
                 kernel::driver_policy::VIRTIO
@@ -427,7 +443,9 @@ fn ready(i: usize, b: Block) -> bool {
     match b {
         Block::Console => console::ready(),
         Block::Any(spec) => events(i, spec) != 0,
+        #[cfg(board = "qemu_virt")]
         Block::Virtio => virtio::pending(),
+        #[cfg(board = "qemu_virt")]
         Block::Irq => driver::ready(),
         Block::No => true,
         Block::Signal(mask) => DIR[i].signals.load(Acquire) & mask != 0,
@@ -814,7 +832,9 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         116 | 117 => bare_client::call(i, op, a, b),
         118 => wait_any(i, [a, b, c, d], e),
         83..=89 | 119 => shm::call(i, op, a, b, c),
+        #[cfg(board = "qemu_virt")]
         109..=115 => virtio::call(i, op, a, b, c),
+        #[cfg(board = "qemu_virt")]
         100..=108 => driver::call(i, op, a, b),
         90..=98 => inspect::call(i, op, a, b, c),
         68 => Ok(TICK[sched::cpu_id()].load(Relaxed)),

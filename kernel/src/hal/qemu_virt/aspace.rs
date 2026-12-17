@@ -173,7 +173,7 @@ pub fn copy_to_user(src: &[u8], ttbr0_phys: u64, user_start: u64) -> Option<()> 
 /// # Safety
 /// After [`super::mmu::init_identity_el1`]; not concurrent with the scheduler (single-threaded boot call).
 pub unsafe fn mmu_b_smoke() {
-    const PA: u64 = 0x40c0_0000;
+    const PA: u64 = super::DTB_RAM_BASE + 0xc0_0000;
     unsafe {
         (PA as *mut u64).write_volatile(0x0000_55AA);
     }

@@ -1,5 +1,5 @@
 //! Bitmap of 4 KiB frames for the contiguous virt bank. Bit 1 is unavailable.
-pub const BASE: usize = 0x4000_0000;
+pub const BASE: usize = if cfg!(board = "rpi4") { 0 } else { 0x4000_0000 };
 pub const PAGE: usize = 4096;
 pub const MAX: usize = (3usize << 30) / PAGE;
 pub struct Pages {
@@ -93,7 +93,7 @@ mod tests {
     fn full_bank_and_holes() {
         let mut p = Pages::new();
         p.init(MAX * PAGE);
-        p.reserve((BASE - 50) as u64, (BASE + 1) as u64);
+        p.reserve(BASE.saturating_sub(50) as u64, (BASE + 1) as u64);
         p.reserve((BASE + 63 * PAGE + 1) as u64, (BASE + 65 * PAGE) as u64);
         p.reserve((BASE + 64 * PAGE) as u64, (BASE + 65 * PAGE) as u64);
         assert_eq!(p.available(), MAX - 3);
@@ -103,7 +103,7 @@ mod tests {
         assert_eq!(p.take(1), None);
         p.give(BASE + PAGE, 62);
         p.give(BASE + 65 * PAGE, MAX - 65);
-        assert_eq!(p.take(1), Some(0x1_0000_0000 - PAGE));
+        assert_eq!(p.take(1), Some(BASE + (MAX - 1) * PAGE));
     }
     #[test]
     fn fragmented_odd_bank() {

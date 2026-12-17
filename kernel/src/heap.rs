@@ -9,7 +9,7 @@ static HEAP: KernelHeap = KernelHeap;
 // no logging, recursive allocation or locks in either operation.
 unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
         if l.size() > 1024 {
             if l.align() > 4096 {
                 return core::ptr::null_mut();
@@ -17,14 +17,14 @@ unsafe impl GlobalAlloc for KernelHeap {
             return crate::ram::take(l.size().div_ceil(4096)).unwrap_or(0) as *mut u8;
         }
         let p = RAM.alloc(crate::sched::cpu_id(), l);
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
         if p.is_null() && l.align() <= 4096 {
             return crate::ram::take(1).unwrap_or(0) as *mut u8;
         }
         p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
         if crate::ram::owns(p as usize) {
             unsafe { crate::ram::give(p as usize, l.size().div_ceil(4096)) };
             return;
@@ -32,7 +32,7 @@ unsafe impl GlobalAlloc for KernelHeap {
         unsafe { RAM.free(p, l) }
     }
 }
-#[cfg(all(board = "qemu_virt", feature = "smp"))]
+#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
 pub fn smoke() {
     use alloc::{boxed::Box, vec::Vec};
     let cpu = crate::sched::cpu_id();

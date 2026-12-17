@@ -1409,7 +1409,7 @@ mod tests {
         }
         b.extend(st);
         b.extend(strings);
-        let info = virt_ram(&b).unwrap();
+        let info = parse_bank(&b, false).unwrap();
         assert_eq!(info.bytes, 128 << 20);
         assert_eq!(
             &info.reserved[..3],
@@ -1424,11 +1424,44 @@ mod tests {
             .position(|w| w == 0x08000000u64.to_be_bytes())
             .unwrap();
         b[at..at + 8].copy_from_slice(&(4u64 << 30).to_be_bytes());
-        assert!(virt_ram(&b).is_none());
+        assert!(parse_bank(&b, false).is_none());
         b[at..at + 8].copy_from_slice(&0x08000000u64.to_be_bytes());
         b[40..48].copy_from_slice(&u64::MAX.to_be_bytes());
-        assert!(virt_ram(&b).is_none());
-        assert!(virt_ram(&b[..b.len() - 1]).is_none());
+        assert!(parse_bank(&b, false).is_none());
+        assert!(parse_bank(&b[..b.len() - 1], false).is_none());
+    }
+    #[test]
+    fn bcm2711_low_bank() {
+        let (strings, o) = strings_block(&["#address-cells", "#size-cells", "reg"]);
+        let mut st = Vec::new();
+        push_begin(&mut st, "");
+        push_prop(&mut st, o[0], &2u32.to_be_bytes());
+        push_prop(&mut st, o[1], &1u32.to_be_bytes());
+        push_begin(&mut st, "memory@0");
+        push_prop(&mut st, o[2], &[0, 0, 0, 0, 0, 0, 0, 0, 0x30, 0, 0, 0]);
+        push_end(&mut st);
+        push_end(&mut st);
+        st.extend_from_slice(&FDT_END.to_be_bytes());
+        let mut b = Vec::new();
+        for v in [
+            FDT_MAGIC,
+            (56 + st.len() + strings.len()) as u32,
+            56,
+            56 + st.len() as u32,
+            40,
+            17,
+            16,
+            0,
+            strings.len() as u32,
+            st.len() as u32,
+        ] {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+        b.resize(56, 0);
+        b.extend(st);
+        b.extend(strings);
+        assert_eq!(parse_bank(&b, true).unwrap().bytes, 768 << 20);
+        assert!(parse_bank(&b, false).is_none());
     }
     fn minimal_dtb_chosen_initrd(start: u64, end: u64) -> Vec<u8> {
         let keys = ["linux,initrd-start", "linux,initrd-end"];
@@ -1502,10 +1535,15 @@ impl VirtRam {
     }
 }
 pub fn virt_ram(blob: &[u8]) -> Option<VirtRam> {
+    parse_bank(blob, cfg!(board = "rpi4"))
+}
+fn parse_bank(blob: &[u8], pi: bool) -> Option<VirtRam> {
     if be_u32(blob, 0)? != FDT_MAGIC || be_u32(blob, 4)? as usize != blob.len() {
         return None;
     }
     let l = fdt_layout(blob)?;
+
+    let bank = if pi { 0 } else { QEMU_VIRT_DTB_RAM_BASE };
     let mut ram = VirtRam {
         bytes: 0,
         reserved: [(0, 0); 64],
@@ -1561,7 +1599,7 @@ pub fn virt_ram(blob: &[u8]) -> Option<VirtRam> {
                 }
             }
             FDT_END_NODE => {
-                if ((mem && depth == 2) || (reserved && depth == 3)) && !reg {
+                if ((mem && depth == 2) || (!pi && reserved && depth == 3)) && !reg {
                     return None;
                 }
                 if depth == 2 {
@@ -1612,7 +1650,8 @@ pub fn virt_ram(blob: &[u8]) -> Option<VirtRam> {
                 }
                 if reserved && depth == 2 {
                     match key {
-                        b"#address-cells" | b"#size-cells" if be_u32(v, 0)? != 2 => return None,
+                        b"#address-cells" if be_u32(v, 0)? != ac => return None,
+                        b"#size-cells" if be_u32(v, 0)? != sc => return None,
                         b"ranges" if !v.is_empty() => return None,
                         _ => {}
                     }
@@ -1622,18 +1661,29 @@ pub fn virt_ram(blob: &[u8]) -> Option<VirtRam> {
                     return None;
                 }
                 if key == b"reg" && ((mem && depth == 2) || (reserved && depth == 3)) {
-                    if reg || len == 0 || len % 16 != 0 {
+                    let stride = if pi && sc == 1 { 12 } else { 16 };
+                    if reg || len == 0 || len % stride != 0 {
                         return None;
                     }
                     reg = true;
-                    for pair in v.chunks_exact(16) {
-                        let (a, n) = (be_u64(pair, 0)?, be_u64(pair, 8)?);
+                    for pair in v.chunks_exact(stride) {
+                        let (a, n) = (
+                            be_u64(pair, 0)?,
+                            if stride == 12 {
+                                be_u32(pair, 8)? as u64
+                            } else {
+                                be_u64(pair, 8)?
+                            },
+                        );
                         if n == 0 {
                             return None;
                         }
                         if mem {
+                            if pi && a >= 128 << 20 {
+                                continue;
+                            }
                             if ram.bytes != 0
-                                || a != QEMU_VIRT_DTB_RAM_BASE
+                                || a != bank
                                 || n < 16 << 20
                                 || n > 3 << 30
                                 || n % 4096 != 0
@@ -1649,15 +1699,11 @@ pub fn virt_ram(blob: &[u8]) -> Option<VirtRam> {
             }
             FDT_NOP => {}
             FDT_END => {
-                if depth != 0 || ac != 2 || sc != 2 || ram.bytes == 0 {
+                if depth != 0 || ac != 2 || (sc != 2 && !(pi && sc == 1)) || ram.bytes == 0 {
                     return None;
                 }
                 match (start, end) {
-                    (Some(a), Some(b))
-                        if a >= QEMU_VIRT_DTB_RAM_BASE
-                            && a < b
-                            && b <= QEMU_VIRT_DTB_RAM_BASE + ram.bytes =>
-                    {
+                    (Some(a), Some(b)) if a >= bank && a < b && b <= bank + ram.bytes => {
                         ram.reserve(a, b - a)?
                     }
                     (None, None) => {}
