@@ -6,7 +6,7 @@ use kernel::{
     driver_policy::{self as policy, FW, PAGE, UART},
 };
 pub(crate) static ENABLE: A = A::new(0);
-static OWNERS: [A; 3] = [const { A::new(NONE) }; 3];
+static OWNERS: [A; 4] = [const { A::new(NONE) }; 4];
 static UART_CPU: A = A::new(NONE);
 static PENDING: A = A::new(0);
 static SERIAL: A = A::new(0);

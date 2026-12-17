@@ -6,6 +6,9 @@ is Mass Storage (BOT + SCSI); class drivers later talk to `usbd` over IPC/SHM.
 Expose the block node via native **devfs** (`/bird/dev/…`) and useful state via
 **sysfs** (`/bird/sys/…`). See `docs/vfs.md`.
 
+Kernel/SDK lease for the controller: [`docs/usb-leases.md`](usb-leases.md)
+(`Device::Usb0`, DMA pool bind, catalogue, bus addresses).
+
 ## Smoke disk image
 
 ```sh

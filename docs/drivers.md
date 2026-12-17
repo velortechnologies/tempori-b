@@ -66,19 +66,21 @@ Reference: https://www.qemu.org/docs/master/specs/fw_cfg.html
 
 ## SVC 26 (x0 result / x1 error)
 
-100 grant(pid,device), 1 UART1 or 2 fw_cfg; 101 bind UART1 -> VA;
+100 grant(pid,device), 1 UART1, 2 fw_cfg, 3 Virtio0, 4 Usb0; 101 bind UART1 -> VA;
 102 unmask; 103 mask; 104 wait(absolute ns) -> event; 105 ack(event);
 106 alloc(pages) -> VA; 107 fw_signature(offset,len) -> bytes; 108 free.
+Usb0 ops 132–139: see [usb-leases](usb-leases.md).
 Errors 2 busy, 3 bad argument/stale, 5 device error, 6 timeout, 7 stopped,
 8 denied, 12 no frames. Inspect mapping kinds 5 MMIO and 6 DMA. Kernel
 does not accept an EL0-supplied physical address, IOVA or arbitrary IRQ.
 
-## Before USB / Ethernet
+## USB host lease
 
-Reuse the supervisor, MMIO/IRQ split and ownership model. Still needed:
-board discovery and resources, multiple windows/IRQs, host-controller
-reset and DMA quiesce, domain isolation or trusted submission, bus address
-translation, asynchronous rings, noncoherent synchronization where needed.
-The QEMU test transport is NOT a USB/Ethernet DMA API or an IOMMU.
+`Device::Usb0` reuses the exclusive grant model. Bind pins a private DMA
+pool and publishes catalogue + bus addresses; qemu-xhci MMIO/MSI and DWC2
+activation are staged. Details and gaps: [usb-leases](usb-leases.md).
+
+## Before Ethernet (VirtIO)
 
 For the separate opt-in VirtIO transport, DMA pool and split queues see [network](network.md).
+The fw_cfg test transport is NOT a USB/Ethernet DMA API or an IOMMU.
