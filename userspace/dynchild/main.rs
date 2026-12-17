@@ -12,6 +12,29 @@ unsafe extern "C" fn _start(args: *const u64) -> ! {
         exit(91)
     }
     match arg {
+        27 => {
+            use tempori::inspect::*;
+            if scheduler(1) != Err(8)
+                || irq(1, 30) != Err(8)
+                || thread_stats(0, 0) != Err(8)
+                || thread_stats(me, 0) != Err(3)
+            {
+                exit(221)
+            }
+            let t = thread_stats(me, me).unwrap();
+            if t.starts != 1 || t.yields != 0 || t.boosts != 0 {
+                exit(222)
+            }
+            let n = timer_irqs();
+            send(0, 27).unwrap();
+            while wait_signal(1, 0) != Ok(1) {
+                core::hint::spin_loop()
+            }
+            if timer_irqs() != n {
+                exit(223)
+            }
+            exit(27)
+        }
         26 => {
             use tempori::inspect::*;
             if process(me).unwrap().pid != me
@@ -47,7 +70,14 @@ unsafe extern "C" fn _start(args: *const u64) -> ! {
             if (got, hi, tls) != (me, me, me) {
                 exit(93)
             }
-            exit(if preemptions() > 0 { 3 } else { 94 })
+            let t = tempori::inspect::thread_stats(me, me).unwrap();
+            exit(
+                if preemptions() > 0 && t.preemptions > 0 && t.starts >= 2 && t.ready_ticks > 0 {
+                    3
+                } else {
+                    94
+                },
+            )
         }
         4 => {
             send(0, 1).unwrap();

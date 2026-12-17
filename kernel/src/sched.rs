@@ -499,6 +499,8 @@ pub unsafe fn on_timer_tick_with_now(now: u64) {
             (*local()).current = next;
         }
     }
+    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    account_static(cur, cur != 0);
 }
 
 unsafe fn pick_next_for_syscall(from: usize) -> usize {
@@ -520,6 +522,8 @@ pub unsafe fn yield_current(_frame: *mut El1IrqFrame) {
     if next != cur && try_request_switch(cur, next) {
         (*local()).current = next;
     }
+    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    account_static(cur, false);
 }
 
 /// Sleep until `deadline` (monotonic ns); thread sleeps, another runnable runs.
@@ -547,6 +551,8 @@ pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
     }
     (*local()).current = next;
     arch_timer::rearm();
+    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    account_static(cur, false);
 }
 
 #[unsafe(no_mangle)]
@@ -855,6 +861,7 @@ pub unsafe fn wait_mail(frame: *mut El1IrqFrame, source: Option<TaskId>, deadlin
 }
 #[cfg(all(board = "qemu_virt", feature = "smp"))]
 pub unsafe fn wake_mail() {
+    let cur = (*local()).current;
     let mut next = None;
     for i in 1..MAX_THREADS {
         let t = addr_of_mut!((*local()).threads[i]);
@@ -870,6 +877,7 @@ pub unsafe fn wake_mail() {
             (*local()).current = i;
         }
         arch_timer::rearm();
+        account_static(cur, false);
     }
 }
 
@@ -893,4 +901,22 @@ pub(crate) unsafe fn switch_dynamic(old: *mut u64, sp: u64, root: u64) {
         do_switch: 1,
     };
     fence(Ordering::SeqCst);
+}
+
+#[cfg(all(board = "qemu_virt", feature = "smp"))]
+unsafe fn account_static(old: usize, tick: bool) {
+    let l = &*local();
+    let (mut ready, mut blocked) = (0, 0);
+    for (i, t) in l.threads.iter().enumerate().skip(1) {
+        if i != l.current && t.saved_sp == 0 {
+            continue;
+        }
+        if t.is_runnable() {
+            ready += 1
+        } else {
+            blocked += 1
+        }
+    }
+    let switch = l.current != old;
+    crate::secondary::stats::static_point(l.current == 0, switch, tick && switch, ready, blocked)
 }

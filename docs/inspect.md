@@ -5,7 +5,7 @@ One record per transaction, **not** a frozen snapshot: priorities, states,
 memory counts and mappings can change between reads. No remote TCB access.
 Only supervisor thread 0 can enumerate processes via op 57, inspect other
 processes or read global memory. All threads can query system and their
-own group. No delegation yet. No scheduler accounting, IRQ or VFS changes.
+own group. No delegation yet. See [scheduler and IRQ statistics](accounting.md) for ops 96–98. No VFS changes.
 
 ```rust
 use tempori::{inspect, process};

@@ -222,3 +222,109 @@ impl Iterator for Mappings {
         }
     }
 }
+
+/// Live totals in architectural counter ticks. Includes the running interval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scheduler {
+    pub busy: u64,
+    pub idle: u64,
+    pub switches: u64,
+    pub preemptions: u64,
+    pub runnable: u64,
+    pub blocked: u64,
+    pub peak_runnable: u64,
+    pub sampled_at: u64,
+}
+pub fn scheduler(cpu: u64) -> Result<Scheduler, u64> {
+    let [
+        busy,
+        idle,
+        switches,
+        preemptions,
+        runnable,
+        blocked,
+        peak_runnable,
+        sampled_at,
+    ] = read(96, cpu, 0)?;
+    Ok(Scheduler {
+        busy,
+        idle,
+        switches,
+        preemptions,
+        runnable,
+        blocked,
+        peak_runnable,
+        sampled_at,
+    })
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Irq {
+    pub cpu: u64,
+    pub id: u64,
+    pub count: u64,
+    pub total_ticks: u64,
+    pub max_ticks: u64,
+    pub frequency: u64,
+    pub timer_id: u64,
+    pub ipi_id: u64,
+}
+/// GICv3: 1023 is the spurious acknowledgment bucket.
+pub fn irq(cpu: u64, id: u64) -> Result<Irq, u64> {
+    let [
+        cpu,
+        id,
+        count,
+        total_ticks,
+        max_ticks,
+        frequency,
+        timer_id,
+        ipi_id,
+    ] = read(97, cpu, id)?;
+    Ok(Irq {
+        cpu,
+        id,
+        count,
+        total_ticks,
+        max_ticks,
+        frequency,
+        timer_id,
+        ipi_id,
+    })
+}
+pub fn ticks_to_ns(ticks: u64, hz: u64) -> Option<u64> {
+    let ns = (u128::from(ticks) * 1_000_000_000).checked_div(u128::from(hz))?;
+    u64::try_from(ns).ok()
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadStats {
+    pub cpu_ticks: u64,
+    pub ready_ticks: u64,
+    pub starts: u64,
+    pub preemptions: u64,
+    pub yields: u64,
+    pub boosts: u64,
+    pub sampled_at: u64,
+    pub state: u64,
+}
+pub fn thread_stats(pid: Pid, tid: u64) -> Result<ThreadStats, u64> {
+    let [
+        cpu_ticks,
+        ready_ticks,
+        starts,
+        preemptions,
+        yields,
+        boosts,
+        sampled_at,
+        state,
+    ] = read(98, pid, tid)?;
+    Ok(ThreadStats {
+        cpu_ticks,
+        ready_ticks,
+        starts,
+        preemptions,
+        yields,
+        boosts,
+        sampled_at,
+        state,
+    })
+}

@@ -1,6 +1,7 @@
 //! Opt-in native supervisor. Only the owning PE touches its TCB, ready
 //! queue and switch data. The fixed directory contains publication records,
 //! not runnable threads. CPU0 and reserved PEs keep the static scheduler.
+use super::stats;
 use super::{GO, MAX_CPUS, REPORTS, RESULTS, notify};
 use crate::{el0, native, ram, sched, time};
 use core::{
@@ -138,6 +139,7 @@ struct Tcb {
 }
 const _: () = assert!(size_of::<Tcb>() <= 4096);
 struct Local {
+    ready_mask: u64,
     q: Ready,
     current: usize,
     idle_sp: u64,
@@ -147,6 +149,7 @@ struct Local {
 }
 static mut CPU: [Local; MAX_CPUS] = [const {
     Local {
+        ready_mask: 0,
         q: Ready::new(),
         current: IDLE,
         idle_sp: 0,
@@ -246,6 +249,7 @@ fn publish(
     held: bool,
 ) -> Result<u64, u64> {
     let r = &DIR[i];
+    stats::reset(i);
     r.cpus.store(1 << cpu, Relaxed);
     r.leader.store(parent as u64, Relaxed);
     r.result.store(0, Relaxed);
@@ -395,6 +399,7 @@ pub unsafe fn dispatch(voluntary: bool) {
             }
         }
         let effective = inherit(pri, pid, wait);
+        let (mut mask, mut blocked, mut boosts) = (0u64, 0u64, 0u64);
         let owned = OWNED[cpu].load(Acquire);
         for (i, r) in DIR.iter().enumerate() {
             if owned & (1 << i) == 0 {
@@ -422,6 +427,7 @@ pub unsafe fn dispatch(voluntary: bool) {
                         || (!ready(i, t.block) && now < t.until && r.cancel.load(Acquire) == 0)))
             {
                 l.q.remove(i);
+                blocked += 1;
                 alarm = alarm.min(t.until);
                 continue;
             }
@@ -430,6 +436,10 @@ pub unsafe fn dispatch(voluntary: bool) {
             } else {
                 effective[i].max(r.base.load(Acquire) as u8)
             };
+            mask |= 1 << i;
+            if !stop && p as u64 > r.effective.load(Relaxed) {
+                boosts |= 1 << i;
+            }
             r.effective.store(p as u64, Release);
             l.q.put(i, p, if stop { 0 } else { t.due });
         }
@@ -441,6 +451,17 @@ pub unsafe fn dispatch(voluntary: bool) {
             l.q.rotate(from)
         }
         let next = l.q.first();
+        stats::Decision {
+            from,
+            next,
+            previous: l.ready_mask,
+            ready: mask,
+            blocked,
+            boosts,
+            voluntary,
+        }
+        .record();
+        l.ready_mask = mask;
         if next != from {
             let (old, fp) = if from == IDLE {
                 (&raw mut l.idle_sp, &raw mut l.idle_fp)
@@ -709,7 +730,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         }
         82 => Ok(sched::cpu_id() as u64),
         83..=89 => shm::call(i, op, a, b, c),
-        90..=95 => inspect::call(i, op, a, b, c),
+        90..=98 => inspect::call(i, op, a, b, c),
         68 => Ok(TICK[sched::cpu_id()].load(Relaxed)),
         69 if i == 0 && j != 0 => {
             let _g = transaction();
@@ -762,6 +783,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         63 | 70 => send(i, a, b, (op == 70).then_some(c)),
         64 => recv(i, a, b),
         65 => {
+            stats::yielded(i);
             native::yield_cpu();
             Ok(0)
         }

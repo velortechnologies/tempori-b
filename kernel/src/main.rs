@@ -89,8 +89,12 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 #[unsafe(no_mangle)]
 pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
     unsafe { sched::clear_irq_switch_request() };
+    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    let irq_start = secondary::stats::ticks();
     let iar = kernel::bsp::gic::iar1();
     let id = iar & 0x00FF_FFFF;
+    #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    let _irq = secondary::stats::Interrupt::start(irq_start, id);
     if id == 1023 {
         unsafe { sched::clear_irq_switch_request() };
         return;

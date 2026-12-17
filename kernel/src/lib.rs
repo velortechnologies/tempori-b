@@ -172,3 +172,6 @@ mod tests {
 }
 
 pub mod runqueue;
+
+#[cfg(any(test, all(feature = "smp", board = "qemu_virt")))]
+pub mod accounting;

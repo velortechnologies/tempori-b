@@ -40,6 +40,7 @@ unsafe extern "C" fn _start() -> ! {
         _ => exit(31),
     };
     inspect::test(remote);
+    inspect::accounting(remote);
     threads::test(remote);
     threads::more(remote);
     shared::test(remote);
@@ -56,7 +57,8 @@ unsafe extern "C" fn _start() -> ! {
             *id = cfg.spawn(CHILD, 1).unwrap();
             if round > 0 {
                 check(
-                    matches!(tempori::inspect::process(old), Err(3))
+                    tempori::inspect::thread_stats(old, old) == Err(3)
+                        && matches!(tempori::inspect::process(old), Err(3))
                         && kill(old) == Err(3)
                         && send(old, 0) == Err(3)
                         && wait(old, 0) == Err(3),
@@ -87,6 +89,7 @@ unsafe extern "C" fn _start() -> ! {
     {
         p[i] = plan(1, level, policy).spawn(CHILD, 2).unwrap()
     }
+    inspect::queue(&p);
     sleep_until(now() + 20_000_000);
     let mut last = 0;
     for k in [4, 3, 2, 0, 1] {
@@ -116,6 +119,7 @@ unsafe extern "C" fn _start() -> ! {
     check(recv(mid, limit()) == Ok(1), 26);
     let low = plan(remote, 1, Policy::Fifo).spawn(CHILD, 5).unwrap();
     check(recv(low, limit()) == Ok(16), 27);
+    inspect::boost(low);
     kill(mid).unwrap();
     join(mid, KILLED);
     signal(low, 1).unwrap();

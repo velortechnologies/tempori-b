@@ -58,6 +58,15 @@ fn mapping(root: u64, cursor: u64) -> Result<Row, u64> {
 }
 
 fn query(i: usize, op: u64, p: u64, k: u64, lock: &mut Guard) -> Result<Row, u64> {
+    if op == 96 || op == 97 {
+        if i != 0 {
+            return Err(8);
+        }
+        if op == 96 && k != 0 {
+            return Err(3);
+        }
+        return stats::query(p, (op == 97).then_some(k));
+    }
     if op == 90 && p == 0 && k == 0 {
         return Ok(system());
     }
@@ -118,6 +127,14 @@ fn query(i: usize, op: u64, p: u64, k: u64, lock: &mut Guard) -> Result<Row, u64
                 t.held.load(Acquire),
                 t.detached.load(Acquire),
             ])
+        }
+        98 => {
+            let t = index(k);
+            if DIR[t].state.load(Acquire) == EMPTY || group(t) != j || DIR[t].pid.load(Acquire) != k
+            {
+                return Err(3);
+            }
+            stats::task(t)
         }
         94 | 95 => {
             // HEAPS release-publishes initialized tables. cleanup sets CLOSED

@@ -2,6 +2,7 @@
 pub(crate) mod bare;
 pub(crate) mod dynamic;
 pub(crate) mod process;
+pub(crate) mod stats;
 use crate::{sched, time};
 pub fn kill_on_irq(f: &mut crate::El1IrqFrame) {
     if (dynamic::active() && dynamic::stopping(dynamic::current()))
