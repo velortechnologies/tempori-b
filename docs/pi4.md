@@ -46,3 +46,50 @@ Physical validation (different profiles, rebuild RAMFS when changing apps):
   under /bird/sys/bare/3; /bird/proc/self/status and /etc/hostname via vfsd.
 
 No Pi peripheral drivers beyond the boot console, no RT latency qualification.
+
+## Header v1: GPIO and I2C1 (physical test profile)
+
+Use the SMP build and firmware layout above, adding core_freq=250 and
+core_freq_min=250 to config.txt. Build the matching tar:
+
+    ./run --pi4-ramfs smp=4 dynroot=/sbin/ioinit drivers=header
+
+cmdline.txt: smp=4 dynroot=/sbin/ioinit drivers=header
+
+This is a finite test, not the shell profile. Use ONLY with BCM17 wired
+directly to BCM27 (no other drivers), BCM22 tied high at 3.3 V, and
+the bench IMU at 0x6a on BCM2/3. The test actively drives BCM17 after
+checking pull propagation. Do not attach IMU interrupt outputs to 17/27.
+Restore the bsh arguments AND rebuild its tar to return to the shell.
+
+ioinit (PID 0, CPU1) launches held children, grants an exclusive header
+device using grant(pid,Device::Gpio) or grant(pid,Device::I2c1), then
+resumes them. gpiod (CPU2) and i2cd (CPU3) serve supervisor requests over
+numeric IPC. Only the opted-in supervisor can grant. SVC 126 grants;
+127 and 128 mediate restricted GPIO fields and BSC1 words respectively.
+No physical-address API. On exit, release the lease, return 17/27 to
+inputs or disable BSC1 and return 2/3 to inputs. The grant is for a
+controller, not individual I2C addresses. Hardware reference:
+https://datasheets.raspberrypi.com/bcm2711/bcm2711-peripherals.pdf
+
+Example in the supervisor after both drivers have started:
+
+    use tempori::header::{Gpio, Pull, I2c};
+    let mut gpio = Gpio::new(gpio_pid);
+    gpio.input(22, Pull::Down)?;
+    let high = gpio.read(22)?;
+    let mut bus = I2c::new(i2c_pid);
+    let mut id = [0u8; 1];
+    bus.read_reg(0x6a, 0x0f, &mut id)?;
+
+Only 17 may be driven; 17, 22 and 27 support input and pulls. I2C is
+polled, nominal 100 kHz (250 MHz / 2500), 7-bit 0x08..0x77, at most
+6 TX or 7 RX bytes per IPC word. read_reg uses STOP then START, not
+repeated START. No IRQ, DMA, or stuck-bus recovery. 20 ms per phase;
+100 ms receive timeout. Errors include 3 invalid, 6 timeout, 8 denied,
+10 NACK and 11 short read. Use one client handle per PID, serialized;
+restart the driver with a fresh PID after a lost reply.
+
+Physical UART: 22 high with pull-down, bidirectional weak pulls,
+32 output changes sampled on 27, 16 WHO_AM_I=0x6b replies before
+and 16 after killing and replacing i2cd, stale grant rejected.

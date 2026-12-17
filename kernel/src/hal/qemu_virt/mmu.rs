@@ -227,6 +227,11 @@ pub unsafe fn init_identity_el1() {
         l2_m[0xa000000 >> 21] = pte_l2_block(0xa000000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
     }
     l2_m[uart_ix] = pte_l2_block(uart_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+    #[cfg(board = "rpi4")]
+    {
+        l2_m[(0xfe80_0000u64 >> 21) as usize & 511] =
+            pte_l2_block(0xfe80_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+    }
 
     l2_r[0] = pte_l2_table(l3_ram as u64);
     let ram_2mb_slots = (RAM_IDENTITY_SIZE / (2 * 1024 * 1024)) as usize;

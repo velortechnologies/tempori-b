@@ -1,0 +1,118 @@
+//! Single-client v1. One outstanding request per peer. Reopen with a fresh
+//! driver process after a timeout; never treat a stale reply as a new one.
+use super::{
+    caps::invoke,
+    dynamic::{recv, send},
+    process::{Pid, now},
+};
+#[repr(u64)]
+#[derive(Clone, Copy)]
+pub enum Device {
+    Gpio = 0,
+    I2c1 = 1,
+}
+pub fn grant(pid: Pid, d: Device) -> Result<(), u64> {
+    invoke(126, pid, d as u64, 0).map(|_| ())
+}
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub enum Pull {
+    Off,
+    Up,
+    Down,
+}
+struct Peer(Pid, bool);
+impl Peer {
+    fn rpc(&mut self, req: u64) -> Result<u64, u64> {
+        if self.1 {
+            return Err(2);
+        }
+        send(self.0, req)?;
+        self.1 = true;
+        let reply = recv(self.0, now().saturating_add(100_000_000))?;
+        self.1 = false;
+        if reply >> 56 != 0 {
+            Err(reply >> 56)
+        } else {
+            Ok(reply)
+        }
+    }
+}
+pub struct Gpio(Peer);
+impl Gpio {
+    pub fn new(pid: Pid) -> Self {
+        Self(Peer(pid, false))
+    }
+    pub fn input(&mut self, pin: u8, pull: Pull) -> Result<(), u64> {
+        self.0
+            .rpc(1 | (pin as u64) << 8 | (pull as u64) << 16)
+            .map(|_| ())
+    }
+    pub fn read(&mut self, pin: u8) -> Result<bool, u64> {
+        self.0.rpc((pin as u64) << 8).map(|v| v != 0)
+    }
+    pub fn output(&mut self, pin: u8, high: bool) -> Result<(), u64> {
+        self.0
+            .rpc(2 | (pin as u64) << 8 | (high as u64) << 16)
+            .map(|_| ())
+    }
+}
+pub struct I2c(Peer);
+impl I2c {
+    pub fn new(pid: Pid) -> Self {
+        Self(Peer(pid, false))
+    }
+    fn transfer(&mut self, addr: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), u64> {
+        if !(8..=119).contains(&addr)
+            || tx.len() > 6
+            || rx.len() > 7
+            || tx.is_empty() && rx.is_empty()
+        {
+            return Err(3);
+        }
+        let mut buf = [0; 8];
+        buf[0] = addr;
+        buf[1] = tx.len() as u8 | (rx.len() as u8) << 4;
+        buf[2..2 + tx.len()].copy_from_slice(tx);
+        let reply = self.0.rpc(u64::from_le_bytes(buf))?;
+        rx.copy_from_slice(&reply.to_le_bytes()[..rx.len()]);
+        Ok(())
+    }
+    pub fn read(&mut self, addr: u8, rx: &mut [u8]) -> Result<(), u64> {
+        self.transfer(addr, &[], rx)
+    }
+    pub fn write(&mut self, addr: u8, tx: &[u8]) -> Result<(), u64> {
+        self.transfer(addr, tx, &mut [])
+    }
+    /// STOP between the register pointer and read, not repeated START.
+    pub fn read_reg(&mut self, addr: u8, reg: u8, rx: &mut [u8]) -> Result<(), u64> {
+        if rx.is_empty() {
+            return Err(3);
+        }
+        self.transfer(addr, &[reg], rx)
+    }
+}
+pub mod controller {
+    use super::*;
+    pub fn gpio(pin: u64, mode: u64, value: u64) -> Result<u64, u64> {
+        invoke(127, pin, mode, value)
+    }
+    pub fn bsc_init() -> Result<(), u64> {
+        invoke(128, 0, 256, 0).map(|_| ())
+    }
+    pub fn read(off: u64) -> Result<u64, u64> {
+        invoke(128, 0, off, 0)
+    }
+    pub fn write(off: u64, v: u64) -> Result<(), u64> {
+        invoke(128, 1, off, v).map(|_| ())
+    }
+    pub fn serve(f: fn(u64) -> Result<u64, u64>) -> ! {
+        while let Ok(req) = recv(0, u64::MAX) {
+            let v = f(req).unwrap_or_else(|e| e.clamp(1, 255) << 56);
+            if send(0, v).is_err() {
+                break;
+            }
+        }
+        super::super::exit(0)
+    }
+}

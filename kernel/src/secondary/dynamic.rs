@@ -17,6 +17,8 @@ mod bare_client;
 pub(crate) mod console;
 #[cfg(board = "qemu_virt")]
 pub(crate) mod driver;
+#[cfg(board = "rpi4")]
+pub(crate) mod header;
 mod inspect;
 mod shm;
 mod threads;
@@ -24,6 +26,8 @@ mod threads;
 pub(crate) mod virtio;
 pub(crate) use threads::drain;
 pub(crate) fn release_shm(i: usize) {
+    #[cfg(board = "rpi4")]
+    header::cleanup(i);
     #[cfg(board = "qemu_virt")]
     virtio::cleanup(i);
     shm::cleanup(i);
@@ -827,6 +831,8 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             Ok(0)
         }
         82 => Ok(sched::cpu_id() as u64),
+        #[cfg(board = "rpi4")]
+        126..=128 => header::call(i, op, a, b, c),
         124 | 125 => console::service(i, op, a),
         116 | 117 if console::ENABLE.load(Acquire) != 0 => Err(8),
         116 | 117 => bare_client::call(i, op, a, b),

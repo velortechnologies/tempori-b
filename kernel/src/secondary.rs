@@ -593,6 +593,14 @@ pub unsafe fn prepare_jobs(
             dynamic::driver::ENABLE.store(1, Release)
         }
         assert!(plan.count > 1 && plan.roles[1] == Role::Shared);
+        #[cfg(board = "rpi4")]
+        if root == b"/sbin/ioinit"
+            && boot
+                .split(|b| b.is_ascii_whitespace() || *b == 0)
+                .any(|s| s == b"drivers=header")
+        {
+            dynamic::header::ENABLE.store(1, Release);
+        }
         unsafe { dynamic::boot(fs, root) };
         DEMO.store(
             if drivers || user == Some(b"user=nettest") || user == Some(b"user=dynamic") {
