@@ -1,8 +1,7 @@
-// Device Name is a candidate source; verify on the actual firmware before use.
+// Device Name identifies the family, not the current rating or encoder scale.
 pub const INDEX: u16 = 0x1008;
-const MODELS: &[&[u8]] = &[b"TGZD-48-15-30-ETH"];
+const FAMILY: &[u8] = b"TGZD";
 
 pub fn supported(raw: &[u8]) -> bool {
-    let name = raw.strip_suffix(&[0]).unwrap_or(raw);
-    MODELS.contains(&name)
+    raw.strip_suffix(&[0]).unwrap_or(raw) == FAMILY
 }

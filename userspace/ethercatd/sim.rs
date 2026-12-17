@@ -112,6 +112,10 @@ impl Bus {
                 b[8] = 0x80;
                 b[12..16].copy_from_slice(&0x06020000u32.to_le_bytes())
             }
+            0x40 if self.tgzd && idx == 0x1008 && sub == 0 && self.objects.len() == 4 => {
+                b[8] = 0x43;
+                b[12..16].copy_from_slice(&self.objects);
+            }
             0x40 if idx == 0x3000 || (self.tgzd && idx == 0x1008 && sub == 0) => {
                 b[8] = 0x41;
                 b[12..16].copy_from_slice(&(self.objects.len() as u32).to_le_bytes());
@@ -774,7 +778,7 @@ fn bench_bus(hw: bool) -> Master {
     with(|s| {
         s.tgzd = true;
         s.native_status = [if hw { 0xb2 } else { 0xb0 }, 0x90];
-        s.objects = b"TGZD-48-15-30-ETH".to_vec();
+        s.objects = vec![0x54, 0x47, 0x5a, 0x44];
         s.bench_first = true;
         s.nodes[0][0x1300..0x1304].copy_from_slice(&772832i32.to_le_bytes());
         s.nodes[0][0x130c] = 64;
@@ -889,9 +893,10 @@ fn bench_demo_ten_percent_only_at_2ms() {
 }
 
 #[test]
-fn bench_exact_model_only() {
-    assert!(models::supported(b"TGZD-48-15-30-ETH\0"));
-    for name in [b"".as_slice(), b"TGZD", b"TGZD-48-15-30-ETH2", b"TGZD-48-15-30-ETH\0X", b"TGZD-48-15-31-ETH"] {
+fn bench_exact_family_only() {
+    assert!(models::supported(b"TGZD"));
+    assert!(models::supported(b"TGZD\0"));
+    for name in [b"".as_slice(), b"TGZ", b"TGZS", b"TGZD2", b"TGZD\0X", b"TGZD-48-15-30-ETH"] {
         for permit in [None, fixed::bench::Profile::new(2000000, 1)] {
             let mut m = bench_bus(permit.is_some());
             with(|s| s.objects = name.to_vec());

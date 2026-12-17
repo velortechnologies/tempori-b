@@ -186,14 +186,14 @@ Before live commissioning: independent motion inhibit, verify actual
 drive state and watchdog behavior, qualify timing and fault response on
 the target, then local supervised commissioning. No automatic OP on boot.
 
-### Demo model policy
+### Demo family policy
 
-The hardware demo (set-csp, check-csp, stroke) accepts only
-`TGZD-48-15-30-ETH` (userspace/motor-demo/models.rs). It requires an
-exact CoE 0x1008:00 string, optionally NUL terminated. A different or
-generic name fails with 33; read errors also block the request. This
-source is simulator-tested only: verify the actual firmware reports
-the full name before commissioning. No serial allowlist.
+The hardware demo (set-csp, check-csp, stroke) requires the exact CoE
+0x1008:00 family name TGZD (54 47 5A 44; optional trailing NUL).
+No prefix matching. A mismatch fails with 33; read errors also block
+the request. SII vendor/product/revision (0x666/9/10) and the CSP
+assignments 0x1701/0x1B01 are checked separately. The family name
+does not identify the power rating, encoder scale or individual unit.
 
 For set-csp and check-csp, HW Enable (native bit 1) may be on or off.
 Power stage (bit 0) and SW Enable (bit 2) must both be off on both axes.
