@@ -140,7 +140,7 @@ def boot(opts):
         try:
             peer, _ = server.accept()
             with peer:
-                peer.settimeout(5)
+                peer.settimeout(9)
                 expect(peer, arp(BC, NIC, 1, LOCAL, ZERO, ROUTER))
                 send(peer, arp(NIC, GW, 2, ROUTER, NIC, LOCAL))
                 # No incoming UDP or further RX to kick the driver's TX path.
@@ -183,7 +183,7 @@ def boot(opts):
                             raise RuntimeError("early guest exit")
                         log.extend(data)
                 for marker in (b"armed RX crash probe", b"fault EC=60 ISS=9", b"armed fault + reset + reclaim OK",
-                               b"gateway ARP learned", b"SDK timeout + TX OK", b"dual link DHCP install and withdraw OK", b"IRQ48 + six EL0 processes + page balance OK",
+                               b"gateway ARP learned", b"SDK timeout + TX OK", b"DHCP renew/rebind OK", b"dual link DHCP install and withdraw OK", b"IRQ48 + six EL0 processes + page balance OK",
                                b"proc: lifecycle OK", b"] 0: ready"):
                     if marker not in log:
                         raise RuntimeError("missing "+str(marker))

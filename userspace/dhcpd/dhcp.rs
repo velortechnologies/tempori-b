@@ -6,6 +6,8 @@ pub struct Offer {
     pub ip: Ip,
     pub server: Ip,
     pub seconds: u32,
+    pub t1: u32,
+    pub t2: u32,
     pub mask: Ip,
     pub gateway: Ip,
 }
@@ -37,21 +39,8 @@ pub fn request(f: &mut [u8], m: Mac, x: [u8; 4], offer: Option<Offer>) -> usize 
     b[4..8].copy_from_slice(&x);
     b[10] = 128;
     b[28..34].copy_from_slice(&m);
-    b[236..248].copy_from_slice(&[
-        99,
-        130,
-        83,
-        99,
-        53,
-        1,
-        if offer.is_some() { 3 } else { 1 },
-        55,
-        3,
-        1,
-        3,
-        51,
-    ]);
-    let mut i = 248;
+    b[236..243].copy_from_slice(&[99, 130, 83, 99, 53, 1, if offer.is_some() { 3 } else { 1 }]);
+    let mut i = 243;
     if let Some(o) = offer {
         for (k, v) in [(50, o.ip), (54, o.server)] {
             b[i] = k;
@@ -60,7 +49,7 @@ pub fn request(f: &mut [u8], m: Mac, x: [u8; 4], offer: Option<Offer>) -> usize 
             i += 6;
         }
     }
-    b[i] = 255;
+    b[i..i + 8].copy_from_slice(&[55, 5, 1, 3, 51, 58, 59, 255]);
     342
 }
 pub fn reply(f: &[u8], m: Mac, x: Ip) -> Option<(u8, Offer)> {
@@ -101,6 +90,8 @@ pub fn reply(f: &[u8], m: Mac, x: Ip) -> Option<(u8, Offer)> {
         ip: b[16..20].try_into().ok()?,
         server: [0; 4],
         seconds: 0,
+        t1: 0,
+        t2: 0,
         mask: [0; 4],
         gateway: [0; 4],
     };
@@ -124,6 +115,8 @@ pub fn reply(f: &[u8], m: Mac, x: Ip) -> Option<(u8, Offer)> {
             3 if len >= 4 && len % 4 == 0 => o.gateway = v[..4].try_into().ok()?,
             3 => return None,
             1 => o.mask = v.try_into().ok()?,
+            58 => o.t1 = u32::from_be_bytes(v.try_into().ok()?),
+            59 => o.t2 = u32::from_be_bytes(v.try_into().ok()?),
             51 => o.seconds = u32::from_be_bytes(v.try_into().ok()?),
             _ => {}
         }
@@ -160,5 +153,21 @@ fn handshake() {
     assert!(reply(&f, m, x).is_none());
     request(&mut f, m, x, Some(o));
     assert_eq!(f[284], 3);
-    assert_eq!(&f[292..296], &o.ip)
+    assert_eq!(&f[287..291], &o.ip)
+}
+
+pub fn renew(f: &mut [u8], mac: Mac, xid: Ip, offer: Offer, peer: Mac, broadcast: bool) -> usize {
+    let n = request(f, mac, xid, None);
+    f[284] = 3;
+    f[52] = 0;
+    f[54..58].copy_from_slice(&offer.ip);
+    f[26..30].copy_from_slice(&offer.ip);
+    if !broadcast {
+        f[..6].copy_from_slice(&peer);
+        f[30..34].copy_from_slice(&offer.server);
+    }
+    f[24..26].fill(0);
+    let sum = checksum(&f[14..34]);
+    f[24..26].copy_from_slice(&sum.to_be_bytes());
+    n
 }

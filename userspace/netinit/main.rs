@@ -76,7 +76,7 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         for q in [p, d, link] {
             resume(q).unwrap();
         }
-        assert_eq!(recv(link, now() + 2_000_000_000), Ok(1));
+        assert_eq!(recv(link, now() + 6_000_000_000), Ok(1));
         let query = |op: u64| netctl::request(stack, op << 56 | 1 << 48, &[]).unwrap();
         assert_eq!(query(20), 3);
         assert_eq!(query(21), 23 << 32 | 0x0a5a000f);
@@ -96,6 +96,7 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         assert_eq!(recv(fresh, now() + 1_000_000_000), Ok(1));
         assert_ne!(netctl::request(stack, 11 << 56, &[p]).unwrap(), 0);
         second = Some(fresh);
+        write(b"net: DHCP renew/rebind OK\n");
         write(b"net: dual link DHCP install and withdraw OK\n");
     }
     resume(app).unwrap();

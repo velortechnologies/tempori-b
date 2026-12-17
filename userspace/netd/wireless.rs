@@ -17,6 +17,10 @@ pub struct Dhcp {
     pub bound: Option<Address>,
     expires: u64,
     refresh: u64,
+    rebind: u64,
+    server: [u8; 4],
+    peer: [u8; 6],
+    started: u64,
     active: bool,
     acquiring: bool,
 }
@@ -37,6 +41,10 @@ impl Dhcp {
             bound: None,
             expires: 0,
             refresh: 0,
+            rebind: 0,
+            server: [0; 4],
+            peer: [0; 6],
+            started: 0,
             active: true,
             acquiring: false,
         })
@@ -48,90 +56,123 @@ impl Dhcp {
         self.acquiring = false
     }
     pub fn step(&mut self, mac: [u8; 6], packet: &[u8], out: &mut [u8]) -> usize {
-        let Self {
-            client,
-            page,
-            mut bound,
-            mut expires,
-            mut refresh,
-            mut active,
-            mut acquiring,
-        } = *self;
-        let count = packet.len();
-        let mut size = 0;
         let t = now();
-        if t >= expires {
-            bound = None
+        if self.bound.is_some() && t >= self.expires {
+            self.reset();
         }
-        if active && size == 0 && (acquiring || t >= refresh) {
-            let cmd = if !acquiring {
-                acquiring = true;
-                lease::RESET
-            } else if lease::inbound(&packet[..count]) {
-                unsafe {
-                    core::ptr::copy_nonoverlapping(packet.as_ptr(), page.add(lease::FRAME), count)
-                }
-                count as u64
+        if !self.active {
+            return 0;
+        }
+        let mut target = None;
+        let cmd = if t >= self.refresh && self.bound.is_some() {
+            let a = self.bound.unwrap();
+            let broadcast = t >= self.rebind;
+            let boundary = if broadcast { self.expires } else { self.rebind };
+            self.refresh = lease::retry(t, boundary);
+            self.acquiring = true;
+            target = Some(if broadcast {
+                (a.ip, [255; 4], [255; 6])
             } else {
-                0
-            };
-            match send(client, cmd).and_then(|_| recv(client, now() + 100_000_000)) {
-                Ok(0) => (),
-                Ok(4096) => {
-                    bound = None;
-                    acquiring = false;
-                    refresh = now() + 1_000_000_000;
+                (a.ip, self.server, self.peer)
+            });
+            if broadcast {
+                lease::REBIND
+            } else {
+                lease::RENEW
+            }
+        } else if !self.acquiring {
+            if t < self.refresh {
+                return 0;
+            }
+            self.acquiring = true;
+            lease::RESET
+        } else if packet.len() <= 1514 && lease::inbound(packet) {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    packet.as_ptr(),
+                    self.page.add(lease::FRAME),
+                    packet.len(),
+                )
+            }
+            packet.len() as u64
+        } else if self.bound.is_some() {
+            return 0;
+        } else {
+            0
+        };
+        match send(self.client, cmd).and_then(|_| recv(self.client, now() + 100_000_000)) {
+            Ok(0) => (),
+            Ok(4096) => {
+                self.reset();
+                self.refresh = t + lease::SECOND;
+            }
+            Ok(342) => {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        self.page.add(lease::FRAME),
+                        out.as_mut_ptr(),
+                        342,
+                    )
                 }
-                Ok(342) => {
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            page.add(lease::FRAME),
-                            out.as_mut_ptr(),
-                            342,
-                        )
+                if lease::outbound(&out[..342], mac, target) {
+                    if out[284] == 3 {
+                        self.started = t;
                     }
-                    if lease::outbound(&out[..342], mac) {
-                        size = 342
-                    } else {
-                        active = false
-                    }
+                    return 342;
                 }
-                Ok(v) => {
-                    if let Some((ip, secs)) = lease::unpack(v) {
-                        let opts =
-                            unsafe { core::ptr::read_unaligned(page.add(8).cast::<[u8; 8]>()) };
-                        let m = u32::from_be_bytes(opts[..4].try_into().unwrap());
-                        let bits = m.leading_ones() as u8;
-                        let a = Address {
-                            ip,
-                            bits,
-                            gw: opts[4..].try_into().unwrap(),
-                        };
-                        if m != mask(bits) || !a.valid() {
-                            self.active = false;
-                            return 0;
-                        }
-                        bound = Some(a);
-                        acquiring = false;
-                        expires = t + secs as u64 * 1_000_000_000;
-                        refresh = t + secs as u64 * 900_000_000;
-                        show(ip)
-                    } else {
-                        active = false
-                    }
+                self.active = false;
+            }
+            Ok(v) => {
+                let Some((ip, secs)) = lease::unpack(v) else {
+                    self.active = false;
+                    return 0;
+                };
+                let (opts, t1, t2, server, peer) = unsafe {
+                    let meta = self.page.add(lease::META);
+                    (
+                        core::ptr::read_unaligned(self.page.add(8).cast::<[u8; 8]>()),
+                        core::ptr::read_unaligned(meta.cast::<u32>()),
+                        core::ptr::read_unaligned(meta.add(4).cast::<u32>()),
+                        core::ptr::read_unaligned(meta.add(8).cast::<[u8; 4]>()),
+                        core::ptr::read_unaligned(meta.add(12).cast::<[u8; 6]>()),
+                    )
+                };
+                let m = u32::from_be_bytes(opts[..4].try_into().unwrap());
+                let bits = m.leading_ones() as u8;
+                let a = Address {
+                    ip,
+                    bits,
+                    gw: opts[4..].try_into().unwrap(),
+                };
+                if m != mask(bits)
+                    || !a.valid()
+                    || !matches!(server[0],1..=126|128..=223)
+                    || peer[0] & 1 != 0
+                    || peer == [0; 6]
+                {
+                    self.reset();
+                    self.refresh = t + lease::SECOND;
+                    return 0;
                 }
-                Err(_) => {
-                    active = false;
-                    write(b"netd: DHCP offline\n")
+                let (renew, rebind, end) = lease::times(secs, t1, t2);
+                self.expires = self.started.saturating_add(end);
+                if self.expires <= t {
+                    self.reset();
+                    return 0;
                 }
+                self.refresh = self.started.saturating_add(renew);
+                self.rebind = self.started.saturating_add(rebind);
+                self.server = server;
+                self.peer = peer;
+                self.bound = Some(a);
+                self.acquiring = false;
+                show(ip)
+            }
+            Err(_) => {
+                self.active = false;
+                write(b"netd: DHCP offline\n")
             }
         }
-
-        self.bound = bound;
-        self.expires = expires;
-        self.refresh = refresh;
-        self.active = active;
-        self.acquiring = acquiring;
-        size
+        0
     }
 }

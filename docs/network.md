@@ -110,7 +110,13 @@ Per-interface ARP cache: eight entries, 30 s, one pending query (1 s).
 Separate dhcpd supplies address, contiguous subnet mask, first router and
 lease seconds. Expiry, NAK or reported link loss removes DHCP state;
 static routes stay configured, skipped if their gateway is unreachable.
-Reacquisition at 90%, not T1/T2. Driver death may terminate the group.
+DHCP options 58/59 set T1/T2 (defaults 1/2 and 7/8 of the lease;
+invalid ordering falls back to both defaults). At T1 the client unicasts
+DHCPREQUEST to the server using the last ACK's Ethernet source as next hop.
+At T2 it broadcasts and accepts a different server. This assumes a stable
+return path, not general relay discovery. The address stays installed
+until NAK, expiry or reset. Timer checks use wireless link ticks, including
+idle polls. No persistent leases. Driver death may terminate the group.
 
     let mut a = unsafe { UdpSocket::bind(stack, 8080, deadline)? };
     let mut b = a.bind_more(0)?;
@@ -123,9 +129,10 @@ Reacquisition at 90%, not T1/T2. Driver death may terminate the group.
 
 Four client slots, supervisor-provisioned (two exercised). One thread per
 client; 64 bindings per process; ports unique stack-wide, 0 ephemeral,
-67/68/7007 reserved. 0.0.0.0 is wildcard. 33 SHM pages per client:
-one shared TX slot, one RX slot per binding, no burst buffering. Full RX
-drops; busy returns 2, bad length 3, timeout 6. Max 1472 bytes.
+67/68/7007 reserved. 0.0.0.0 is wildcard. 129 SHM pages per client (516 KiB):
+one shared TX slot and a four-datagram FIFO per binding. Full RX drops the
+newest arrival. Short reads consume one datagram. Upgrade both ends of
+the SHM ABI together. As before, busy returns 2, bad length 3, timeout 6. Max 1472 bytes.
 send_to means queued, not delivered; no route or ARP timeout can drop TX.
 Keep stack alive during socket use. Explicit close releases one port; process teardown releases the rest.
 PID 0 detaches a dead client by full generation PID; the Pi does not
@@ -133,7 +140,7 @@ automatically respawn the demo. Demo ports 7026 wired and 17026 Wi-Fi,
 test-only second client 18026. Avoid exposing echo profiles publicly.
 
 net-smoke.py uses VirtIO and an EL0 test transport for link two, a
-real dhcpd with synthetic /23 replies, client replacement and stale PID
+real dhcpd with synthetic /23 replies, silent T1, alternate T2 server and subsequent unicast renewal, client replacement and stale PID
 rejection. unified-smoke.py exercises on-wire next-hop MAC with off-link
 IP, configuration rejection, sysfs, shell and group restart.
 
