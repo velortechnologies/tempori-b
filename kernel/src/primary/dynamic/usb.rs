@@ -2,8 +2,12 @@
 //!
 //! On QEMU `virt` with `highmem-ecam=off`, bind walks PCI ECAM for qemu-xhci
 //! (1b36:000d), programs BAR0 into the low PCI MMIO window, and enables
-//! mediated CAPLENGTH-class read/write. MSI/ITS and DWC2 activation remain
-//! out of scope — see docs/usb-leases.md.
+//! mediated CAPLENGTH-class read/write. MSI/ITS remain out of scope.
+//!
+//! DWC2 (`backend=Dwc2`, fixed `0x3f98_0000`) catalogue helpers live in
+//! [`kernel::usb_dwc2`]; Zero HAL smoke already proves mediated GSNPSID. This
+//! module stays `cfg(board = "qemu_virt")` until `primary`/`dynamic` compile
+//! for `rpi_zero2w` (MMU, SHM, initrd) — see docs/usb-leases.md.
 use super::*;
 use kernel::driver_policy::{
     self as policy, USB, USB_BACKEND_XHCI_PCI, USB_POOL_PAGES, usb_window_info,

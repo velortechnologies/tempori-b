@@ -92,29 +92,22 @@ pub const USB: u64 = 4;
 pub const USB_POOL_PAGES: usize = 16;
 /// qemu-xhci on `virt` — BAR0 via minimal PCI ECAM walk (`highmem-ecam=off`).
 pub const USB_BACKEND_XHCI_PCI: u64 = 1;
-/// Synopsys DWC2 fixed window (Zero 2 W / raspi3ap). Not live on qemu_virt.
-pub const USB_BACKEND_DWC2: u64 = 2;
+/// Synopsys DWC2 fixed window (Zero 2 W / raspi3ap). Shared with [`crate::usb_dwc2`].
+pub const USB_BACKEND_DWC2: u64 = crate::usb_dwc2::BACKEND_DWC2;
 /// Composite xHCI BAR0 (CAP + OP + runtime + doorbell live at offsets).
 pub const USB_WIN_BAR0: u64 = 0;
 /// DWC2 core register window.
 pub const USB_WIN_DWC2: u64 = 0;
 /// BCM283x DWC2 host MMIO (raspi3 / Zero 2 W). Documented for the DWC2 path.
-pub const USB_DWC2_MMIO: u64 = 0x3f98_0000;
-pub const USB_DWC2_SIZE: u64 = 0x1_0000;
+pub const USB_DWC2_MMIO: u64 = crate::usb_dwc2::MMIO_BASE;
+pub const USB_DWC2_SIZE: u64 = crate::usb_dwc2::MMIO_SIZE;
 /// Window info bit40: fixed PA (DWC2). Bit41: mediated MMIO is live.
-pub const USB_WIN_FLAG_FIXED_PA: u64 = 1 << 40;
-pub const USB_WIN_FLAG_MMIO_LIVE: u64 = 1 << 41;
+pub const USB_WIN_FLAG_FIXED_PA: u64 = crate::usb_dwc2::WIN_FLAG_FIXED_PA;
+pub const USB_WIN_FLAG_MMIO_LIVE: u64 = crate::usb_dwc2::WIN_FLAG_MMIO_LIVE;
 
 /// Pack `window(i)` return: size, kind, optional live/fixed flags.
 pub fn usb_window_info(size: u32, kind: u8, fixed_pa: bool, mmio_live: bool) -> u64 {
-    let mut w = size as u64 | ((kind as u64) << 32);
-    if fixed_pa {
-        w |= USB_WIN_FLAG_FIXED_PA;
-    }
-    if mmio_live {
-        w |= USB_WIN_FLAG_MMIO_LIVE;
-    }
-    w
+    crate::usb_dwc2::window_info(size, kind, fixed_pa, mmio_live)
 }
 
 /// Size a 64-bit PCI memory BAR from all-ones probe masks (attribute bits cleared).

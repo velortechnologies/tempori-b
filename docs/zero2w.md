@@ -37,16 +37,20 @@ runs `qemu-system-aarch64 -M raspi3ap -nographic -kernel …`. QEMU `raspi*` doe
 not pass an FDT in `x0` for bare `-kernel`; usermode-1 skips when FDT is absent.
 
 Boot also peeks the onboard DWC2 core (GSNPSID + HPRT0) and prints
-`usb: dwc2 GSNPSID=… HPRT0=…`. With `USB_ATTACH=1` (and optional `USB_HUB=1`)
-the same script attaches `usb-storage` on `usb-bus.0` so HPRT0 ConnSts can show
-`usb: dwc2 port connected`.
+`usb: dwc2 GSNPSID=… HPRT0=…`, then runs the **EL0-ready lease catalogue smoke**
+(`usb: lease backend=Dwc2 window=0x3f980000 … mmio_live=1` and
+`usb: lease GSNPSID=… (mediated)` via `kernel/src/usb_dwc2.rs`). With
+`USB_ATTACH=1` (and optional `USB_HUB=1`) the same script attaches `usb-storage`
+on `usb-bus.0` so HPRT0 ConnSts can show `usb: dwc2 port connected`.
 
 ### `user=usb` / `Usb0` on this board
 
-Not available yet. Driver SDK + USB lease modules, MMU/aspace, RAM allocator,
-SMP dynamic, and FDT/initrd are qemu_virt (and partly rpi4) only — see
-[`docs/usb-leases.md`](usb-leases.md) “Board cfg gap”. EL0 `usbd` DWC2 path stays
-a stub until that catalogue can return `backend=Dwc2`.
+**Catalogue / mediated MMIO:** proven at EL1 on raspi3ap (`just test-zero2w`).
+
+**EL0 `usbinit`/`usbd`:** not available yet. `primary`/`dynamic`/`el0`/`ram` are
+not compiled for this board; no FDT/initrd on `-kernel` raspi3ap — see
+[`docs/usb-leases.md`](usb-leases.md) “Board cfg gap”. Host channels + BOT are
+still TODO after EL0 bind lands.
 
 ## QEMU USB topology (DWC2)
 

@@ -187,6 +187,8 @@ mod tests {
 }
 
 pub mod runqueue;
+/// DWC2 lease catalogue helpers (Zero smoke today; EL0 bind later).
+pub mod usb_dwc2;
 
 #[cfg(any(test, all(feature = "smp", any(board = "qemu_virt", board = "rpi4"))))]
 pub mod accounting;

@@ -17,9 +17,10 @@ Env:
   USB_IMAGE    — override raw image path (default ``target/usb-smoke.img``)
   USB_RW=1     — attach the stick read-write (default readonly)
 
-Topology-only script (monitor + ``info usb``). Guest boot with DWC2 HPRT0 peek:
-``just test-zero2w`` / ``USB_ATTACH=1 python3 scripts/qemu-zero2w-boot.py probe``
-(see ``docs/zero2w.md``). EL0 ``user=usb`` on this board is still blocked.
+Topology-only script (monitor + ``info usb``). Guest boot with DWC2 HPRT0 +
+lease catalogue smoke: ``just test-zero2w`` /
+``USB_ATTACH=1 python3 scripts/qemu-zero2w-boot.py probe`` (see ``docs/zero2w.md``).
+EL0 ``user=usb`` on this board is still blocked.
 """
 
 from __future__ import annotations

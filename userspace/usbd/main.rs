@@ -103,7 +103,20 @@ fn run() -> Result<(), u64> {
                     let _xhci = Xhci::bring_up(host, pool_va)?;
                 }
                 UsbBackend::Dwc2 => {
-                    write(b"usbd: Dwc2 - awaiting live MMIO + host channels\n");
+                    match host.window(0) {
+                        Ok(w) if w.mmio_live && w.fixed_pa => {
+                            write(b"usbd: Dwc2 window mmio_live=1\n");
+                            // GSNPSID @ core+0x40 — same offset as kernel smoke.
+                            match host.read(0, 0x40) {
+                                Ok(id) => {
+                                    write(b"usbd: Dwc2 GSNPSID mediated OK\n");
+                                    let _ = id;
+                                }
+                                Err(_) => write(b"usbd: Dwc2 GSNPSID mediated failed\n"),
+                            }
+                        }
+                        _ => write(b"usbd: Dwc2 - awaiting live MMIO + host channels\n"),
+                    }
                     let _ = host.reset();
                     run_dwc2_hc_stub()?;
                     publish_vfs_stub();

@@ -54,9 +54,9 @@ let host = UsbHost::bind(pool)?;
    port 1, Addresses MSC with route string, then same BOT READ(10)
    (`just test-usb-bot-hub`).
 3. **Scratchpads > 0** — collide with BOT pool pages; qemu-xhci is 0.
-4. **DWC2 host channels** on Zero / `raspi3ap` — kernel HPRT0 peek exists;
-   `Usb0`/`user=usb` catalogue for `backend=Dwc2` waits on the board cfg gap in
-   [`docs/usb-leases.md`](usb-leases.md).
+4. **DWC2 host channels + EL0** on Zero / `raspi3ap` — kernel lease smoke
+   proves mediated GSNPSID (`backend=Dwc2`, `mmio_live`); `user=usb` / channels
+   / BOT still wait on the board cfg gap in [`docs/usb-leases.md`](usb-leases.md).
 5. **Live vfs REGISTER** for `/bird/dev/sda` — after BOT OK, usbd prints
    `usbd: vfs published` plus path strings; vfsd `Sys` lists `/bird/sys/usb/…`
    stubs.

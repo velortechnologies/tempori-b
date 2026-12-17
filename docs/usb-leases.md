@@ -35,7 +35,7 @@ identity-mapped — not a general IOMMU API.
 | Backend | Window | Size | MMIO live on qemu_virt |
 |---|---|---|---|
 | `XhciPci` (1) | BAR0 composite (CAP/OP/RT/doorbell offsets) | from PCI size | **yes** after bind (see PCI below) |
-| `Dwc2` (2) | core @ `0x3f98_0000` / 64 KiB | fixed | not selected here |
+| `Dwc2` (2) | core @ `0x3f98_0000` / 64 KiB | fixed | **yes** on `rpi-zero2w` kernel smoke (`usb_dwc2`); EL0 bind still blocked |
 
 `window_count` / `window(i)` publish the closed catalogue. Bit41 of the window
 word is `mmio_live`. Mediated `read`/`write` succeed for 4-byte aligned offsets
@@ -88,27 +88,34 @@ Errors match the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
    → `usbd: bot sector0 OK` (`just test-usb-bot`). Event ring is polled.
 2. **MSI → GIC ITS** — no IRQ wake; usbd polls the event ring with `sleep_until`.
 3. **Hub / USB_HUB=1** — hub walk + route string; `just test-usb-bot-hub`.
-4. **DWC2 catalogue on `rpi-zero2w`** — blocked by board cfg (see below). Kernel
-   still peeks HPRT0 on raspi3ap boot (`usb: dwc2 GSNPSID=… HPRT0=…`).
+4. **DWC2 EL0 on `rpi-zero2w`** — kernel smoke publishes the live catalogue and
+   mediated GSNPSID (`usb: lease backend=Dwc2 … (mediated)` via `usb_dwc2` +
+   HAL). EL0 `UsbHost::bind` / `user=usb` still blocked (see below). Host
+   channels + BOT remain TODO.
 5. **Noncoherent sync / IOMMU** — out of scope; QEMU virt is coherent identity.
 6. **Default `just test` machine** — unchanged (`highmem-ecam` stays on unless
    USB scripts / `USB_XHCI=1` add `highmem-ecam=off`).
 
 ### Board cfg gap · `RTOS_BOARD=rpi-zero2w` + `Usb0` / `user=usb`
 
-`Usb0` bind / mediated MMIO / Driver SDK live only under
-`#[cfg(board = "qemu_virt")]` today:
+**Done (kernel):** shared [`kernel/src/usb_dwc2.rs`](../kernel/src/usb_dwc2.rs)
+catalogue (`backend=Dwc2`, `mmio_live`, fixed `0x3f98_0000` / 64 KiB) +
+mediated GSNPSID smoke on raspi3ap boot (`just test-zero2w`).
+
+**Still missing for EL0 `usbd` / BOT:**
 
 | Missing on Zero HAL | Where |
 |---|---|
-| `primary/dynamic/{driver,usb,virtio}.rs` not compiled | `primary/dynamic.rs` |
-| `shm::dma_owner` | `primary/dynamic/shm.rs` |
+| Entire `primary` / `dynamic` / `el0` / `ram` / `space` not in Zero binary | `main.rs` (`cfg` qemu_virt\|rpi4 + `smp`) |
+| `primary/dynamic/{driver,usb}.rs` (grant + SVC 132–139) | `primary/dynamic.rs` — usb stays qemu_virt |
+| `shm::dma_owner` + aspace map for DMA pool | `primary/dynamic/shm.rs` |
 | EL1 identity MMU + aspace | `hal/mod.rs` (`init_mmu_el1_identity` no-op) |
-| `ram::init` / allocator | `primary/boot.rs` |
 | SMP topology + `prepare_jobs` / ENABLE=1 for `user=usb` | `primary.rs` / `boot.rs` |
 | FDT in `x0` + initrd → `/sbin/usbinit` | `usermode1.rs` (skipped on raspi3ap) |
+| DWC2 host channels + BOT READ(10) | `userspace/usbd/dwc2.rs` |
 
-Until those land, `user=usb` cannot bind `backend=Dwc2` on Zero. The DWC2 HC
-trait stub in EL0 still runs without panic when bind fails on `qemu_virt`.
+Until those land, GSNPSID is readable from **EL1 mediated smoke**, not from
+EL0 `usbd`. The DWC2 HC trait stub still runs without panic when bind fails on
+`qemu_virt`.
 
 Guest probes: `just test-usb-xhci-ops`, `just test-usb-bot`, `just test-zero2w`.

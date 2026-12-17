@@ -36,9 +36,10 @@ just qemu-zero2w-usb            # interactive monitor
 Helpers: `scripts/qemu-zero2w-usb.py`, `zero2w_usb_device_args` in `scripts/qemu_usb.py`.
 
 Zero HAL on QEMU `raspi3ap` is in-tree (`kernel/src/hal/rpi_zero2w/`,
-`just test-zero2w` → DWC2 GSNPSID/HPRT0 peek). Guest EL0 `user=usb` /
-`backend=Dwc2` waits on the board cfg gap in [`usb-leases.md`](usb-leases.md);
-`USB_ATTACH=1 just test-zero2w` can assert HPRT0 ConnSts.
+`just test-zero2w` → DWC2 HPRT0 peek + lease catalogue mediated GSNPSID).
+Guest EL0 `user=usb` / `UsbHost::bind` still waits on the board cfg gap in
+[`usb-leases.md`](usb-leases.md); `USB_ATTACH=1 just test-zero2w` can assert
+HPRT0 ConnSts.
 
 ## Profile B — Pi 4 / VL805 stand-in (xHCI)
 
