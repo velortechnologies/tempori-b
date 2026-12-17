@@ -1,16 +1,19 @@
 //! USB host-controller lease for the Driver SDK. One exclusive Usb0 owner.
 //!
 //! On QEMU `virt`, bind walks PCI ECAM for qemu-xhci
-//! (1b36:000d), programs BAR0 into the low PCI MMIO window, and enables
-//! mediated CAPLENGTH-class read/write. MSI/ITS remain out of scope.
+//! (1b36:000d) and programs BAR0 into the low PCI MMIO window.
 //!
 //! On `rpi_zero2w` / raspi3ap, bind publishes the fixed DWC2 core window via
-//! [`kernel::usb_dwc2`] (mediated GSNPSID). Host channels + BOT stay in usbd.
+//! [`kernel::usb_dwc2`]. Host channels + BOT stay in usbd.
+//!
+//! Op 135 maps the controller registers into the owner as EL0 Device memory. With no IOMMU,
+//! `Usb0` is a trusted-DMA lease. Release halts the controller before the pool is freed.
 use super::*;
 #[cfg(board = "qemu_virt")]
 use kernel::driver_policy::USB_BACKEND_XHCI_PCI;
-use kernel::driver_policy::{
-    self as policy, USB, USB_BACKEND_DWC2, USB_POOL_PAGES, usb_window_info,
+use kernel::{
+    bsp::aspace,
+    driver_policy::{self as policy, PAGE, USB, USB_BACKEND_DWC2, USB_POOL_PAGES, usb_window_info},
 };
 
 static CPU: A = A::new(NONE);
@@ -27,6 +30,13 @@ static BAR_BASE: A = A::new(0);
 static BAR_SIZE: A = A::new(0);
 /// 1 = xHCI PCI, 2 = DWC2 (matches `UsbBackend`).
 static BACKEND: A = A::new(0);
+/// Root and L3 frame of the register mapping, valid while `MAPPED` is set.
+static MAP_ROOT: A = A::new(0);
+static MAP_L3: A = A::new(0);
+static MAPPED: A = A::new(0);
+
+/// Longest wait for the controller to report halt.
+const HALT_NS: u64 = 20_000_000;
 
 pub(super) fn quarantined(pa: usize) -> bool {
     POISON.load(Acquire) != 0 && pa as u64 == POOL_PA.load(Acquire)
@@ -50,6 +60,7 @@ pub(super) fn cleanup(i: usize) {
         return;
     }
     quiesce();
+    halt_and_unmap(i);
     CPU.store(NONE, Release);
     POOL.store(0, Release);
     EVENT.store(0, Release);
@@ -58,6 +69,82 @@ pub(super) fn cleanup(i: usize) {
     BAR_BASE.store(0, Release);
     BAR_SIZE.store(0, Release);
     BACKEND.store(0, Release);
+}
+
+/// Spins until `done()` or [`HALT_NS`] passes.
+fn spin_until(done: impl Fn() -> bool) -> bool {
+    let end = crate::time::monotonic_ns() + HALT_NS;
+    while !done() {
+        if crate::time::monotonic_ns() >= end {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+    true
+}
+
+fn reg_read(base: u64, off: u64) -> u32 {
+    unsafe { ((base + off) as *const u32).read_volatile() }
+}
+
+fn reg_write(base: u64, off: u64, v: u32) {
+    unsafe {
+        ((base + off) as *mut u32).write_volatile(v);
+        asm!("dsb sy", options(nostack));
+    }
+}
+
+/// Stops the controller so it cannot DMA into the pool. `false` on timeout.
+fn halt_controller() -> bool {
+    let base = BAR_BASE.load(Acquire);
+    if base == 0 {
+        return true;
+    }
+    if BACKEND.load(Acquire) == USB_BACKEND_DWC2 {
+        const HCCHAR0: u64 = 0x500;
+        const CHDIS: u32 = 1 << 30;
+        const CHENA: u32 = 1 << 31;
+        const GAHBCFG: u64 = 0x008;
+        const GRSTCTL: u64 = 0x010;
+        const DMA_EN: u32 = 1 << 5;
+        const CSFTRST: u32 = 1;
+        for ch in 0..8 {
+            let off = HCCHAR0 + 0x20 * ch;
+            let v = reg_read(base, off);
+            if v & CHENA != 0 {
+                reg_write(base, off, v | CHDIS);
+            }
+        }
+        reg_write(base, GAHBCFG, reg_read(base, GAHBCFG) & !DMA_EN);
+        reg_write(base, GRSTCTL, CSFTRST);
+        spin_until(|| reg_read(base, GRSTCTL) & CSFTRST == 0)
+    } else {
+        const USBCMD_RS: u32 = 1;
+        const USBSTS_HCH: u32 = 1;
+        let op = u64::from(reg_read(base, 0) & 0xff);
+        reg_write(base, op, reg_read(base, op) & !USBCMD_RS);
+        spin_until(|| reg_read(base, op + 4) & USBSTS_HCH != 0)
+    }
+}
+
+/// Halts the controller, unmaps the register window and frees its page table.
+fn halt_and_unmap(i: usize) {
+    if MAPPED.load(Acquire) == 0 {
+        return;
+    }
+    if halt_controller() {
+        kernel::bsp::uart::puts("usb: hc halted\n");
+    } else {
+        POISON.store(1, Release);
+        kernel::bsp::uart::puts("usb: hc halt timeout, pool quarantined\n");
+    }
+    let (root, l3) = (MAP_ROOT.load(Acquire), MAP_L3.load(Acquire) as usize);
+    {
+        let _g = transaction();
+        unsafe { aspace::driver_remove(root, i + 1) }
+    }
+    unsafe { ram::give(l3, 1) };
+    MAPPED.store(0, Release);
 }
 
 fn quiesce() {
@@ -144,40 +231,38 @@ fn bus_addr(offset: u64, len: u64) -> Result<u64, u64> {
     Ok(POOL_BUS.load(Acquire) + off as u64)
 }
 
-fn mmio(write: bool, window: u64, off: u64, val: u64) -> Result<u64, u64> {
+/// Maps the controller registers into the owner. Leader only, once per bind.
+fn map_window(i: usize, index: u64) -> Result<u64, u64> {
     if CPU.load(Acquire) == NONE || QUIESCED.load(Acquire) != 0 {
         return Err(8);
     }
-    if window >= WINDOWS.load(Acquire) {
+    if index >= WINDOWS.load(Acquire) {
         return Err(3);
     }
-    let base = BAR_BASE.load(Acquire);
-    let size = BAR_SIZE.load(Acquire);
-    if base == 0 || size == 0 {
+    if MAPPED.load(Acquire) != 0 {
+        return Err(2);
+    }
+    let (base, size) = (BAR_BASE.load(Acquire), BAR_SIZE.load(Acquire));
+    if base == 0 || base % PAGE as u64 != 0 {
         return Err(5);
     }
-    if off % 4 != 0 || off.checked_add(4).is_none_or(|end| end > size) {
-        return Err(3);
-    }
-    let addr = (base + off) as usize;
-    if write {
-        unsafe {
-            asm!("dmb oshst", options(nostack));
-            (addr as *mut u32).write_volatile(val as u32);
-            asm!("dsb sy", options(nostack));
-        }
-        Ok(0)
-    } else {
-        let v = unsafe {
-            let x = (addr as *const u32).read_volatile();
-            asm!("dmb oshld", options(nostack));
-            x
-        };
-        Ok(v as u64)
-    }
+    let pages = policy::usb_window_pages(size)?;
+    let l3 = ram::take(1).ok_or(12u64)?;
+    let root = unsafe { (*tcb(i)).root & 0xffff_ffff };
+    let va = {
+        let _g = transaction();
+        unsafe { aspace::driver_install_device(root, l3, base, pages) }
+    };
+    MAP_ROOT.store(root, Release);
+    MAP_L3.store(l3 as u64, Release);
+    MAPPED.store(1, Release);
+    kernel::bsp::uart::puts("usb: window mapped pages=");
+    kernel::bsp::uart::put_u64_decimal(pages as u64);
+    kernel::bsp::uart::puts("\n");
+    Ok(va)
 }
 
-pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64> {
+pub(super) fn call(i: usize, op: u64, a: u64, b: u64, _c: u64) -> Result<u64, u64> {
     let pid = DIR[i].pid.load(Acquire);
     if !leader(i) || driver::device(pid) != Some(USB) {
         return Err(8);
@@ -191,8 +276,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
     match op {
         133 => Ok(WINDOWS.load(Acquire)),
         134 => window(a),
-        135 => mmio(false, a, b, 0),
-        136 => mmio(true, a, b, c).map(|_| 0),
+        135 => map_window(i, a),
         137 => bus_addr(a, if b == 0 { 4096 } else { b }),
         138 => {
             wait(i, Block::Usb, a)?;

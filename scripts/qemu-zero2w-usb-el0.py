@@ -8,7 +8,7 @@ DWC2 bind:
 
   - ``usbinit: supervisor online``
   - ``usbd: UsbHost bound backend=Dwc2``
-  - ``usbd: Dwc2 GSNPSID mediated OK`` (preferred) or catalogue window live
+  - ``usbd: regs mapped`` and ``usbd: dwc2 GSNPSID=0x4f54``
 
 Does **not** require BOT (see ``qemu-zero2w-usb-bot.py`` / ``just test-zero2w-usb-bot``).
 See ``docs/zero2w-el0.md``.
@@ -33,7 +33,8 @@ NEEDLES = (
     b"Board: rpi-zero2w",
     b"usbinit: supervisor online",
     b"usbd: UsbHost bound backend=Dwc2",
-    b"usbd: Dwc2 GSNPSID mediated OK",
+    b"usbd: regs mapped",
+    b"usbd: dwc2 GSNPSID=0x4f54",
 )
 
 
@@ -114,7 +115,7 @@ def main() -> int:
         serial, missing = run_serial(cmd, root, NEEDLES, timeout)
         check_serial("qemu-zero2w-usb-el0", serial, missing)
         print(
-            "raspi3ap rpi-zero2w: Usb0+usbd Dwc2 bind OK + GSNPSID mediated (BOT not claimed)",
+            "raspi3ap rpi-zero2w: Usb0+usbd Dwc2 bind OK + GSNPSID via mapped regs (BOT not claimed)",
             flush=True,
         )
         return 0

@@ -101,6 +101,48 @@ pub struct UsbWindow {
     pub mmio_live: bool,
 }
 
+/// Device-memory register window owned by this process. Offsets in bytes.
+pub struct Regs {
+    base: *mut u32,
+    len: usize,
+}
+
+impl Regs {
+    /// Reads the 32-bit register at `off`.
+    ///
+    /// # Panics
+    /// Panics when `off` is unaligned or outside the window.
+    pub fn read32(&self, off: u64) -> u32 {
+        unsafe { self.reg(off).read_volatile() }
+    }
+
+    /// Writes the 32-bit register at `off`.
+    ///
+    /// # Panics
+    /// Panics when `off` is unaligned or outside the window.
+    pub fn write32(&self, off: u64, value: u32) {
+        unsafe { self.reg(off).write_volatile(value) }
+    }
+
+    /// Window length in bytes.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Indicates whether the window is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn reg(&self, off: u64) -> *mut u32 {
+        assert!(
+            off % 4 == 0 && (off as usize) < self.len,
+            "register offset outside window"
+        );
+        unsafe { self.base.add(off as usize / 4) }
+    }
+}
+
 /// Bound USB host-controller lease. On qemu_virt, bind programs qemu-xhci BAR0.
 pub struct UsbHost {
     backend: UsbBackend,
@@ -132,13 +174,17 @@ impl UsbHost {
             mmio_live: (w >> 41) & 1 != 0,
         })
     }
-    /// Mediated register read (CAPLENGTH at window 0 / offset 0 after bind).
-    pub fn read(&self, window: u64, offset: u64) -> Result<u32, u64> {
-        invoke(135, window, offset, 0).map(|v| v as u32)
-    }
-    /// Mediated register write into the programmed BAR window.
-    pub fn write(&self, window: u64, offset: u64, value: u32) -> Result<(), u64> {
-        invoke(136, window, offset, value as u64).map(|_| ())
+    /// Maps controller window `window` into this process as Device memory.
+    ///
+    /// The kernel grants the mapping under the exclusive `Usb0` lease and halts the controller on
+    /// release.
+    pub fn map(&self, window: u64) -> Result<Regs, u64> {
+        let size = self.window(window)?.size as usize;
+        let va = invoke(135, window, 0, 0)?;
+        Ok(Regs {
+            base: va as *mut u32,
+            len: size,
+        })
     }
     /// Bus address, as the controller sees it, for a page-aligned span inside the pinned pool.
     pub fn bus_addr(&self, offset: usize, len: usize) -> Result<u64, u64> {

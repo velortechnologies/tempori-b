@@ -13,7 +13,7 @@
 use crate::enumerate::{self, CONFIG_BUF_LEN};
 use crate::log::{write_dec, write_hex2, write_hex8, write_msd};
 use crate::transport::{self, XhciBulk};
-use tempori::driver::UsbHost;
+use tempori::driver::{Regs, UsbHost};
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
 use tempori::write;
@@ -68,6 +68,7 @@ struct SlotState {
 /// xHCI HostController with DMA pool state for rings and BOT buffers.
 pub struct Xhci {
     host: UsbHost,
+    regs: Regs,
     pool_va: *mut u8,
     op_base: u64,
     rt_base: u64,
@@ -115,13 +116,13 @@ impl Xhci {
     ///
     /// `pool_va` must be the mapped `USB_POOL_PAGES` object already pinned by
     /// [`UsbHost::bind`]. Pool layout: [`tempori_usb::xhci::pool`].
-    pub fn bring_up(host: UsbHost, pool_va: *mut u8) -> Result<Self, u64> {
-        let cap0 = host.read(0, cap::CAPLENGTH)?;
-        let hcs1 = host.read(0, cap::HCSPARAMS1)?;
-        let hcs2 = host.read(0, cap::HCSPARAMS2)?;
-        let hcc1 = host.read(0, cap::HCCPARAMS1)?;
-        let db_off = host.read(0, cap::DBOFF)? as u64 & !0x3;
-        let rts_off = host.read(0, cap::RTSOFF)? as u64 & !0x1f;
+    pub fn bring_up(host: UsbHost, regs: Regs, pool_va: *mut u8) -> Result<Self, u64> {
+        let cap0 = regs.read32(cap::CAPLENGTH);
+        let hcs1 = regs.read32(cap::HCSPARAMS1);
+        let hcs2 = regs.read32(cap::HCSPARAMS2);
+        let hcc1 = regs.read32(cap::HCCPARAMS1);
+        let db_off = regs.read32(cap::DBOFF) as u64 & !0x3;
+        let rts_off = regs.read32(cap::RTSOFF) as u64 & !0x1f;
         let cap_len = (cap0 & 0xff) as u64;
         let op_base = cap_len;
         let rt_base = rts_off;
@@ -139,9 +140,9 @@ impl Xhci {
         write_dec(ports as u32);
         write(b"\n");
 
-        halt_and_reset(&host, op_base)?;
+        halt_and_reset(&regs, op_base)?;
 
-        let pagesize = host.read(0, op_base + op::PAGESIZE)?;
+        let pagesize = regs.read32(op_base + op::PAGESIZE);
         if pagesize & 1 == 0 {
             write(b"usbd: xhci pagesize unsupported\n");
             return Err(5);
@@ -180,11 +181,11 @@ impl Xhci {
         }
 
         let dcbaap = host.bus_addr(pool::DCBAA_OFF, 4096)?;
-        write64(&host, op_base + op::DCBAAP, dcbaap)?;
+        write64(&regs, op_base + op::DCBAAP, dcbaap)?;
 
         let cmd_bus = host.bus_addr(pool::CMD_RING_OFF, 4096)?;
         init_ring_link(pool_va, pool::CMD_RING_OFF, cmd_bus);
-        write64(&host, op_base + op::CRCR, cmd_bus | crcr::RCS)?;
+        write64(&regs, op_base + op::CRCR, cmd_bus | crcr::RCS)?;
 
         let evt_bus = host.bus_addr(pool::EVT_RING_OFF, 4096)?;
         let erst_bus = host.bus_addr(pool::ERST_OFF, 4096)?;
@@ -193,19 +194,19 @@ impl Xhci {
             let p = pool_va.add(pool::ERST_OFF) as *mut ErstEntry;
             p.write_volatile(erst);
         }
-        host.write(0, rt_base + rt::ERSTSZ, 1)?;
-        write64(&host, rt_base + rt::ERSTBA, erst_bus)?;
-        write64(&host, rt_base + rt::ERDP, evt_bus)?;
+        regs.write32(rt_base + rt::ERSTSZ, 1);
+        write64(&regs, rt_base + rt::ERSTBA, erst_bus)?;
+        write64(&regs, rt_base + rt::ERDP, evt_bus)?;
 
         let max_slots_en = if slots == 0 { 1 } else { slots };
-        host.write(0, op_base + op::CONFIG, max_slots_en)?;
+        regs.write32(op_base + op::CONFIG, max_slots_en);
 
-        let cmd = host.read(0, op_base + op::USBCMD)?;
-        host.write(0, op_base + op::USBCMD, (cmd & !usbcmd::INTE) | usbcmd::RS)?;
+        let cmd = regs.read32(op_base + op::USBCMD);
+        regs.write32(op_base + op::USBCMD, (cmd & !usbcmd::INTE) | usbcmd::RS);
 
         let mut ran = false;
         for _ in 0..100 {
-            let sts = host.read(0, op_base + op::USBSTS)?;
+            let sts = regs.read32(op_base + op::USBSTS);
             if sts & usbsts::HCH == 0 {
                 ran = true;
                 break;
@@ -222,11 +223,12 @@ impl Xhci {
             write(b"usbd: xhci no extended capabilities\n");
             5u64
         })?;
-        let ports_table = ProtocolTable::parse(xecp, |off| host.read(0, off).unwrap_or(0));
+        let ports_table = ProtocolTable::parse(xecp, |off| regs.read32(off));
         write_port_ranges(&ports_table);
 
         let mut xhci = Self {
             host,
+            regs,
             pool_va,
             op_base,
             rt_base,
@@ -314,10 +316,10 @@ impl Xhci {
                     continue;
                 }
                 let off = portsc_offset(self.op_base, port);
-                if self.host.read(0, off)? & portsc::PP == 0 {
-                    let psc = self.host.read(0, off)?;
-                    self.host
-                        .write(0, off, (psc & portsc::PRESERVE) | portsc::PP)?;
+                if self.regs.read32(off) & portsc::PP == 0 {
+                    let psc = self.regs.read32(off);
+                    self.regs
+                        .write32(off, (psc & portsc::PRESERVE) | portsc::PP);
                 }
                 self.on_port_change(port)?;
             }
@@ -333,10 +335,7 @@ impl Xhci {
         }
         write(b"usbd: xhci port CCS timeout\n");
         for port in 1..=self.max_ports {
-            let psc = self
-                .host
-                .read(0, portsc_offset(self.op_base, port))
-                .unwrap_or(0);
+            let psc = self.regs.read32(portsc_offset(self.op_base, port));
             write(b"usbd: xhci PORTSC");
             write_dec(port as u32);
             write(b"=0x");
@@ -352,7 +351,7 @@ impl Xhci {
         if port == 0 || port > self.max_ports {
             return Ok(());
         }
-        let psc = self.host.read(0, portsc_offset(self.op_base, port))?;
+        let psc = self.regs.read32(portsc_offset(self.op_base, port));
         self.clear_port_change(port)?;
         if psc & portsc::CCS != 0 {
             self.queue_port(port);
@@ -390,7 +389,7 @@ impl Xhci {
         write_dec(port as u32);
         write(b"\n");
 
-        let psc = self.host.read(0, portsc_offset(self.op_base, port))?;
+        let psc = self.regs.read32(portsc_offset(self.op_base, port));
         let root_speed = portsc::speed(psc);
         if root_speed == 0 {
             write(b"usbd: xhci port speed unknown\n");
@@ -431,7 +430,7 @@ impl Xhci {
         if self.ports.protocol_of(port) == Some(Protocol::Usb3) {
             let off = portsc_offset(self.op_base, port);
             for _ in 0..100 {
-                let psc = self.host.read(0, off)?;
+                let psc = self.regs.read32(off);
                 if psc & portsc::CCS != 0 && psc & portsc::PED != 0 {
                     self.clear_port_change(port)?;
                     return Ok(());
@@ -1024,7 +1023,8 @@ impl Xhci {
 
     fn doorbell(&self, slot: u8, target: u8) -> Result<(), u64> {
         let off = doorbell_offset(self.db_base, slot);
-        self.host.write(0, off, target as u32)
+        self.regs.write32(off, target as u32);
+        Ok(())
     }
 
     fn wait_cmd_completion(&mut self) -> Result<Trb, u64> {
@@ -1115,19 +1115,18 @@ impl Xhci {
         // Advance ERDP to next dequeue position (clear EHB).
         let evt_bus = self.host.bus_addr(pool::EVT_RING_OFF, 4096)?;
         let erdp = evt_bus + (self.evt_idx as u64) * 16;
-        write64(&self.host, self.rt_base + rt::ERDP, erdp)?;
+        write64(&self.regs, self.rt_base + rt::ERDP, erdp)?;
         // Clear USBSTS EINT if set (RW1C).
-        let sts = self.host.read(0, self.op_base + op::USBSTS)?;
+        let sts = self.regs.read32(self.op_base + op::USBSTS);
         if sts & usbsts::EINT != 0 {
-            self.host
-                .write(0, self.op_base + op::USBSTS, usbsts::EINT)?;
+            self.regs.write32(self.op_base + op::USBSTS, usbsts::EINT);
         }
         Ok(Some(trb))
     }
 
     fn clear_port_change(&self, port: u8) -> Result<(), u64> {
         let off = portsc_offset(self.op_base, port);
-        let psc = self.host.read(0, off)?;
+        let psc = self.regs.read32(off);
         let clear = psc
             & (portsc::CSC
                 | portsc::PEC
@@ -1138,7 +1137,7 @@ impl Xhci {
                 | portsc::CEC);
         if clear != 0 {
             let neutral = (psc & portsc::PRESERVE) | clear;
-            self.host.write(0, off, neutral)?;
+            self.regs.write32(off, neutral);
         }
         Ok(())
     }
@@ -1150,7 +1149,7 @@ impl HostController for Xhci {
             return Err(3);
         }
         let off = portsc_offset(self.op_base, port.0);
-        let psc = self.host.read(0, off)?;
+        let psc = self.regs.read32(off);
         if psc & portsc::CCS == 0 {
             write(b"usbd: xhci port no CCS\n");
             return Err(6);
@@ -1164,11 +1163,11 @@ impl HostController for Xhci {
             | portsc::PRC
             | portsc::PLC
             | portsc::CEC;
-        self.host.write(0, off, v)?;
+        self.regs.write32(off, v);
 
         let mut ped = false;
         for _ in 0..500 {
-            let s = self.host.read(0, off)?;
+            let s = self.regs.read32(off);
             if s & portsc::PR == 0 && s & portsc::PED != 0 {
                 ped = true;
                 // Clear PRC / CSC.
@@ -1180,8 +1179,8 @@ impl HostController for Xhci {
                         | portsc::PRC
                         | portsc::PLC
                         | portsc::CEC);
-                self.host
-                    .write(0, off, (s & portsc::PRESERVE) | clear | portsc::PP)?;
+                self.regs
+                    .write32(off, (s & portsc::PRESERVE) | clear | portsc::PP);
                 break;
             }
             // Consume PSC events while waiting.
@@ -1194,7 +1193,7 @@ impl HostController for Xhci {
         }
         if !ped {
             write(b"usbd: xhci port reset PED timeout PORTSC=0x");
-            let s = self.host.read(0, off).unwrap_or(0);
+            let s = self.regs.read32(off);
             write_hex8(s);
             write(b"\n");
             return Err(6);
@@ -1474,23 +1473,23 @@ fn init_ring_link(pool_va: *mut u8, ring_off: usize, ring_bus: u64) {
     }
 }
 
-fn halt_and_reset(host: &UsbHost, op_base: u64) -> Result<(), u64> {
-    let sts = host.read(0, op_base + op::USBSTS)?;
+fn halt_and_reset(regs: &Regs, op_base: u64) -> Result<(), u64> {
+    let sts = regs.read32(op_base + op::USBSTS);
     if sts & usbsts::HCH == 0 {
-        let cmd = host.read(0, op_base + op::USBCMD)?;
-        host.write(0, op_base + op::USBCMD, cmd & !usbcmd::RS)?;
+        let cmd = regs.read32(op_base + op::USBCMD);
+        regs.write32(op_base + op::USBCMD, cmd & !usbcmd::RS);
         for _ in 0..100 {
-            if host.read(0, op_base + op::USBSTS)? & usbsts::HCH != 0 {
+            if regs.read32(op_base + op::USBSTS) & usbsts::HCH != 0 {
                 break;
             }
             sleep_until(now() + 1_000_000);
         }
     }
-    let cmd = host.read(0, op_base + op::USBCMD)?;
-    host.write(0, op_base + op::USBCMD, cmd | usbcmd::HCRST)?;
+    let cmd = regs.read32(op_base + op::USBCMD);
+    regs.write32(op_base + op::USBCMD, cmd | usbcmd::HCRST);
     for _ in 0..200 {
-        let c = host.read(0, op_base + op::USBCMD)?;
-        let s = host.read(0, op_base + op::USBSTS)?;
+        let c = regs.read32(op_base + op::USBCMD);
+        let s = regs.read32(op_base + op::USBSTS);
         if c & usbcmd::HCRST == 0 && s & usbsts::CNR == 0 {
             return Ok(());
         }
@@ -1499,9 +1498,10 @@ fn halt_and_reset(host: &UsbHost, op_base: u64) -> Result<(), u64> {
     Err(6)
 }
 
-fn write64(host: &UsbHost, offset: u64, value: u64) -> Result<(), u64> {
-    host.write(0, offset, value as u32)?;
-    host.write(0, offset + 4, (value >> 32) as u32)
+fn write64(regs: &Regs, offset: u64, value: u64) -> Result<(), u64> {
+    regs.write32(offset, value as u32);
+    regs.write32(offset + 4, (value >> 32) as u32);
+    Ok(())
 }
 
 /// Prints `usbd: xhci ports usb3=1..4 usb2=5..8`.

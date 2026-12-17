@@ -1,7 +1,7 @@
 //! DWC2 (Synopsys DesignWare USB 2.0 OTG) host backend for BCM283x /
 //! QEMU `raspi3ap`.
 //!
-//! Buffer-DMA host channels via mediated [`UsbHost`] MMIO. Completions are
+//! Buffer-DMA host channels via mapped [`Regs`] MMIO. Completions are
 //! **polled** (`HCINT.CHH`) — Zero's IRQ model is BCM2836 local; EL0 has no
 //! USB wait edge yet. HCDMA takes the bus address the kernel
 //! computes from the DTB `dma-ranges` ([`UsbHost::bus_addr`]). Success ends with `usbd: bot sector0 OK` only when
@@ -10,7 +10,7 @@
 use crate::enumerate::{self, CONFIG_BUF_LEN};
 use crate::log::{write_dec, write_hex8, write_msd};
 use crate::transport::{self, Dwc2Bulk};
-use tempori::driver::UsbHost;
+use tempori::driver::{Regs, UsbHost};
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
 use tempori::write;
@@ -22,7 +22,6 @@ use tempori_usb::hc::{
 use tempori_usb::msc::{DataDir, XferError};
 
 /// BCM2835/2836/2837 (and Zero 2 W / QEMU raspi3*) USB DWC2 register base.
-pub const MMIO_BASE: usize = 0x3f98_0000;
 
 // Core
 const GAHBCFG: u64 = 0x008;
@@ -115,9 +114,10 @@ mod pool {
     pub const DATA_LEN: usize = PAGE_LEN - SECTOR_OFF;
 }
 
-/// DWC2 host controller with mediated MMIO + pool DMA buffers.
+/// DWC2 host controller with mapped MMIO + pool DMA buffers.
 pub struct Dwc2 {
     host: UsbHost,
+    regs: Regs,
     pool_va: *mut u8,
     /// Address assigned to the MSC (0 until SET_ADDRESS).
     dev_addr: u8,
@@ -131,21 +131,16 @@ pub struct Dwc2 {
 }
 
 impl Dwc2 {
-    pub const fn new_stub() -> StubDwc2 {
-        StubDwc2 {
-            mmio_base: MMIO_BASE,
-        }
-    }
-
     /// Core + port bring-up, hard-coded QEMU MSD enum, BOT READ(10) LBA0.
-    pub fn bring_up(host: UsbHost, pool_va: *mut u8) -> Result<Self, u64> {
-        let snps = host.read(0, GSNPSID)?;
+    pub fn bring_up(host: UsbHost, regs: Regs, pool_va: *mut u8) -> Result<Self, u64> {
+        let snps = regs.read32(GSNPSID);
         write(b"usbd: dwc2 GSNPSID=0x");
         write_hex8(snps);
         write(b"\n");
 
         let mut hc = Self {
             host,
+            regs,
             pool_va,
             dev_addr: 0,
             ep0_mps: EP0_MPS_INITIAL,
@@ -380,11 +375,12 @@ impl Dwc2 {
     }
 
     fn rd(&self, off: u64) -> Result<u32, u64> {
-        self.host.read(0, off)
+        Ok(self.regs.read32(off))
     }
 
     fn wr(&self, off: u64, val: u32) -> Result<(), u64> {
-        self.host.write(0, off, val)
+        self.regs.write32(off, val);
+        Ok(())
     }
 
     /// Read-modify HPRT0 without accidentally W1C-clearing change bits.
@@ -678,34 +674,6 @@ fn xfer_error_code(e: XferError) -> u64 {
         XferError::Stall => ERR_STALL,
         XferError::Timeout => ERR_TIMEOUT,
         XferError::Device => 6,
-    }
-}
-
-/// Local stub used when bind fails (no grant / no live window).
-pub struct StubDwc2 {
-    pub mmio_base: usize,
-}
-
-impl HostController for StubDwc2 {
-    fn port_reset(&mut self, _port: PortId) -> Result<(), u64> {
-        Err(8)
-    }
-
-    fn control(
-        &mut self,
-        _addr: DeviceAddress,
-        _setup: &SetupPacket,
-        _data: &mut [u8],
-    ) -> Result<Completion, u64> {
-        Err(8)
-    }
-
-    fn bulk_in(&mut self, _ep: Endpoint, _buf: &mut [u8]) -> Result<Completion, u64> {
-        Err(8)
-    }
-
-    fn bulk_out(&mut self, _ep: Endpoint, _buf: &[u8]) -> Result<Completion, u64> {
-        Err(8)
     }
 }
 

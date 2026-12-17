@@ -16,7 +16,7 @@ Env:
 Subcommands:
   build  — cargo + objcopy only
   probe  — build, boot, require stage0 banner + Board + CurrentEL=1 + DWC2
-           HPRT0 + lease catalogue mediated GSNPSID
+           HPRT0
   run    — interactive QEMU (default)
 """
 
@@ -149,10 +149,6 @@ def cmd_probe(root: Path) -> int:
                 and b"0: ready" in out
                 and b"usb: dwc2 GSNPSID=" in out
                 and b"HPRT0=" in out
-                and b"usb: lease backend=Dwc2" in out
-                and b"mmio_live=1" in out
-                and b"usb: lease GSNPSID=" in out
-                and b"(mediated)" in out
             )
             if want_conn:
                 ready = ready and b"usb: dwc2 port connected" in out
@@ -175,10 +171,6 @@ def cmd_probe(root: Path) -> int:
         b"0: ready",
         b"usb: dwc2 GSNPSID=",
         b"HPRT0=",
-        b"usb: lease backend=Dwc2",
-        b"mmio_live=1",
-        b"usb: lease GSNPSID=",
-        b"(mediated)",
     ]
     if want_conn:
         need.append(b"usb: dwc2 port connected")
@@ -192,7 +184,7 @@ def cmd_probe(root: Path) -> int:
         )
     if b"usermode-1: panic" in out:
         raise SystemExit("qemu-zero2w-boot probe FAILED: usermode panic\n" + text[-2500:])
-    extra = " + dwc2 HPRT0 + lease mediated GSNPSID"
+    extra = " + dwc2 HPRT0"
     if want_conn:
         extra += " + port connected"
     print(f"raspi3ap rpi-zero2w: boot OK + CurrentEL=1 + ready{extra}", flush=True)

@@ -69,11 +69,14 @@ def main() -> int:
     assert proc.stdout is not None
 
     needles = (
+        b"usb: window mapped pages=4",
+        b"usbd: regs mapped",
         b"usbd: xhci ports usb3=1..4 usb2=5..8",
         b"usbd: msd if=0 in=0x81 out=0x02",
         b"usbd: msc ready blocks=16384 block=512",
         b"usbd: bot sector0 OK",
         b"usbd: vfs published",
+        b"usb: hc halted",
     )
     try:
         found, captured = stream_until(proc, list(needles), timeout)

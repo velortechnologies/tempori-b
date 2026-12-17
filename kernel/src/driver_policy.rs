@@ -134,6 +134,15 @@ pub fn pci_bar64_size(lo_mask: u32, hi_mask: u32) -> u64 {
     (!m).wrapping_add(1)
 }
 
+/// Pages mapped into EL0 for a controller register window (4 KiB..=256 KiB, page multiple).
+pub fn usb_window_pages(size: u64) -> Result<usize, u64> {
+    let page = PAGE as u64;
+    if size == 0 || size % page != 0 || size > 64 * page {
+        return Err(3);
+    }
+    Ok((size / page) as usize)
+}
+
 /// Offset into the USB DMA pool must be page-aligned and in-range.
 pub fn usb_bus_offset(pages: u64, offset: u64, len: u64) -> Result<usize, u64> {
     if pages != USB_POOL_PAGES as u64
@@ -146,6 +155,15 @@ pub fn usb_bus_offset(pages: u64, offset: u64, len: u64) -> Result<usize, u64> {
         return Err(3);
     }
     Ok(offset as usize)
+}
+
+#[test]
+fn usb_window_pages_bounds() {
+    assert_eq!(usb_window_pages(0x4000), Ok(4));
+    assert_eq!(usb_window_pages(0x1_0000), Ok(16));
+    assert_eq!(usb_window_pages(0), Err(3));
+    assert_eq!(usb_window_pages(0x1800), Err(3));
+    assert_eq!(usb_window_pages(65 * 4096), Err(3));
 }
 
 #[test]
