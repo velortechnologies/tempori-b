@@ -110,6 +110,10 @@ fn fs_call(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
 #[unsafe(no_mangle)]
 extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<'_>) -> u64 {
     #[cfg(feature = "smp")]
+    if raw.cast::<u64>() == ptr::addr_of!(BARE_TAG) {
+        return crate::secondary::bare::trap(regs, esr);
+    }
+    #[cfg(feature = "smp")]
     if raw.is_null() {
         return crate::secondary::job_call(regs, esr);
     }
@@ -499,3 +503,36 @@ mod jobs {
 }
 #[cfg(feature = "smp")]
 pub use jobs::*;
+
+// A distinct non-null context keeps IRQ/FIQ masked across enter_init's eret.
+// It is compared by address only and never dereferenced as a Context.
+#[cfg(feature = "smp")]
+static BARE_TAG: u64 = 0;
+#[cfg(feature = "smp")]
+pub struct BareImage(Space, u64);
+#[cfg(feature = "smp")]
+impl BareImage {
+    pub fn load(image: &[u8], id: usize) -> Self {
+        let mut args = [0; 256];
+        args[..8].copy_from_slice(&(id as u64).to_le_bytes());
+        let (space, pc) = Space::load(image, &args, &[0; 256], 0).expect("bare ELF");
+        Self(space, pc)
+    }
+    // Four translation tables plus one frame per private leaf (Space::drop).
+    pub fn pinned_pages(&self) -> usize {
+        let Self(space, _) = self;
+        4 + (0..512)
+            .filter(|&k| unsafe { aspace::private_frame(space.0.root, k, false).is_some() })
+            .count()
+    }
+    /// Only on this payload's PE with DAIF masked. No scheduler context.
+    pub unsafe fn run(&self) -> u64 {
+        unsafe {
+            let Self(space, pc) = self;
+            install(space.0.root);
+            let result = enter_init(*pc, SP, ptr::addr_of!(BARE_TAG).cast());
+            install(mmu::default_kernel_ttbr0());
+            result
+        }
+    }
+}

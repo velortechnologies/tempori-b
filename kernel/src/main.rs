@@ -490,6 +490,14 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
             kernel::bsp::uart::puts("smp: CPU0 shared online\n");
             #[cfg(feature = "smp")]
             {
+                if plan.roles.contains(&kernel::topology::Role::Bare) {
+                    assert!(boot_mode == BootMode::Regular);
+                    unsafe {
+                        kernel::usermode1::probe_usermode1_from_dtb(dtb, |_, fs| {
+                            secondary::bare::prepare(&plan, bootargs, fs);
+                        });
+                    }
+                }
                 let mut users = bootargs
                     .split(|b| b.is_ascii_whitespace() || *b == 0)
                     .filter(|s| s.starts_with(b"user="));

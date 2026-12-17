@@ -21,6 +21,15 @@ pub fn test(remote: u8) {
             181,
         )
     }
+    for cpu in 1..s.cpus {
+        if s.role(cpu) == Some(Role::Bare) {
+            check(
+                plan(cpu as u8, 1, Policy::Fifo).spawn(CHILD, 1) == Err(3),
+                199,
+            );
+            write(b"inspect: bare placement rejected\n");
+        }
+    }
     let m = memory().unwrap();
     check(
         m.page_bytes == 4096

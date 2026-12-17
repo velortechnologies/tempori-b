@@ -1,4 +1,5 @@
 //! QEMU virt only: dense Aff0 CPU IDs, PSCI via HVC, no hotplug.
+pub(crate) mod bare;
 pub(crate) mod dynamic;
 pub(crate) mod process;
 use crate::{sched, time};
@@ -164,6 +165,7 @@ extern "C" fn pe_rust(id: usize) -> ! {
         1 => Role::Shared,
         2 => Role::Isolated,
         3 => Role::Dedicated,
+        4 => bare::enter(id),
         _ => park(),
     };
     unsafe {
@@ -206,6 +208,7 @@ pub fn start(plan: &Plan) {
                 Role::Shared => 1,
                 Role::Isolated => 2,
                 Role::Dedicated => 3,
+                Role::Bare => 4,
             },
             Release,
         );
@@ -238,6 +241,10 @@ pub fn start(plan: &Plan) {
     let deadline = time::monotonic_ns() + 2_000_000_000;
     for id in 1..plan.count {
         let r = &REPORTS[id];
+        if plan.roles[id] == Role::Bare {
+            bare::verify(id);
+            continue;
+        }
         let paired = plan.roles[id] != Role::Dedicated;
         loop {
             let ticks = r.busy.load(Acquire);
@@ -349,7 +356,11 @@ pub unsafe fn mail_call(frame: *mut crate::El1IrqFrame) -> Result<(), IpcError> 
         return Ok(());
     }
     let peer = regs[0] as usize;
-    if peer >= MAX_CPUS || peer == me || (peer != 0 && ONLINE[peer].load(Acquire) == 0) {
+    if peer >= MAX_CPUS
+        || peer == me
+        || REPORTS[peer].role.load(Acquire) == 4
+        || (peer != 0 && ONLINE[peer].load(Acquire) == 0)
+    {
         return Err(IpcError::NoSuchTask);
     }
     if regs[8] == mail::WAIT {
@@ -412,6 +423,9 @@ fn echo(id: usize) -> ! {
 fn check_mail(plan: &Plan) {
     let mut response = Packet::EMPTY;
     for id in 1..plan.count {
+        if plan.roles[id] == Role::Bare {
+            continue;
+        }
         let deadline = time::monotonic_ns() + 3_000_000_000;
         if plan.roles[id] == Role::Shared {
             while REPORTS[id].waits.load(Acquire) == 0 {
@@ -1029,7 +1043,10 @@ fn verify_pair() {
             assert!(time::monotonic_ns() < deadline)
         }
         assert_eq!(RESULTS[0].load(Acquire), 1);
-        assert_eq!(crate::ram::free(), crate::ram::initial());
+        assert_eq!(
+            crate::ram::free() + bare::pinned_pages(),
+            crate::ram::initial()
+        );
         uart::puts("proc: lifecycle OK\n");
         return;
     }
@@ -1056,7 +1073,10 @@ fn verify_pair() {
             assert_eq!(RECEIVED[i].load(Acquire), 256);
         }
         assert_eq!(crate::heap::RAM.used_pages(), 0);
-        assert_eq!(crate::ram::free(), crate::ram::initial());
+        assert_eq!(
+            crate::ram::free() + bare::pinned_pages(),
+            crate::ram::initial()
+        );
         assert_eq!(crate::heap::RAM.cached_live(), 0);
         uart::puts(if mode == 11 {
             "mm: four jobs reclaimed\n"

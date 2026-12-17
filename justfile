@@ -158,3 +158,6 @@ test-aspace:
 test-dynamic:
     cargo test -p kernel --lib runqueue
     python3 scripts/dynamic-smoke.py 5
+
+test-bare:
+    python3 scripts/bare-smoke.py

@@ -23,6 +23,7 @@ pub enum Role {
     Shared,
     Isolated,
     Dedicated,
+    Bare,
 }
 impl System {
     pub fn role(&self, cpu: u64) -> Option<Role> {
@@ -34,6 +35,7 @@ impl System {
             1 => Some(Role::Shared),
             2 => Some(Role::Isolated),
             3 => Some(Role::Dedicated),
+            4 => Some(Role::Bare),
             _ => None,
         }
     }

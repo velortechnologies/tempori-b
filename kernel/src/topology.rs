@@ -5,6 +5,7 @@ pub enum Role {
     Shared,
     Isolated,
     Dedicated,
+    Bare,
 }
 impl Role {
     pub fn name(self) -> &'static str {
@@ -12,6 +13,7 @@ impl Role {
             Self::Shared => "shared",
             Self::Isolated => "isolated",
             Self::Dedicated => "dedicated",
+            Self::Bare => "bare",
         }
     }
 }
@@ -33,7 +35,7 @@ pub fn parse(args: &[u8]) -> Result<Plan, &'static str> {
         roles: [Role::Shared; MAX_CPUS],
         probe: false,
     };
-    let mut seen = [false; 3];
+    let mut seen = [false; 4];
     for word in args.split(|b| b.is_ascii_whitespace() || *b == 0) {
         let Some(i) = word.iter().position(|&b| b == b'=') else {
             continue;
@@ -42,6 +44,7 @@ pub fn parse(args: &[u8]) -> Result<Plan, &'static str> {
             b"smp" => 0,
             b"isolated" => 1,
             b"dedicated" => 2,
+            b"bare" => 3,
             _ => continue,
         };
         if core::mem::replace(&mut seen[key], true) {
@@ -72,6 +75,8 @@ pub fn parse(args: &[u8]) -> Result<Plan, &'static str> {
                 }
                 *role = if key == 1 {
                     Role::Isolated
+                } else if key == 3 {
+                    Role::Bare
                 } else {
                     Role::Dedicated
                 };
@@ -81,6 +86,7 @@ pub fn parse(args: &[u8]) -> Result<Plan, &'static str> {
     if p.roles[p.count..].iter().any(|r| *r != Role::Shared) {
         return Err("role outside active CPUs");
     }
+    bare_jobs(&p, args)?;
     Ok(p)
 }
 #[cfg(test)]
@@ -126,7 +132,7 @@ mod tests {
 /// Static admission: an unbound task may be placed only on a shared PE.
 /// The idle context is not a job. Jobs never move after installation.
 pub fn admits(role: Role, cpu: usize, pin: Option<usize>, jobs: usize) -> bool {
-    if role == Role::Dedicated && jobs != 0 {
+    if role == Role::Bare || (role == Role::Dedicated && jobs != 0) {
         return false;
     }
     match pin {
@@ -208,5 +214,58 @@ fn placements() {
         "job=1:/a job=1:/b job=2:/c job=2:/d job=3:/e",
     ] {
         assert!(jobs(&plan, args.as_bytes()).is_err())
+    }
+}
+
+/// Bare payloads never enter the scheduled job directory.
+pub fn bare_jobs<'a>(
+    plan: &Plan,
+    args: &'a [u8],
+) -> Result<[Option<&'a [u8]>; MAX_CPUS], &'static str> {
+    let mut list = [None; MAX_CPUS];
+    for s in args
+        .split(|b| b.is_ascii_whitespace() || *b == 0)
+        .filter_map(|s| s.strip_prefix(b"barejob="))
+    {
+        let [digit, b':', b'/', _, ..] = s else {
+            return Err("expected barejob=CPU:/path");
+        };
+        let cpu = number(core::slice::from_ref(digit))?;
+        if cpu == 0
+            || cpu >= plan.count
+            || plan.roles[cpu] != Role::Bare
+            || s.len() > 257
+            || list[cpu].is_some()
+        {
+            return Err("invalid bare placement");
+        }
+        list[cpu] = Some(&s[2..]);
+    }
+    Ok(list)
+}
+#[test]
+fn bare_placement() {
+    let args = b"smp=8 isolated=2 dedicated=3 bare=4-5,7 barejob=7:/sbin/rt";
+    let p = parse(args).unwrap();
+    assert_eq!(p.roles[4], Role::Bare);
+    assert_eq!(bare_jobs(&p, args).unwrap()[7], Some(&b"/sbin/rt"[..]));
+    assert!(!admits(Role::Bare, 7, Some(7), 0));
+    assert!(jobs(&p, b"job=7:/x").is_err());
+}
+#[test]
+fn bare_rejects_conflicts() {
+    for s in [
+        "smp=2 bare=0",
+        "smp=2 bare=2",
+        "smp=3 bare=1 bare=2",
+        "smp=2 bare=1 isolated=1",
+        "smp=2 dedicated=1 bare=1",
+        "smp=2 barejob=1:/x",
+        "smp=2 bare=1 barejob=1:/x barejob=1:/y",
+        "smp=2 bare=1 barejob=1:/",
+        "smp=2 bare=1 barejob=8:/a",
+        "smp=probe bare=1",
+    ] {
+        assert!(parse(s.as_bytes()).is_err(), "{s}");
     }
 }

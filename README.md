@@ -179,3 +179,5 @@ Native process status and PID-scoped channels: `just test-bird` ([ABI](docs/proc
 ### Scheduler v2 and dynamic processes (opt-in)
 
 See [dynamic EL0](docs/dynamic.md), [native threads SDK](docs/threads.md), [shared memory](docs/shm.md) and [introspection](docs/inspect.md). Run `just test-dynamic` or `./run smp=3 dynroot=/sbin/dyninit`. Static and boot-shell profiles remain available.
+
+[Independent bare CPU role and boot payloads](docs/bare.md) (QEMU virt SMP).
