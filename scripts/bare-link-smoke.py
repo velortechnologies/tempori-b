@@ -26,7 +26,7 @@ def shell(cmd=None):
     return buf[:-5].split(b"\r\n",1)[-1].strip()
 try:
     shell()
-    assert shell(b"cd /sys/bare/3")==b""
+    assert shell(b"cd /bird/sys/bare/3")==b""
     assert shell(b"cat name")==b"motor-control"
     assert shell(b"cat version")==b"1"
     assert shell(b"cat state")==b"running"

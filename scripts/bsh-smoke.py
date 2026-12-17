@@ -33,7 +33,7 @@ try:
     if boot.count(b"affinity OK") != 7:
         raise RuntimeError(boot[-1500:])
     cases = [
-        (b"ls", b"sys/\r\nbin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
+        (b"ls", b"bird/\r\nbin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
         (b"ls /bin", b"bsh\r\nls\r\nenv\r\ncat\r\n"),
         (b"ls /sbin", b"init\r\ncapd\r\nprocd\r\n"),
         (b"ls /etx\x7fc", b"hostname\r\n"),
@@ -58,7 +58,12 @@ try:
         (b"A=" + b"x"*240, b"bsh: environment full\r\n"),
     ]
     cases += [
-        (b"cd /sys/cpu", b""),
+        (b"ls /sys", b"ls: no such directory\r\n"),
+        (b"ls /bird", b"sys/\r\n"),
+        (b"ls /bird/sysx", b"ls: no such directory\r\n"),
+        (b"cat /bird/sys/cpu/0", b"housekeeping\n"),
+        (b"cd /bird", b""),
+        (b"cd sys/cpu", b""),
         (b"cat 0", b"housekeeping\n"),
         (b"cat 2", b"isolated\n" if isolated else b"shared\n"),
         (b"cat 3", b"dedicated\n" if isolated else b"shared\n"),
@@ -90,7 +95,7 @@ try:
         (b"cat ../etc/hostname", b"tempori-b\n"),
         (b"./ls ../etc", b"hostname\r\n"),
         (b"cd", b""),
-        (b"/bin/ls", b"sys/\r\nbin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
+        (b"/bin/ls", b"bird/\r\nbin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
     ]
     for cmd, reply in cases:
         p.stdin.write(cmd + b"\r")

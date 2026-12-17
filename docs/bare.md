@@ -31,7 +31,7 @@ containment and mixed topology tests; not a physical board benchmark.
 ## Boot link v1 (supersedes the no-SHM limitation above)
 
     ./run smp=4 bare=3 barejob=3:/sbin/bareio user=bsh
-    cd /sys/bare/3
+    cd /bird/sys/bare/3
     cat name version state channels heartbeat
     python3 scripts/bare-link-smoke.py  # run on the development host
 

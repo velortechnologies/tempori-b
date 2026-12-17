@@ -15,7 +15,38 @@ impl Backend for Boot {
 }
 #[path = "sysfs.rs"]
 mod sysfs;
-static MOUNTS: &[(&[u8], &dyn Backend)] = &[(b"sys", &sysfs::Sys)];
+struct Bird;
+impl Bird {
+    fn sys_path(p: &[u8]) -> Option<&[u8]> {
+        if p == b"/sys" {
+            Some(b"/")
+        } else {
+            p.strip_prefix(b"/sys").filter(|s| s.starts_with(b"/"))
+        }
+    }
+}
+impl Backend for Bird {
+    fn list(&self, p: &[u8], i: u64, out: &mut [u8]) -> i64 {
+        if p == b"/" {
+            if i != 0 {
+                return 0;
+            }
+            if out.len() < 3 {
+                return -34;
+            }
+            out[..3].copy_from_slice(b"sys");
+            return 65536 + 3;
+        }
+        Self::sys_path(p).map_or(-2, |tail| sysfs::Sys.list(tail, i, out))
+    }
+    fn read(&self, p: &[u8], offset: u64, out: &mut [u8]) -> i64 {
+        if p == b"/" {
+            return -21;
+        }
+        Self::sys_path(p).map_or(-2, |tail| sysfs::Sys.read(tail, offset, out))
+    }
+}
+static MOUNTS: &[(&[u8], &dyn Backend)] = &[(b"bird", &Bird)];
 fn route(p: &[u8]) -> (&'static dyn Backend, &[u8], bool) {
     for &(name, fs) in MOUNTS {
         if let Some(tail) = p[1..].strip_prefix(name) {
