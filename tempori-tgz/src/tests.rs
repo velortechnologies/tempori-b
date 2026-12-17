@@ -304,3 +304,15 @@ fn port_errors_do_not_retry() {
         assert_eq!(p.puts, op as u32);
     }
 }
+
+#[test]
+fn tgzd_after_power_cycle_is_not_csp_ready() {
+    let mut b = Mock::new();
+    b.regs.insert((0x3325, 0), (0xb2, 4));
+    b.regs.insert((0x3425, 0), (0x92, 4));
+    let maps = [b.regs[&(0x1c12, 1)].0, b.regs[&(0x1c13, 1)].0];
+    assert_eq!(maps, NATIVE);
+    assert_eq!(configure_pass(&mut b, 500), Err(18));
+    assert_eq!(b.writes, 0);
+    assert!(csp_position_image(ID, maps, [40; 2], 772832).is_none());
+}
