@@ -220,6 +220,11 @@ supervisor can select this dedicated session on ethercat0. There is no
 raw setpoint interface. The local shell is trusted; a forwarded console
 is NOT proof of physical presence. Keep unattended deployment unarmed.
 
+Position 0x6064 is signed data, including zero. Never gate diagnostics on
+a nonzero position. Check axis state via PDO 0x6041: NotReady (including
+0x0000) reports 34 (0x22). The independent position agreement check
+still applies when Disabled, including at the origin.
+
 * check-csp: commissioning with both axes independently inhibited. Requires
   PRE-OP and verified CSP metadata. Programs SM/FMMU and DC, exchanges
   disabled hold images in SAFE-OP and checks the ESC watchdog. It is

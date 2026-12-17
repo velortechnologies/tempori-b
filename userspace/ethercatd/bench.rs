@@ -25,7 +25,7 @@ impl Master {
         alive: &mut impl FnMut(u64, u64) -> bool,
     ) -> R<i32> {
         use fixed::{
-            bench::{Stroke, hold, stationary},
+            bench::{Stroke, hold, check_stationary},
             motion::Sample,
         };
         self.end = now() + 700_000_000;
@@ -89,17 +89,18 @@ impl Master {
         if c.operational
             || c.measured != [3, 0]
             || c.expected != [3, 0]
-            || !stationary(&c.image[40..80], origin)
         {
             return Err(31);
         }
+        check_stationary(&c.image[40..80], origin)?;
         // Cross the SYNC0 startup interval before considering an OP request.
 
         for _ in 0..(120_000_000 / period + 16) {
             self.bench_tick(c, initial, alive)?;
-            if !stationary(&c.image[40..80], origin) || c.measured != [3, 0] {
+            if c.measured != [3, 0] {
                 return Err(31);
             }
+            check_stationary(&c.image[40..80], origin)?;
         }
         let Some(profile) = permit else {
             self.check_watchdogs(c)?;
@@ -122,9 +123,7 @@ impl Master {
             self.bench_tick(c, out, alive)?;
             if done {
                 let pos = stroke.goal();
-                if !stationary(&c.image[40..80], pos) {
-                    return Err(31);
-                }
+                check_stationary(&c.image[40..80], pos)?;
                 return Ok(i32::from_le_bytes(c.image[40..44].try_into().unwrap()));
             }
         }

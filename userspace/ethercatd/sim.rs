@@ -46,6 +46,7 @@ struct Bus {
     op_seen: bool,
     frozen: bool,
     bench_first: bool,
+    bench_origin: i32,
     targets: Vec<i32>,
     qualified: bool,
 }
@@ -130,7 +131,7 @@ impl Bus {
                     (0x2010, 0) if self.tgzd => 2000,
                     (0x60c2, 1) if self.tgzd => 200,
                     (0x60c2, 2) if self.tgzd => 251,
-                    (0x6064, 0) if self.tgzd => 772832,
+                    (0x6064, 0) if self.tgzd => self.bench_origin as u32,
                     (0x3325, 0) if self.tgzd => self.native_status[0],
                     (0x3425, 0) if self.tgzd => self.native_status[1],
                     (0x1c12, 0) => (e.outputs != 0) as u32,
@@ -270,7 +271,7 @@ impl Bus {
                             node[0x1200..0x1200 + len].copy_from_slice(&d[a..a + len]);
                             if self.bench_first {
                                 self.bench_first = false;
-                                assert_eq!(node[0x1200..0x1228], fixed::bench::hold(772832));
+                                assert_eq!(node[0x1200..0x1228], fixed::bench::hold(self.bench_origin));
                             }
                             // Synthetic servo consumes only the mapped wire bytes.
                             if self.tgzd && node[0x130] == 8 {
@@ -780,6 +781,7 @@ fn bench_bus(hw: bool) -> Master {
         s.native_status = [if hw { 0xb2 } else { 0xb0 }, 0x90];
         s.objects = vec![0x54, 0x47, 0x5a, 0x44];
         s.bench_first = true;
+        s.bench_origin = 772832;
         s.nodes[0][0x1300..0x1304].copy_from_slice(&772832i32.to_le_bytes());
         s.nodes[0][0x130c] = 64;
     });
@@ -923,4 +925,24 @@ fn bench_check_accepts_hw_input_only() {
     let mut m = bench_bus(false);
     assert_eq!(m.bench(limits::request(true).unwrap(), |_, _| true), Err(18));
     with(|s| assert!(!s.op_seen));
+}
+
+#[test]
+fn bench_zero_position_is_data_not_readiness() {
+    for (origin, actual, status, expected) in [
+        (0, 0i32, 0x40, Ok(0)),
+        (0, 0, 0, Err(34)),
+        (772832, 772832, 0, Err(34)),
+        (0, 10, 0x40, Err(31)),
+        (0, 0, 0x27, Err(31)),
+    ] {
+        let mut m = bench_bus(false);
+        with(|s| {
+            s.bench_origin = origin;
+            s.nodes[0][0x1300..0x1304].copy_from_slice(&actual.to_le_bytes());
+            s.nodes[0][0x130c] = status;
+        });
+        assert_eq!(m.bench(None, |_, _| true), expected);
+        with(|s| assert!(!s.op_seen));
+    }
 }

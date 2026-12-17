@@ -50,6 +50,9 @@ pub extern "C" fn _start() -> ! {
     match run() {
         Ok(()) => exit(0),
         Err(e) => {
+            if e == 34 {
+                write(b"motor-demo: axis 1 NotReady (0x6041)\n");
+            }
             write(b"motor-demo: rejected or aborted, error=0x");
             hex(e as u32);
             exit(1)

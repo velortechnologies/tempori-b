@@ -46,11 +46,20 @@ pub fn hold(position: i32) -> [u8; 40] {
     }
     b
 }
+/// A zero 0x6064 is valid. Only the statusword describes the CiA 402 state.
+pub fn check_stationary(input: &[u8], origin: i32) -> Result<(), u64> {
+    let [a, b] = feedback(input).ok_or(31u64)?;
+    if b.status & 4 != 0 {
+        return Err(31);
+    }
+    match decode(a.status) {
+        State::NotReady => Err(34),
+        State::Disabled if a.position.abs_diff(origin) <= 2 => Ok(()),
+        _ => Err(31),
+    }
+}
 pub fn stationary(input: &[u8], origin: i32) -> bool {
-    let Some([a, b]) = feedback(input) else {
-        return false;
-    };
-    decode(a.status) == State::Disabled && a.position.abs_diff(origin) <= 2 && b.status & 4 == 0
+    check_stationary(input, origin).is_ok()
 }
 pub struct Stroke {
     axis: Axis,
