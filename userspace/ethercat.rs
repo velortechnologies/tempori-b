@@ -1,5 +1,7 @@
 //! Single EtherCAT datagram per exchange; no application profiles.
 pub const MAX_DATA: usize = 1486;
+#[path = "ec_plan.rs"]
+pub mod plan;
 pub const BASE: u64 = 32;
 pub fn instance(path: &str) -> Option<u8> {
     let [n] = path

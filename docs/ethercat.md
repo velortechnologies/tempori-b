@@ -62,3 +62,27 @@ and https://tgd-hw.github.io/tgmanGH/en/Manual/CZ/SW/STDFW/md/packet.html
 Physical Pi 4: 251 cycles, WKC 1/1, missed 0 in one short test. Normal
 stop, lease expiry and client exit each verified back at AL=4 code=0.
 Final AL=1 code=0. SDO download packet tests only, not hardware writes.
+
+## Multi-station master: offline planning, not live OP
+
+tempori::ethercat::plan::Plan takes verified station descriptions in physical
+order. It packs outputs then inputs into disjoint byte ranges, one contiguous
+SM per direction per station, one free FMMU per nonempty range. No overlap,
+bit offsets, or splitting one SM across datagrams. LRW requires all mapped
+stations to support it; otherwise use LWR then LRD. WKC per datagram:
+LRW reads +1, writes +2; separate LRD/LWR +1 per participating station.
+Reference: https://infosys.beckhoff.com/content/1033/tc3_io_intro/1446515467.html
+A caller must match frame index, logical address, length, cycle and deadline
+before checking ordered counters. Never publish incomplete cycles as fresh.
+The plan is not a device configuration or a guarantee of OP readiness.
+
+Release gates (open):
+1. Validate identity/order, actual SM assignments, FMMU resources and limits.
+   Program and read back mappings before enabling cyclic traffic.
+2. Integrate with daemon, bounded buffers and coherent SHM snapshots.
+   Keep the TGZD bench path separate. Validate every station's AL status.
+3. Exercise missing, delayed, stale, reordered frames, short/extra WKC,
+   device removal, client loss and explicit re-commissioning without auto-enable.
+4. Qualify watchdogs and DC where required, measure worst-case cycle timing
+   under contention and soak on a physical mixed chain. Record hardware,
+   firmware, topology, supported cycle periods and acceptance thresholds.
