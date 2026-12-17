@@ -39,7 +39,21 @@ Machine: `virt,gic-version=3` with `-device qemu-xhci`. This is the path that
 matches today’s Tempori `./run` / GICv3 bring-up; VL805 quirks and BCM2711 PCIe
 are Pi 4 lab work (`docs/pi4.md`).
 
-Example (paused topology):
+```sh
+just usb-image
+just test-usb-virt              # topology probe (paused; info usb → MSD)
+USB_HUB=1 just test-usb-virt    # storage behind usb-hub
+just boot-usb-virt              # interactive monitor (paused)
+USB_XHCI=1 ./run                # guest boot with qemu-xhci + usb-storage
+# or: USB_XHCI=1 python3 scripts/qemu-boot.py
+# or: ./run --usb-xhci
+```
+
+Helpers: `scripts/qemu-virt-xhci-usb.py`, `virt_xhci_usb_device_args` in
+`scripts/qemu_usb.py`. Default `./run` / `qemu-boot.py` stay unchanged unless
+`USB_XHCI=1` or `--usb-xhci` is set.
+
+Manual (paused topology):
 
 ```sh
 IMG=target/usb-smoke.img
@@ -51,10 +65,6 @@ qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -m 256 \
   -device usb-storage,bus=xhci.0,port=1.1,drive=usbstick,id=usbmsd0
 ```
 
-Python helper: `virt_xhci_usb_device_args` in `scripts/qemu_usb.py`.
-Wire these into `scripts/qemu-boot.py` / `./run` once `usbd` is under test on
-`virt` (do not change the default boot path until the smoke recipe exists).
-
 ## Env knobs
 
 | Env | Effect |
@@ -63,6 +73,7 @@ Wire these into `scripts/qemu-boot.py` / `./run` once `usbd` is under test on
 | `USB_IMAGE` | Override smoke raw image path |
 | `USB_HUB=1` | Insert `usb-hub` before `usb-storage` |
 | `USB_RW=1` | Attach the stick read-write (default readonly) |
+| `USB_XHCI=1` | Opt-in: attach `qemu-xhci` + `usb-storage` on `./run` / `qemu-boot.py` |
 
 ## Debug
 
