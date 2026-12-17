@@ -26,7 +26,7 @@ pub fn read_byte() -> u8 {
 #[path = "vfs.rs"]
 pub mod vfs;
 pub use vfs::{chdir, read_at, read_dir, spawn_wait};
-fn raw_dir(path: &[u8], index: u64, out: &mut [u8]) -> i64 {
+pub fn raw_dir(path: &[u8], index: u64, out: &mut [u8]) -> i64 {
     call(
         8,
         path.as_ptr() as u64,
@@ -59,7 +59,7 @@ fn raw_spawn(path: &[u8], args: &[u8; 256], env: &[u8; 256]) -> i64 {
         0,
     )
 }
-fn raw_read(path: &[u8], offset: u64, out: &mut [u8]) -> i64 {
+pub fn raw_read(path: &[u8], offset: u64, out: &mut [u8]) -> i64 {
     call(
         11,
         path.as_ptr() as u64,

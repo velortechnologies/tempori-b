@@ -6,6 +6,7 @@ use kernel::bsp::{aspace, mmu, uart};
 use kernel::ramfs::{Dir, RamFs};
 const BASE: u64 = aspace::USER_GIB4_BASE;
 const PAGE: usize = 4096;
+mod server;
 mod space;
 use space::{SP, Slot, Space};
 struct Context<'a> {
@@ -13,6 +14,9 @@ struct Context<'a> {
     slot: Slot,
     child: bool,
     cwd: Cell<Dir>,
+    server: Option<&'a server::Server>,
+    identity: u64,
+    reply: Cell<Option<i64>>,
     sdk_path: Cell<[u8; 256]>,
 }
 unsafe extern "C" {
@@ -129,7 +133,12 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
     regs[0] = match (esr & 0xffff, regs[8]) {
         (native::GATE, 5) => write(ctx.slot, regs[0], regs[1]),
         (native::GATE, 6) => return if regs[0] == 0 { 1 } else { 3 },
-        (native::GATE, 7) => u64::from(uart::read_byte()),
+        (native::GATE, 122) if ctx.identity == 2 => {
+            ctx.reply.set(Some(regs[0] as i64));
+            return 1;
+        }
+        (native::GATE, 120 | 121) => ctx.server.map_or(native::ENOSYS, |s| s.rpc(ctx, regs)),
+        (native::GATE, 7) if ctx.identity != 2 => u64::from(uart::read_byte()),
         (native::GATE, 8) => readdir(ctx, regs),
         // Opaque inherited SDK state. Never consulted for kernel permission checks.
         (native::GATE, 12) => {
@@ -147,6 +156,15 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
         }
         #[cfg(feature = "smp")]
         (native::GATE, 14) => crate::secondary::shell_metric(regs[0], regs[1]),
+        #[cfg(not(feature = "smp"))]
+        (native::GATE, 14) => match regs[0] {
+            0 => 1,
+            1 | 5 | 6 => 0,
+            2 => crate::ram::free() as u64,
+            3 => kernel::hal::ram_bytes() as u64,
+            4 => crate::intr_count::arch_timer_interrupt_count(),
+            _ => u64::MAX,
+        },
         (native::GATE, 9) => spawn_wait(ctx, regs),
         (native::GATE, 10 | 11) => fs_call(ctx, regs),
         _ => native::ENOSYS,
@@ -184,11 +202,28 @@ fn spawn_wait(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
     let Ok(image) = ctx.fs.read_at(ctx.cwd.get(), &path[..len]) else {
         return (-2i64) as u64;
     };
+    // The bootstrap endpoint is not a command, even through relative aliases.
+    if ctx.server.is_some() && ctx.fs.read(b"/sbin/vfsd").is_ok_and(|s| ptr::eq(s, image)) {
+        return (-2i64) as u64;
+    }
     let (space, entry) = match Space::load(image, &args, &env, 0) {
         Ok(pair) => pair,
         Err(e) => return e as u64,
     };
+    let identity = if let Some(s) = ctx.server {
+        let id = s.next.get();
+        let Some(next) = id.checked_add(1) else {
+            return (-11i64) as u64;
+        };
+        s.next.set(next);
+        id
+    } else {
+        3
+    };
     let child = Context {
+        server: ctx.server,
+        identity,
+        reply: Cell::new(None),
         fs: ctx.fs,
         slot: space.0,
         child: false,
@@ -224,7 +259,19 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
         uart::puts("el0: image rejected or out of memory\n");
         return;
     };
+    let server = if name == b"bsh" {
+        let Some(s) = server::Server::start(fs) else {
+            uart::puts("vfsd: startup failed\n");
+            return;
+        };
+        Some(s)
+    } else {
+        None
+    };
     let ctx = Context {
+        server: server.as_ref(),
+        identity: 1,
+        reply: Cell::new(None),
         fs,
         slot: space.0,
         child: true,
@@ -233,6 +280,7 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
     };
     let status = unsafe { launch(&ctx, entry, mmu::default_kernel_ttbr0()) };
     drop(space);
+    drop(server);
     assert_eq!(crate::ram::free(), before);
     uart::puts(match status {
         0 => "el0: init exit 0\n",

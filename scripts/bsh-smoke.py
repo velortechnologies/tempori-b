@@ -7,6 +7,9 @@ import time
 
 isolated = "--isolated" in sys.argv
 args = ["smp=8", "isolated=2", "dedicated=3", "user=bsh"] if isolated else []
+single = "--single" in sys.argv
+if single:
+    args = ["smp=1", "user=bsh"]
 p = subprocess.Popen(["./run", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=subprocess.STDOUT, start_new_session=True)
 
@@ -26,16 +29,30 @@ def expect(marker):
 
 try:
     boot = expect(b"Bird Shell\r\nbsh> ")
-    for cpu in range(8):
+    assert boot.count(b"vfsd: /bird/sys + /bird/proc mounted")==1
+    for cpu in range(0 if single else 8):
         role = {2: "isolated", 3: "dedicated"}.get(cpu, "shared") if isolated else "shared"
         if f"smp: CPU{cpu} {role} online".encode() not in boot:
             raise RuntimeError(boot[-1500:])
-    if boot.count(b"affinity OK") != 7:
+    if not single and boot.count(b"affinity OK") != 7:
         raise RuntimeError(boot[-1500:])
     cases = [
+        (b"cat /bird/proc/self/status", b"Pid: 3\nCPU: 0\nState: waiting-rpc\n"),
+        (b"cat /bird/proc/self/status", b"Pid: 4\nCPU: 0\nState: waiting-rpc\n"),
+        (b"ls /bird/proc", b"self/\r\n1/\r\n2/\r\n5/\r\n"),
+        (b"ls /bird/proc/3", b"ls: no such directory\r\n"),
+        (b"ls /bird/proc/01", b"ls: no such directory\r\n"),
+        (b"ls /proc", b"ls: no such directory\r\n"),
+        (b"cd /bird/proc", b""),
+        (b"cat 1/status", b"Pid: 1\nCPU: 0\nState: waiting-child\n"),
+        (b"cat 2/status", b"Pid: 2\nCPU: 0\nState: serving\n"),
+        (b"ls self", b"status\r\n"),
+        (b"ls self/status", b"ls: not a directory\r\n"),
+        (b"cd /", b""),
+        (b"/sbin/./vfsd", b"bsh: unknown command\r\n"),
         (b"ls", b"bird/\r\nbin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
         (b"ls /bin", b"bsh\r\nls\r\nenv\r\ncat\r\n"),
-        (b"ls /sbin", b"init\r\ncapd\r\nprocd\r\n"),
+        (b"ls /sbin", b"init\r\ncapd\r\nprocd\r\nvfsd\r\n"),
         (b"ls /etx\x7fc", b"hostname\r\n"),
         (b"ls /dev", b""),
         (b"ls /missing", b"ls: no such directory\r\n"),
@@ -51,7 +68,7 @@ try:
         (b"/bin/ls /etc", b"hostname\r\n"),
         (b"/bin/env", b"BIRD=Pi\r\n"),
         (b"PATH=/missing:/bin", b""),
-        (b"ls /sbin", b"init\r\ncapd\r\nprocd\r\n"),
+        (b"ls /sbin", b"init\r\ncapd\r\nprocd\r\nvfsd\r\n"),
         (b"9BAD=no", b"bsh: invalid name\r\n"),
         (b"EMPTY=", b""),
         (b"/etc/hostname", b"bsh: not executable\r\n"),
@@ -59,7 +76,7 @@ try:
     ]
     cases += [
         (b"ls /sys", b"ls: no such directory\r\n"),
-        (b"ls /bird", b"sys/\r\n"),
+        (b"ls /bird", b"sys/\r\nproc/\r\n"),
         (b"ls /bird/sysx", b"ls: no such directory\r\n"),
         (b"cat /bird/sys/cpu/0", b"housekeeping\n"),
         (b"cd /bird", b""),
@@ -97,6 +114,8 @@ try:
         (b"cd", b""),
         (b"/bin/ls", b"bird/\r\nbin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
     ]
+    if single:
+        cases = [(cmd,reply) for cmd,reply in cases if cmd not in (b"cat 2", b"cat 3")]
     for cmd, reply in cases:
         p.stdin.write(cmd + b"\r")
         p.stdin.flush()

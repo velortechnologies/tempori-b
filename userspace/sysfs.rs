@@ -1,8 +1,8 @@
 //! Text and namespace live only in EL0. Records are independent samples.
-use super::{Backend, call};
+use super::Backend;
 pub struct Sys;
 fn metric(key: u64, id: u64) -> i64 {
-    call(14, key, id, 0, 0, 0)
+    super::metric_call(key, id)
 }
 fn count() -> usize {
     metric(0, 0).clamp(1, 8) as usize
