@@ -59,10 +59,10 @@ pub fn up() -> Result<(), u64> {
     }
     let common = mdio(4)? & mdio(5)?;
     let speed = if mdio(9)? & 0x200 != 0 && mdio(10)? & 0x800 != 0 {
-        write(b"genetd: PHY 1000 full\n");
+        write(b"broadcom-genet: PHY 1000 full\n");
         2
     } else if common & 0x100 != 0 {
-        write(b"genetd: PHY 100 full\n");
+        write(b"broadcom-genet: PHY 100 full\n");
         1
     } else if common & 0x40 != 0 {
         0

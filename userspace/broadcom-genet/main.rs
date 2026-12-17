@@ -53,11 +53,11 @@ fn run(peer: u64) -> Result<(), u64> {
     let link = unsafe { Link::new(base) };
     unsafe { core::ptr::copy_nonoverlapping(MAC.as_ptr(), base.add(1024), 6) }
     up()?;
-    write(b"genetd: DMA ready\n");
+    write(b"broadcom-genet: DMA ready\n");
     pool.send_to(peer, ReadWrite)?;
-    write(b"genetd: SHM granted\n");
+    write(b"broadcom-genet: SHM granted\n");
     tx(peer, &link)?;
-    write(b"genetd: IRQ189 online\n");
+    write(b"broadcom-genet: IRQ189 online\n");
     let mut frame = [0u8; MAX];
     let mut id = 0;
     let mut first = true;
@@ -73,7 +73,7 @@ fn run(peer: u64) -> Result<(), u64> {
         if n == 0 {
             let bits = wait_any([None, None], 2, Interrupt::Genet, u64::MAX)?;
             if !irq_seen && bits & INTERRUPT != 0 {
-                write(b"genetd: first IRQ wake\n");
+                write(b"broadcom-genet: first IRQ wake\n");
                 irq_seen = true;
             }
             continue;
@@ -83,7 +83,7 @@ fn run(peer: u64) -> Result<(), u64> {
         }
         unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), link.slot(false, id).add(HEAD), n) }
         if first {
-            write(b"genetd: first RX\n");
+            write(b"broadcom-genet: first RX\n");
             first = false;
         }
         link.push(false, id, n)?;
@@ -98,17 +98,17 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         .err()
         .unwrap_or(0);
     write(match e {
-        3 => b"genetd: buffer or argument error\n",
-        2 => b"genetd: busy\n",
-        6 => b"genetd: timeout\n",
-        10 => b"genetd: PHY error\n",
-        8 => b"genetd: denied\n",
-        _ => b"genetd: stopped\n",
+        3 => b"broadcom-genet: buffer or argument error\n",
+        2 => b"broadcom-genet: busy\n",
+        6 => b"broadcom-genet: timeout\n",
+        10 => b"broadcom-genet: PHY error\n",
+        8 => b"broadcom-genet: denied\n",
+        _ => b"broadcom-genet: stopped\n",
     });
     exit(e)
 }
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
-    write(b"genetd: panic\n");
+    write(b"broadcom-genet: panic\n");
     exit(222)
 }

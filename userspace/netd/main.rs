@@ -1,6 +1,5 @@
 #![no_std]
 #![no_main]
-mod dhcp;
 mod ether;
 mod wireless;
 use tempori::{

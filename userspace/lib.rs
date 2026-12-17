@@ -23,7 +23,7 @@ mod bare;
 mod devfs;
 
 #[cfg(test)]
-#[path = "wifid/protocol.rs"]
+#[path = "cyw43455/protocol.rs"]
 mod sdio_protocol;
 #[cfg(test)]
 mod ethercat;
@@ -45,5 +45,7 @@ mod fixed;
 mod cycle;
 
 #[cfg(test)]
-#[path="netd/dhcp.rs"]
+#[path="dhcpd/dhcp.rs"]
 mod dhcp;
+#[cfg(test)]
+mod lease;

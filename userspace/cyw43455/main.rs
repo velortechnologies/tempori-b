@@ -229,11 +229,11 @@ fn probe(_pmk: Option<&[u8; 32]>) -> R<()> {
         return Err(64);
     }
     let chip = u32::from_le_bytes(b);
-    log(b"wifid: ChipCommon ", chip);
+    log(b"cyw43455: ChipCommon ", chip);
     if chip & 0xffff != 0x4345 {
         return Err(14);
     }
-    write(b"wifid: BCM4345 family SDIO F1 OK\n");
+    write(b"cyw43455: BCM4345 family SDIO F1 OK\n");
     #[cfg(wifi_fw)]
     firmware::start(_pmk)?;
     Ok(())
@@ -263,7 +263,7 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     match result {
         Ok(()) => exit(0),
         Err(e) => {
-            log(b"wifid: failed ", e as u32);
+            log(b"cyw43455: failed ", e as u32);
             exit(e)
         }
     }

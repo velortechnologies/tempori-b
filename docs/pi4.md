@@ -147,7 +147,7 @@ normal sampling and restart, not stuck lines or waveform timing.
 
 ## GENET v5 lab profile (Pi 4 only)
 
-Build the same devfs image as above; start net in bsh launches genetd,
+Build the same devfs image as above; start net in bsh launches broadcom-genet,
 netd and udpd. Startup acknowledgement is asynchronous. Wait for PHY,
 DMA, first RX, gateway ARP and IRQ wake on UART. No DHCP or routing.
 The lab peer is selected by unicast MAC, not authenticated. Only for a
@@ -178,7 +178,7 @@ two-page private copy; normal syscall payloads remain capped at 256.
 ## Wi-Fi bring-up: SDIO and optional firmware probe (Pi 4 Model B rev 1.5)
 
 The Pi 4 devfs image includes an opt-in wifiprobe command. It launches
-a held wifid with the dedicated Arasan capability; no automatic radio
+a held cyw43455 with the dedicated Arasan capability; no automatic radio
 probe and no Ethernet start. The probe cycles WL_ON, sets alternate
 function 3 on GPIO34..39 and reads OCR and ChipCommon over CMD52/53.
 No boot eMMC2 access. Use only on an isolated bench with motion inhibited.
@@ -191,7 +191,7 @@ the device MAC before enabling networking.
 
 For the local firmware test only, set BIRD_WIFI_ASSETS="$PWD/target/pi4-wifi"
 when invoking ./run --pi4-ramfs smp=4 user=devfs drivers=header.
-This embeds local FW and packed NVRAM in wifid; do not redistribute
+This embeds local FW and packed NVRAM in cyw43455; do not redistribute
 the resulting RAMFS. CLM is staged separately and not loaded yet.
 Physical UART: OCR 30ffff00, chip 15264345, EROM 1810a000,
 CR4 18002000, SDIO 18004000, TCM size c8000. Verified byte readback
@@ -234,17 +234,26 @@ over trusted physical UART without echo. Never put this credential in
 bootargs, logs, the image, source or a command line. The key passes
 in RAM through bsh, devinit and IPC; this is not secure storage or
 a guarantee of complete memory erasure. The command dispatches
-asynchronously; require wifid: WPA2 keyed, not just a shell prompt.
+asynchronously; require cyw43455: WPA2 keyed, not just a shell prompt.
 Two joins on Pi 4 reported AUTH/ASSOC/LINK status 0 and PSK_SUP 6.
-Current build: wifid on CPU3 stays up after PSK_SUP and shares an Ethernet
+Current build: cyw43455 on CPU3 stays up after PSK_SUP and shares an Ethernet
 link pool with a separate netd (mode 4, CPU1). No GENET ownership.
-The supervisor reaps the pair on failure. The firmware remains local;
+The supervisor reaps the group on Wi-Fi driver or stack failure. The firmware remains local;
 repeat wifijoin after reboot. Credentials are not persisted.
 
 SDPCM channel 2 / BCDC v2, polled F2 FIFO, one outstanding packet.
-netd requests an IPv4 /24 lease by DHCP and answers local ARP and ICMP
+Separate EL0 /sbin/dhcpd (client, not a DHCP server) handles DHCP
+discovery, offers and requests. It has a PID lane to netd, one private
+shared page, no device grant, no driver packet pool or PMK. It sends
+READY after receiving the mapping. netd forwards only DHCP candidates,
+checks the outgoing frame envelope and installs an IPv4 /24 lease.
+It keeps the expiry locally if dhcpd exits; no automatic client respawn.
+The static broadcom-genet profile does not launch dhcpd. Names identify
+driver families, not a runtime device enumeration mechanism.
+
+netd answers local ARP and ICMP
 Echo only. No Wi-Fi UDP sockets, routing or general subnet support yet.
-Five attempts per DHCP phase; reacquires at 90% rather than T1/T2 renewal.
+After five attempts discovery starts again. Reacquisition at 90% rather than T1/T2 renewal.
 A firmware LINK-down indication starts up to three reassociation attempts
 using the firmware supplicant, followed by fresh DHCP. Loss detection
 without a firmware indication and real AP interruption are unverified.

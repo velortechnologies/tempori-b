@@ -87,7 +87,7 @@ impl Registry {
         res
     }
     fn probe(&self) -> Result<(), u64> {
-        let pid = launch(3, b"/sbin/wifid", 0)?;
+        let pid = launch(3, b"/sbin/cyw43455", 0)?;
         if let Err(e) = grant(pid, Device::Wifi).and_then(|_| resume(pid).map(|_| ())) {
             drain(pid);
             return Err(e);
@@ -109,7 +109,7 @@ impl Registry {
         let mut ids = [stack, 0, 0];
         let result = (|| {
             for (j, path, cpu) in [
-                (1, b"/sbin/genetd".as_slice(), 2),
+                (1, b"/sbin/broadcom-genet".as_slice(), 2),
                 (2, b"/sbin/udpd".as_slice(), 1),
             ] {
                 ids[j] = Launch {
@@ -234,7 +234,7 @@ pub extern "C" fn _start() -> ! {
     let mut used = 25usize;
     let mut key = [0u64; 4];
     let mut k = 65usize;
-    let mut wifi: Option<(Pid, Pid)> = None;
+    let mut wifi: Option<(Pid, Pid, Pid)> = None;
     loop {
         let cmd = bootctl::next().unwrap();
         if cmd >> 63 != 0 {
@@ -244,7 +244,7 @@ pub extern "C" fn _start() -> ! {
                 write(if p == s {
                     b"netd exited\n"
                 } else if p == n {
-                    b"genetd exited\n"
+                    b"broadcom-genet exited\n"
                 } else {
                     b"udpd exited\n"
                 });
@@ -257,11 +257,20 @@ pub extern "C" fn _start() -> ! {
                 devices.stop_net();
                 continue;
             }
-            if let Some((w, s)) = wifi
+            if let Some((w, s, d)) = wifi
                 && (p == w || p == s)
             {
                 wifi = None;
                 drain(if p == s { w } else { s });
+                if d != 0 {
+                    drain(d)
+                }
+            }
+            if let Some((w, s, d)) = wifi
+                && p == d
+            {
+                wifi = Some((w, s, 0));
+                write(b"dhcpd exited\n");
             }
             if devices.ec.is_some_and(|(_, pid)| pid == p) {
                 devices.ec = None
@@ -302,7 +311,7 @@ pub extern "C" fn _start() -> ! {
                         held: true,
                         peer: Some(s),
                     })
-                    .spawn(b"/sbin/wifid", 1)
+                    .spawn(b"/sbin/cyw43455", 1)
                     {
                         Ok(p) => p,
                         Err(e) => {
@@ -310,9 +319,27 @@ pub extern "C" fn _start() -> ! {
                             return Err(e);
                         }
                     };
+                    let d = match (Launch {
+                        cpu: 1,
+                        priority: 12,
+                        policy: Policy::Fifo,
+                        held: true,
+                        peer: Some(s),
+                    })
+                    .spawn(b"/sbin/dhcpd", 0)
+                    {
+                        Ok(p) => p,
+                        Err(e) => {
+                            drain(pid);
+                            drain(s);
+                            return Err(e);
+                        }
+                    };
                     if let Err(e) = grant(pid, Device::Wifi)
                         .and_then(|_| send(s, pid))
                         .and_then(|_| resume(s))
+                        .and_then(|_| send_until(s, d, deadline()))
+                        .and_then(|_| resume(d))
                         .and_then(|_| resume(pid).map(|_| ()))
                         .and_then(|_| {
                             for &v in &key {
@@ -322,10 +349,11 @@ pub extern "C" fn _start() -> ! {
                         })
                     {
                         drain(pid);
+                        drain(d);
                         drain(s);
                         return Err(e);
                     }
-                    wifi = Some((pid, s));
+                    wifi = Some((pid, s, d));
                     Ok(())
                 })();
                 for v in &mut key {

@@ -1,4 +1,6 @@
-use super::{dhcp::*, *};
+use super::*;
+#[path = "../lease.rs"]
+mod lease;
 fn show(ip: [u8; 4]) {
     let mut b = *b"netd: DHCP 000.000.000.000\n";
     for (i, v) in ip.into_iter().enumerate() {
@@ -34,32 +36,84 @@ fn input(ip: [u8; 4], mac: [u8; 6], f: &[u8], out: &mut [u8]) -> usize {
     60
 }
 pub fn run(peer: u64) -> Result<(), u64> {
+    let client = recv(0, u64::MAX)?;
     let pool = Handle::from_token(recv(peer, u64::MAX)?)?;
     let p = pool.map(Access::ReadWrite)?;
     let link = unsafe { Link::new(p) };
     let mut mac = [0; 6];
     unsafe { core::ptr::copy_nonoverlapping(p.add(1024), mac.as_mut_ptr(), 6) }
-    let mut x = (now() as u32).to_be_bytes();
-    let mut offer: Option<Offer> = None;
+    let h = tempori::shm::create(1)?;
+    let page = h.map(Access::ReadWrite)?;
+    unsafe { core::ptr::copy_nonoverlapping(mac.as_ptr(), page, 6) }
+    h.send_to(client, Access::ReadWrite)?;
+    // The grant occupies the only outgoing IPC slot until consumed.
+    if recv(client, now() + 500_000_000)? != lease::READY {
+        return Err(87);
+    }
+    write(b"netd: dhcpd ready\n");
     let mut bound = None;
-    let mut next = 0;
-    let mut tries = 0;
-    let out = unsafe { core::slice::from_raw_parts_mut(link.slot(true, 0).add(HEAD), MAX) };
+    let mut expires = 0;
+    let mut refresh = 0;
+    let mut active = true;
+    let mut acquiring = false;
     let mut size = 0;
+    let mut packet = [0; MAX];
+    let out = unsafe { core::slice::from_raw_parts_mut(link.slot(true, 0).add(HEAD), MAX) };
+    let mut count = 0;
     loop {
-        if now() >= next {
-            if bound.take().is_some() {
-                offer = None;
-                tries = 0;
-                x = (now() as u32).to_be_bytes();
+        let t = now();
+        if t >= expires {
+            bound = None
+        }
+        if active && size == 0 && (acquiring || t >= refresh) {
+            let cmd = if !acquiring {
+                acquiring = true;
+                lease::RESET
+            } else if lease::inbound(&packet[..count]) {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(packet.as_ptr(), page.add(lease::FRAME), count)
+                }
+                count as u64
+            } else {
+                0
+            };
+            match send(client, cmd).and_then(|_| recv(client, now() + 100_000_000)) {
+                Ok(0) => (),
+                Ok(4096) => {
+                    bound = None;
+                    acquiring = false;
+                    refresh = now() + 1_000_000_000;
+                }
+                Ok(342) => {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            page.add(lease::FRAME),
+                            out.as_mut_ptr(),
+                            342,
+                        )
+                    }
+                    if lease::outbound(&out[..342], mac) {
+                        size = 342
+                    } else {
+                        active = false
+                    }
+                }
+                Ok(v) => {
+                    if let Some((ip, secs)) = lease::unpack(v) {
+                        bound = Some(ip);
+                        acquiring = false;
+                        expires = t + secs as u64 * 1_000_000_000;
+                        refresh = t + secs as u64 * 900_000_000;
+                        show(ip)
+                    } else {
+                        active = false
+                    }
+                }
+                Err(_) => {
+                    active = false;
+                    write(b"netd: DHCP offline\n")
+                }
             }
-            if tries >= 5 {
-                return Err(84);
-            }
-            size = request(out, mac, x, offer);
-            next = now() + 4_000_000_000;
-            tries += 1;
-            write(b"netd: DHCP tx\n");
         }
         link.push(true, 0, size)?;
         send(peer, 1)?;
@@ -67,41 +121,26 @@ pub fn run(peer: u64) -> Result<(), u64> {
             1 => (),
             2 => {
                 bound = None;
-                offer = None;
                 size = 0;
-                tries = 0;
-                next = 0;
-                x = (now() as u32).to_be_bytes();
+                count = 0;
+                expires = 0;
+                refresh = 0;
+                acquiring = false;
                 continue;
             }
             _ => return Err(86),
         }
         let (id, n) = link.pop(false)?;
-        let f = unsafe { core::slice::from_raw_parts(link.slot(false, id).add(HEAD), n) };
-        size = 0;
-        if let Some(ip) = bound {
-            size = input(ip, mac, f, out)
-        } else if let Some((k, o)) = reply(f, mac, x) {
-            match (k, offer) {
-                (2, None) if o.ip[0] > 0 && o.ip[0] < 224 => {
-                    offer = Some(o);
-                    tries = 0;
-                    next = 0;
-                }
-                (5, Some(a))
-                    if o.server == a.server
-                        && o.ip == a.ip
-                        && o.seconds >= 10
-                        && o.mask == [255, 255, 255, 0]
-                        && !matches!(o.ip[3], 0 | 255) =>
-                {
-                    bound = Some(o.ip);
-                    next = now() + u64::from(o.seconds) * 900_000_000;
-                    show(o.ip);
-                }
-                (6, Some(a)) if o.server == a.server => return Err(85),
-                _ => {}
-            }
+        unsafe {
+            core::ptr::copy_nonoverlapping(link.slot(false, id).add(HEAD), packet.as_mut_ptr(), n)
         }
+        count = n;
+        size = if let Some(ip) = bound
+            && now() < expires
+        {
+            input(ip, mac, &packet[..n], out)
+        } else {
+            0
+        };
     }
 }

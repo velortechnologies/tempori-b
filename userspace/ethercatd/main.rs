@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 mod frame;
-#[path = "../genetd/phy.rs"]
+#[path = "../broadcom-genet/phy.rs"]
 mod phy;
 use tempori::{
     devfs,

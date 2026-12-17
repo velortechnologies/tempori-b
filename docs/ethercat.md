@@ -11,7 +11,7 @@ One physical GENET port, mutually exclusive with start net. Logical ID 0..9.
 The no-argument ecprobe starts instance 0 if necessary, otherwise uses
 the registered instance. Do not start a second owner; GENET reinitialization
 after driver exit still needs a reboot. The resident service shares GENET
-PHY setup code with genetd, not a process or IP stack. The driver registers
+PHY setup code with broadcom-genet, not a process or IP stack. The driver registers
 only after link and DMA setup. The /dev view projects only EtherCAT nodes
 from the same devinit registry as /bird/dev. No persistent PID in the app.
 

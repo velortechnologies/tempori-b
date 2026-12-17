@@ -131,7 +131,7 @@ pub fn start(pmk: Option<&[u8; 32]>) -> R<()> {
     let top = BASE + size;
     upload(BASE, FW)?;
     upload(top - NV.len() as u32, NV)?;
-    write(b"wifid: firmware and NVRAM readback OK\n");
+    write(b"cyw43455: firmware and NVRAM readback OK\n");
     put(sd + 0x20, !0)?;
     put(0, u32::from_le_bytes(FW[..4].try_into().unwrap()))?;
     reset(wrap, false)?;
@@ -158,7 +158,7 @@ pub fn start(pmk: Option<&[u8; 32]>) -> R<()> {
     let end = now() + 500_000_000;
     loop {
         if let Some(v) = mail(sd, get(sd + 0x20)?)? {
-            log(b"wifid: mailbox ", v);
+            log(b"cyw43455: mailbox ", v);
             if v & 2 != 0 {
                 return super::control::check(sd, pmk);
             }

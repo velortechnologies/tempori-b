@@ -51,7 +51,7 @@ def write_initrd_tar(path: str, init: bytes | None = None, bindir: Path | None =
         ti.type = tarfile.REGTYPE
         tf.addfile(ti, io.BytesIO(elf))
         if bindir is not None:
-            for name in ("capd", "procd", "captest", "pltest", "bird", "ascheck", "aschild", "dyninit", "dynchild", "barecheck", "barefault", "devinit", "wifid", "genetd", "ethercatd", "ecprobe", "ecat-ctl", "imuread", "imud", "ioinit", "gpiod", "i2cd", "drvinit", "uartd", "dmad", "netinit", "virtio-netd", "netd", "udpd", "vfsd", "beacon", "bareio", "bareignore", "broot", "bclient"):
+            for name in ("capd", "procd", "captest", "pltest", "bird", "ascheck", "aschild", "dyninit", "dynchild", "barecheck", "barefault", "devinit", "dhcpd", "cyw43455", "broadcom-genet", "ethercatd", "ecprobe", "ecat-ctl", "imuread", "imud", "ioinit", "gpiod", "i2cd", "drvinit", "uartd", "dmad", "netinit", "virtio-netd", "netd", "udpd", "vfsd", "beacon", "bareio", "bareignore", "broot", "bclient"):
                 if not (bindir / name).exists():
                     continue
                 program = (bindir / name).read_bytes()

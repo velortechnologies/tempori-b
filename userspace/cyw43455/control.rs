@@ -91,9 +91,9 @@ pub fn check(sd: u32, pmk: Option<&[u8; 32]>) -> R<()> {
     {
         return Err(58);
     }
-    write(b"wifid: SDPCM control, unicast MAC OK\n");
+    write(b"cyw43455: SDPCM control, unicast MAC OK\n");
     clm(&mut bus)?;
-    write(b"wifid: CLM OK\n");
+    write(b"cyw43455: CLM OK\n");
     if let Some(key) = pmk {
         join(&mut bus, key)?;
         return online(&mut bus, mac);
@@ -159,7 +159,7 @@ fn associate(bus: &mut Bus) -> R<()> {
     ssid[0] = 7;
     ssid[4..11].copy_from_slice(b"at-lab1");
     bus.ctl(26, true, &ssid, &mut []).map_err(|_| 74u64)?;
-    write(b"wifid: joining\n");
+    write(b"cyw43455: joining\n");
     let end = now() + 15_000_000_000;
     let mut b = [0; 1536];
     while now() < end {
@@ -183,7 +183,7 @@ fn associate(bus: &mut Bus) -> R<()> {
         let status = u32::from_be_bytes(b[pos + 32..pos + 36].try_into().unwrap());
         log(b"wifi event/status ", event << 16 | status);
         if event == 46 && status == 6 {
-            write(b"wifid: WPA2 keyed\n");
+            write(b"cyw43455: WPA2 keyed\n");
 
             return Ok(());
         }
@@ -224,7 +224,7 @@ fn online(bus: &mut Bus, mac: [u8; 6]) -> R<()> {
         let len = match bus.poll(&mut buf, true) {
             Ok(n) => {
                 if protocol::link_down(&buf[..n]) {
-                    write(b"wifid: link lost\n");
+                    write(b"cyw43455: link lost\n");
                     let mut up = false;
                     for delay in [250, 1000, 3000] {
                         pause(delay);
