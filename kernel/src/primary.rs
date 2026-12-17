@@ -145,7 +145,7 @@ pub(crate) fn enter(id: usize) -> ! {
     }
     #[cfg(board = "qemu_virt")]
     kernel::bsp::gic::init_local(id);
-    #[cfg(board = "rpi4")]
+    #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
     kernel::bsp::gic::init_local();
     if role == Role::Shared {
         kernel::bsp::gic::enable_mail();
@@ -479,6 +479,10 @@ pub unsafe fn prepare_jobs(
             dynamic::driver::ENABLE.store(2, Release);
             dynamic::virtio::TEST.store((user == Some(b"user=nettest")) as u64, Release)
         } else if device_profile || drivers || usb {
+            dynamic::driver::ENABLE.store(1, Release)
+        }
+        #[cfg(board = "rpi_zero2w")]
+        if usb {
             dynamic::driver::ENABLE.store(1, Release)
         }
         assert!(plan.count > 1 && plan.roles[1] == Role::Shared);

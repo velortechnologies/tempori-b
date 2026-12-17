@@ -190,8 +190,20 @@ pub mod runqueue;
 /// DWC2 lease catalogue helpers (Zero smoke today; EL0 bind later).
 pub mod usb_dwc2;
 
-#[cfg(any(test, all(feature = "smp", any(board = "qemu_virt", board = "rpi4"))))]
+#[cfg(any(
+    test,
+    all(
+        feature = "smp",
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w")
+    )
+))]
 pub mod accounting;
 
-#[cfg(any(test, all(feature = "smp", any(board = "qemu_virt", board = "rpi4"))))]
+#[cfg(any(
+    test,
+    all(
+        feature = "smp",
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w")
+    )
+))]
 pub mod driver_policy;

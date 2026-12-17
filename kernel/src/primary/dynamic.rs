@@ -15,14 +15,14 @@ use kernel::{
 };
 mod bare_client;
 pub(crate) mod console;
-#[cfg(board = "qemu_virt")]
+#[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
 pub(crate) mod driver;
 #[cfg(board = "rpi4")]
 pub(crate) mod header;
 mod inspect;
 mod shm;
 mod threads;
-#[cfg(board = "qemu_virt")]
+#[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
 pub(crate) mod usb;
 #[cfg(board = "qemu_virt")]
 pub(crate) mod virtio;
@@ -32,10 +32,10 @@ pub(crate) fn release_shm(i: usize) {
     header::cleanup(i);
     #[cfg(board = "qemu_virt")]
     virtio::cleanup(i);
-    #[cfg(board = "qemu_virt")]
+    #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
     usb::cleanup(i);
     shm::cleanup(i);
-    #[cfg(board = "qemu_virt")]
+    #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
     driver::cleanup(i)
 }
 use threads::{group, leader};
@@ -134,9 +134,9 @@ enum Block {
     Any([u64; 4]),
     #[cfg(board = "qemu_virt")]
     Virtio,
-    #[cfg(board = "qemu_virt")]
+    #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
     Irq,
-    #[cfg(board = "qemu_virt")]
+    #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
     Usb,
     No,
     Signal(u64),
@@ -218,7 +218,7 @@ pub unsafe fn boot(fs: &kernel::ramfs::RamFs<'_>, root: &[u8]) {
         root,
         #[cfg(board = "qemu_virt")]
         virtio::TEST.load(Acquire),
-        #[cfg(board = "rpi4")]
+        #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
         0,
         1,
         16,
@@ -461,9 +461,9 @@ fn ready(i: usize, b: Block) -> bool {
         Block::Any(spec) => events(i, spec) != 0,
         #[cfg(board = "qemu_virt")]
         Block::Virtio => virtio::pending(),
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         Block::Irq => driver::ready(),
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         Block::Usb => usb::pending(),
         Block::No => true,
         Block::Signal(mask) => DIR[i].signals.load(Acquire) & mask != 0,
@@ -866,9 +866,9 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         83..=89 | 119 => shm::call(i, op, a, b, c),
         #[cfg(board = "qemu_virt")]
         109..=115 => virtio::call(i, op, a, b, c),
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         132..=139 => usb::call(i, op, a, b, c),
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         100..=108 => driver::call(i, op, a, b),
         90..=98 => inspect::call(i, op, a, b, c),
         68 => Ok(TICK[sched::cpu_id()].load(Relaxed)),

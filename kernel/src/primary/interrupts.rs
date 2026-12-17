@@ -3,7 +3,10 @@ use super::*;
 #[unsafe(no_mangle)]
 pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
     unsafe { sched::clear_irq_switch_request() };
-    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(all(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        feature = "smp"
+    ))]
     let irq_start = primary::stats::ticks();
     let iar = kernel::bsp::gic::iar1();
     #[cfg(board = "rpi4")]
@@ -14,29 +17,46 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
     let device_irq = id == kernel::bsp::gic::uart1::IRQ || id == kernel::bsp::gic::virtio0::IRQ;
     #[cfg(all(board = "rpi4", feature = "smp"))]
     let device_irq = primary::dynamic::header::lines::interrupt(id);
-    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
+    let device_irq = false;
+    #[cfg(all(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        feature = "smp"
+    ))]
     let _irq = primary::stats::Interrupt::start(irq_start, id);
     if id == 1023 {
         unsafe { sched::clear_irq_switch_request() };
         return;
     }
-    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(all(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        feature = "smp"
+    ))]
     #[cfg(board = "qemu_virt")]
     if id == kernel::bsp::gic::virtio0::IRQ {
         primary::dynamic::virtio::interrupt();
     }
-    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(all(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        feature = "smp"
+    ))]
     #[cfg(board = "qemu_virt")]
     if id == kernel::bsp::gic::uart1::IRQ {
         primary::dynamic::driver::interrupt();
     }
-    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(all(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        feature = "smp"
+    ))]
     if unsafe { (*_frame).spsr_el1 } & 15 == 0
         && (id == PPI_ARCH_TIMER || id == kernel::bsp::gic::MAIL_SGI || device_irq)
     {
         primary::kill_on_irq(unsafe { &mut *_frame });
     }
-    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(all(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        feature = "smp"
+    ))]
     if primary::dynamic::active()
         && (id == PPI_ARCH_TIMER || id == kernel::bsp::gic::MAIL_SGI || device_irq)
     {
@@ -48,7 +68,10 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
         kernel::bsp::gic::dir(id);
         return;
     }
-    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(all(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        feature = "smp"
+    ))]
     if id == kernel::bsp::gic::MAIL_SGI {
         primary::on_mail();
     }
@@ -74,7 +97,10 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
             } else {
                 crate::time::monotonic_ns()
             };
-        #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+        #[cfg(all(
+            any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+            feature = "smp"
+        ))]
         if unsafe { (*_frame).spsr_el1 } & 15 == 0 {
             primary::note_user_tick();
         }
@@ -193,7 +219,10 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
             }
             match (*frame).gpr[8] {
                 native::YIELD => {
-                    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+                    #[cfg(all(
+                        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+                        feature = "smp"
+                    ))]
                     if primary::dynamic::active() {
                         primary::dynamic::dispatch(true);
                         return;
@@ -239,7 +268,10 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
                         irq_latency::irq_finish_record(exit_pct);
                     }
                 }
-                #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+                #[cfg(all(
+                    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+                    feature = "smp"
+                ))]
                 native::mail::SEND
                 | native::mail::RECV
                 | native::mail::WAIT
@@ -278,7 +310,7 @@ pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {
 
 /// Stage-1B: deliberate user-window EL1 data abort in `mode=test-mmu-b` is skipped (`ELR+4`), not a kernel panic.
 #[cfg(all(
-    any(board = "qemu_virt", board = "rpi4"),
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
     target_os = "none",
     not(test)
 ))]
@@ -305,7 +337,7 @@ fn mmu_b_try_handle_user_data_abort(frame: *mut El1IrqFrame, esr: u64, ec: u64) 
 }
 
 #[cfg(not(all(
-    any(board = "qemu_virt", board = "rpi4"),
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
     target_os = "none",
     not(test)
 )))]

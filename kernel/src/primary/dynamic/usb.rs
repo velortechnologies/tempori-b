@@ -4,13 +4,13 @@
 //! (1b36:000d), programs BAR0 into the low PCI MMIO window, and enables
 //! mediated CAPLENGTH-class read/write. MSI/ITS remain out of scope.
 //!
-//! DWC2 (`backend=Dwc2`, fixed `0x3f98_0000`) catalogue helpers live in
-//! [`kernel::usb_dwc2`]; Zero HAL smoke already proves mediated GSNPSID. This
-//! module stays `cfg(board = "qemu_virt")` until `primary`/`dynamic` compile
-//! for `rpi_zero2w` (MMU, SHM, initrd) — see docs/usb-leases.md.
+//! On `rpi_zero2w` / raspi3ap, bind publishes the fixed DWC2 core window via
+//! [`kernel::usb_dwc2`] (mediated GSNPSID). Host channels + BOT stay in usbd.
 use super::*;
+#[cfg(board = "qemu_virt")]
+use kernel::driver_policy::USB_BACKEND_XHCI_PCI;
 use kernel::driver_policy::{
-    self as policy, USB, USB_BACKEND_XHCI_PCI, USB_POOL_PAGES, usb_window_info,
+    self as policy, USB, USB_BACKEND_DWC2, USB_POOL_PAGES, usb_window_info,
 };
 
 static CPU: A = A::new(NONE);
@@ -23,6 +23,8 @@ static WINDOWS: A = A::new(0);
 static QUIESCED: A = A::new(0);
 static BAR_BASE: A = A::new(0);
 static BAR_SIZE: A = A::new(0);
+/// 1 = xHCI PCI, 2 = DWC2 (matches `UsbBackend`).
+static BACKEND: A = A::new(0);
 
 pub(super) fn quarantined(pa: usize) -> bool {
     POISON.load(Acquire) != 0 && pa as u64 == POOL_PA.load(Acquire)
@@ -53,6 +55,7 @@ pub(super) fn cleanup(i: usize) {
     QUIESCED.store(0, Release);
     BAR_BASE.store(0, Release);
     BAR_SIZE.store(0, Release);
+    BACKEND.store(0, Release);
 }
 
 fn quiesce() {
@@ -67,7 +70,21 @@ fn bind(pid: u64, pool: u64) -> Result<u64, u64> {
     if POISON.load(Acquire) != 0 || CPU.load(Acquire) != NONE {
         return Err(2);
     }
-    let bar = unsafe { kernel::hal::qemu_virt::pci::probe_xhci_bar0() }.ok_or(5u64)?;
+    let (base, size, backend) = {
+        #[cfg(board = "qemu_virt")]
+        {
+            let bar = unsafe { kernel::hal::qemu_virt::pci::probe_xhci_bar0() }.ok_or(5u64)?;
+            (bar.base, bar.size, USB_BACKEND_XHCI_PCI)
+        }
+        #[cfg(board = "rpi_zero2w")]
+        {
+            (
+                kernel::usb_dwc2::MMIO_BASE,
+                kernel::usb_dwc2::MMIO_SIZE,
+                USB_BACKEND_DWC2,
+            )
+        }
+    };
     let pa = {
         let mut g = transaction();
         shm::dma_owner(&mut g, pid, pool, USB_POOL_PAGES, true)?
@@ -76,11 +93,12 @@ fn bind(pid: u64, pool: u64) -> Result<u64, u64> {
     POOL.store(pool, Release);
     EVENT.store(0, Release);
     QUIESCED.store(0, Release);
-    BAR_BASE.store(bar.base, Release);
-    BAR_SIZE.store(bar.size, Release);
+    BAR_BASE.store(base, Release);
+    BAR_SIZE.store(size, Release);
     WINDOWS.store(1, Release);
+    BACKEND.store(backend, Release);
     CPU.store(sched::cpu_id() as u64, Release);
-    Ok(USB_BACKEND_XHCI_PCI)
+    Ok(backend)
 }
 
 fn window(index: u64) -> Result<u64, u64> {
@@ -89,7 +107,11 @@ fn window(index: u64) -> Result<u64, u64> {
     }
     let size = BAR_SIZE.load(Acquire) as u32;
     let live = size != 0 && BAR_BASE.load(Acquire) != 0;
-    Ok(usb_window_info(size, 1, false, live))
+    if BACKEND.load(Acquire) == USB_BACKEND_DWC2 {
+        Ok(kernel::usb_dwc2::live_dwc2_window())
+    } else {
+        Ok(usb_window_info(size, 1, false, live))
+    }
 }
 
 fn bus_addr(offset: u64, len: u64) -> Result<u64, u64> {

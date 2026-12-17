@@ -98,24 +98,18 @@ Errors match the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
 
 ### Board cfg gap · `RTOS_BOARD=rpi-zero2w` + `Usb0` / `user=usb`
 
-**Done (kernel):** shared [`kernel/src/usb_dwc2.rs`](../kernel/src/usb_dwc2.rs)
-catalogue (`backend=Dwc2`, `mmio_live`, fixed `0x3f98_0000` / 64 KiB) +
-mediated GSNPSID smoke on raspi3ap boot (`just test-zero2w`).
+**Done (kernel + EL0):** shared [`kernel/src/usb_dwc2.rs`](../kernel/src/usb_dwc2.rs)
+catalogue + EL1 smoke (`just test-zero2w`) + EL0 Usb0/usbd Dwc2 bind
+(`just test-zero2w-usb-el0`).
 
-**Still missing for EL0 `usbd` / BOT:**
+**Still missing for Zero BOT:**
 
-| Missing on Zero HAL | Where |
+| Missing on Zero | Where |
 |---|---|
-| `primary` / `dynamic` (smp jobs, Driver SDK) | `main.rs` still `cfg` qemu_virt\|rpi4 + `smp` |
-| `primary/dynamic/{driver,usb}.rs` (grant + SVC 132–139) | `primary/dynamic.rs` — usb stays qemu_virt |
-| `shm::dma_owner` + aspace map for DMA pool | `primary/dynamic/shm.rs` |
-| Pack `usbinit`/`usbd` + `user=usb` supervisor | initrd + `prepare_jobs` (EL0 hello only today) |
 | DWC2 host channels + BOT READ(10) | `userspace/usbd/dwc2.rs` |
 
-EL0 + fixed initrd hello on raspi3ap: [`docs/zero2w-el0.md`](zero2w-el0.md) (`just test-zero2w-el0`).
+EL0 hello: [`docs/zero2w-el0.md`](zero2w-el0.md) (`just test-zero2w-el0`).
+EL0 Usb0+Dwc2: `just test-zero2w-usb-el0`.
 
-Until those land, GSNPSID is readable from **EL1 mediated smoke**, not from
-EL0 `usbd`. The DWC2 HC trait stub still runs without panic when bind fails on
-`qemu_virt`.
-
-Guest probes: `just test-usb-xhci-ops`, `just test-usb-bot`, `just test-zero2w`.
+Guest probes: `just test-usb-xhci-ops`, `just test-usb-bot`, `just test-zero2w`,
+`just test-zero2w-usb-el0`.

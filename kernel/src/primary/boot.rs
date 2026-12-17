@@ -35,7 +35,7 @@ pub(super) fn run(dtb: *const u8) -> ! {
             kernel::bsp::uart::puts("bootargs: FDT read failed\n");
             &[]
         };
-        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
+        #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
         let plan = kernel::topology::parse(bootargs).unwrap_or_else(|e| {
             kernel::bsp::uart::puts("smp: invalid topology: ");
             kernel::bsp::uart::puts(e);
@@ -48,12 +48,15 @@ pub(super) fn run(dtb: *const u8) -> ! {
         {
             ram::probe();
         }
-        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
+        #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
         #[cfg(board = "qemu_virt")]
         if plan.probe {
             smp::probe();
         }
-        #[cfg(all(any(board = "qemu_virt", board = "rpi4"), not(feature = "smp")))]
+        #[cfg(all(
+            any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+            not(feature = "smp")
+        ))]
         if plan.count > 1 {
             kernel::bsp::uart::puts("smp: requires --features smp\n");
             panic!()
@@ -107,9 +110,31 @@ pub(super) fn run(dtb: *const u8) -> ! {
 
         // Start secondary PEs before the synchronous shell blocks CPU0.
         // CPU0 keeps IRQs masked until its own scheduler is initialized.
-        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
+        #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
         kernel::bsp::gic::init();
-        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
+
+        // raspi3ap has no FDT `-append`: detect fixed-initrd `/sbin/usbinit` and
+        // synthesize `smp=2 user=usb` so prepare_jobs + Shared PE can run usbd.
+        #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
+        let zero_usb_args: &[u8] = b"smp=2 user=usb";
+        #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
+        let mut zero_usb = false;
+        #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
+        unsafe {
+            kernel::usermode1::probe_usermode1_from_dtb(dtb, |_image, fs| {
+                zero_usb = fs.read(b"/sbin/usbinit").is_ok();
+            });
+        }
+        #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
+        let plan = if zero_usb {
+            kernel::topology::parse(zero_usb_args).expect("smp=2")
+        } else {
+            plan
+        };
+        #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
+        let bootargs = if zero_usb { zero_usb_args } else { bootargs };
+
+        #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
         if !plan.probe
             && bootargs
                 .split(|b| b.is_ascii_whitespace() || *b == 0)
@@ -126,9 +151,14 @@ pub(super) fn run(dtb: *const u8) -> ! {
             kernel::bsp::uart::puts(NUCLEUS_PARATUS_ASCII);
             unsafe {
                 kernel::usermode1::probe_usermode1_from_dtb(dtb, |_image, _fs| {
+                    #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
+                    if zero_usb {
+                        // Dynamic usbinit already prepared; Shared PE takes over.
+                        return;
+                    }
                     #[cfg(board = "rpi_zero2w")]
                     {
-                        // No FDT `-append` on raspi3ap: any valid fixed initrd runs `/sbin/init`.
+                        // No FDT `-append` on raspi3ap: hello/init path runs `/sbin/init`.
                         el0::run(_image, _fs, b"init");
                     }
                     #[cfg(any(board = "qemu_virt", board = "rpi4"))]
@@ -162,7 +192,7 @@ pub(super) fn run(dtb: *const u8) -> ! {
             }
         }
 
-        #[cfg(not(any(board = "qemu_virt", board = "rpi4")))]
+        #[cfg(not(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w")))]
         kernel::bsp::gic::init();
         #[cfg(any(board = "rpi4", board = "rpi5"))]
         kernel::bsp::gic::report_bringup_snapshot();
@@ -172,7 +202,7 @@ pub(super) fn run(dtb: *const u8) -> ! {
             board_smp::start();
         }
         #[cfg(all(
-            any(board = "qemu_virt", board = "rpi4"),
+            any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
             target_os = "none",
             not(test)
         ))]
@@ -188,7 +218,10 @@ pub(super) fn run(dtb: *const u8) -> ! {
         arch_timer::uart_report_cntp_line(b"temporis stage0: arch-timer-post-rearm");
         logging::task_puts(kernel::ipc::TaskId::new(0).unwrap(), "ready\n");
         logging::enable_async_uart_queue();
-        #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+        #[cfg(all(
+            any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+            feature = "smp"
+        ))]
         primary::release_jobs();
         unsafe {
             /* Kernel stack must use SP_EL1 for IRQ SPx vectors (offset 0x280). */
@@ -329,7 +362,7 @@ fn omit_idle_timer_poll_for_pi_rt_measurement() -> bool {
 /// Thread 0 body: drive scheduler ticks via `svc #26, x8=2` so we always have a real EL1 sync frame for `switch_context` (TCG may not deliver timer IRQ/ISTATUS reliably).
 /// Pi RT measurement modes (`kernel::pi_rt_measurement_boot`) omit these polls on **Pi 5** so timer work runs only through the PPI IRQ path; QEMU `virt` keeps them for TCG liveness.
 fn idle_thread_main() -> ! {
-    #[cfg(any(board = "qemu_virt", board = "rpi4"))]
+    #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
     if kernel::kernel_boot_mode() == BootMode::Regular {
         loop {
             while logging::drain_uart_step() {}
@@ -373,7 +406,10 @@ fn idle_thread_main() -> ! {
     }
 }
 
-#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+    feature = "smp"
+))]
 pub(super) fn prepare_jobs(
     plan: &kernel::topology::Plan,
     boot_mode: BootMode,

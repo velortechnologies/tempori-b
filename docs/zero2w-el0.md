@@ -23,10 +23,10 @@ main.rs
   ├── ram          cfg(qemu_virt | rpi4 | rpi_zero2w)
   ├── space        cfg(qemu_virt | rpi4 | rpi_zero2w)
   ├── asm.rs       el0.s for the same boards
-  └── primary      NOT enabled (still needs feature = "smp" + qemu_virt|rpi4)
+  └── primary      cfg(feature = "smp") + qemu_virt|rpi4|rpi_zero2w
 
 hal/rpi_zero2w
-  ├── uart, gic (BCM2836 shim), usb (EL1 DWC2 smoke)
+  ├── uart, gic (BCM2836 shim + mailbox-0 IPI), usb (EL1 DWC2 smoke)
   ├── mmu  → path qemu_virt/mmu.rs  (unified GiB-0 L2 + LOCAL @ 0x4000_0000)
   └── aspace → path qemu_virt/aspace.rs
 
@@ -36,13 +36,13 @@ hal/mod.rs
 boot (primary/boot.rs)
   ├── ram::init_fixed(GUEST_RAM_BYTES)   // no FDT
   ├── usermode1 fixed initrd @ ZERO_INITRD_LOAD
-  └── el0::run(/sbin/init) when initrd present
+  ├── el0::run(/sbin/init) when initrd has no usbinit
+  └── if /sbin/usbinit present + --features smp → synthetic smp=2 user=usb
 
-Not in this slice (Usb0 / usbd blockers):
-  ├── primary + feature = "smp" + prepare_jobs / dynamic
-  ├── primary/dynamic/{driver,usb,shm}.rs for rpi_zero2w
-  ├── Driver SDK ENABLE=1 + userspace usbinit/usbd
-  └── DWC2 host channels + BOT READ(10)
+Usb0 / usbd (this slice, --features smp + packed usbinit/usbd):
+  ├── primary/dynamic/{driver,usb,shm} for rpi_zero2w
+  ├── UsbHost::bind → backend=Dwc2 + mediated GSNPSID
+  └── NOT yet: DWC2 host channels + BOT READ(10)
 ```
 
 ## Fixed initrd contract
@@ -56,19 +56,21 @@ Not in this slice (Usb0 / usbd blockers):
 | Guest detect | length prefix; `ustar` magic at tar offset 257 |
 
 QEMU `raspi3ap` accepts the generic loader device (same idea as virt’s
-`-device loader` for initrd bytes). There is still **no** `/chosen` bootargs,
-so when a fixed initrd is present the kernel always runs `/sbin/init`.
+`-device loader` for initrd bytes). There is still **no** `/chosen` bootargs:
+hello path runs `/sbin/init`; if `/sbin/usbinit` is packed and the kernel is
+built with `--features smp`, boot synthesizes `smp=2 user=usb`.
 
 ## Recipes
 
 ```sh
-just test-zero2w       # HAL only (no initrd loader) — must keep passing
-just test-zero2w-el0   # build zero-el0 userspace + initrd + require hello
-just test-usb-bot      # qemu_virt xHCI BOT — must stay green
+just test-zero2w          # HAL only (no initrd loader) — must keep passing
+just test-zero2w-el0      # build zero-el0 userspace + initrd + require hello
+just test-zero2w-usb-el0  # smp + usbinit/usbd → Dwc2 bind + GSNPSID (no BOT claim)
+just test-usb-bot         # qemu_virt xHCI BOT — must stay green
 ```
 
 Userspace binary: `userspace/zero-el0/main.rs` (SVC write + exit).
-Script: `scripts/qemu-zero2w-el0.py`.
+Script: `scripts/qemu-zero2w-el0.py`. USB EL0: `scripts/qemu-zero2w-usb-el0.py`.
 
 ## Serial success markers (`test-zero2w-el0`)
 
@@ -80,14 +82,15 @@ Script: `scripts/qemu-zero2w-el0.py`.
 6. `el0: init exit 0`
 7. `0: ready`
 
-## Usb0 / usbd blockers (honest)
+## Usb0 / usbd status (honest)
 
-EL0 hello does **not** grant `Device::Usb0`. Still missing for guest BOT on Zero:
+**Done:** `just test-zero2w-usb-el0` → `usbd: UsbHost bound backend=Dwc2` +
+`usbd: Dwc2 GSNPSID mediated OK` (kernel `--features smp`, fixed initrd with
+`usbinit`/`usbd`, synthetic `smp=2 user=usb`).
 
-1. Compile `primary` / `dynamic` for `rpi_zero2w` (today: `qemu_virt|rpi4` + `smp`).
-2. Wire `primary/dynamic/usb.rs` to the shared `usb_dwc2` catalogue (already EL1-proven).
-3. SHM DMA pool + aspace map for the lease.
-4. Pack `usbinit` / `usbd` into the initrd and a supervisor path (`user=usb`).
-5. DWC2 host-channel + BOT READ(10) in `userspace/usbd` (xHCI path is virt-only today).
+**Still missing for guest BOT on Zero:**
+
+1. DWC2 host-channel programming + BOT READ(10) in `userspace/usbd` (xHCI BOT
+   remains virt-only via `just test-usb-bot`).
 
 EL1 lease smoke remains: `just test-zero2w` → `usb: lease backend=Dwc2` + mediated GSNPSID.
