@@ -35,7 +35,7 @@ A private socket and an independent Python peer are used by test-net.
   an omitted IPv4 UDP checksum; otherwise it verifies the pseudo-header
   and datagram. TX always checksums (computed zero becomes 0xffff).
   Echo returns 0..1472 bytes to the source port, excluding zero and 7007
-  to avoid invalid replies and same-port echo loops. Other ports are
+  to avoid invalid replies and same-port echo loops. Except for the SDK port below, other ports are
   silently dropped. This is a test endpoint on an isolated network,
   not a socket API or a service to expose on a public interface.
 * The driver owns a nine-page shared packet arena. The first page carries
@@ -75,3 +75,39 @@ outgoing gateway request, sends the corresponding reply, injects 6 invalid ARP a
 20 rejected ICMP-test and 13 rejected UDP-test frames, and compares
 32 ARP, 32 ICMP and 32 UDP replies byte-for-byte, including bursts of
 eight. The 8-CPU case mixes shared, isolated, dedicated and bare roles.
+
+## UDP socket SDK v1
+
+The net profile starts a third EL0 child, /sbin/udpd, on CPU1. Replace
+userspace/udpd/main.rs for another client. netinit selects netd as its
+only non-root IPC peer (second startup word). In the trusted startup code:
+
+```rust
+use tempori::socket::{UdpSocket, HOST, PORT, MAX};
+let mut socket = unsafe { UdpSocket::bind(stack, PORT, u64::MAX) }?;
+socket.send_to(b"pi", (HOST, 9000))?;
+let mut buf = [0; MAX];
+let (n, from) = socket.recv_from(&mut buf, deadline)?;
+```
+
+This is a provisioned endpoint, not POSIX bind: one process, fixed
+10.0.2.15:7026, peer IP 10.0.2.2 only (the learned gateway MAC).
+Remote ports 0, 7007 and 7026 are excluded. No DNS or routing.
+Bind once; stack must keep the mapping alive. netinit stops and reaps
+the app before allowing netd to exit on normal test shutdown.
+
+netd grants one RW page, not the DMA pool. Each half has a single
+datagram slot, atomic bytes and a release/acquire port + length word.
+The stack bounds-checks the untrusted metadata and fixes both IPs and
+the local port. An IPC word wakes the receiver. A full RX slot drops
+new traffic. recv_from takes an absolute monotonic ns deadline (6 timeout);
+short buffer consumes the packet (3). send_to returns the queued length,
+not delivery; 2 busy, 3 bad length/port, 8 disallowed IP. Before gateway
+ARP resolves one TX may remain queued indefinitely. No retry guarantee.
+
+RX uses IRQ48. The driver also wakes on a nominal 1 ms deadline to
+ask netd for pending TX, even under sustained RX. This costs idle wakeups,
+not a real-time latency guarantee. The demo echoes permitted datagrams;
+only nettest initiates a probe. scripts/net-smoke.py checks timeout,
+unsolicited "pi" then 16 application replies including 0 and 1472 bytes,
+alongside the original 96 responses. Isolated QEMU test network only.

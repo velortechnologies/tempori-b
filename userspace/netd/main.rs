@@ -14,6 +14,8 @@ use tempori::{
 pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     let test = unsafe { args.read_unaligned() } != 0;
     let peer = recv(0, u64::MAX).unwrap();
+    let app=recv(0,u64::MAX).unwrap();
+    let mut endpoint=tempori::socket::Server::grant(app).unwrap();
     let pool = Handle::from_token(recv(peer, u64::MAX).unwrap()).unwrap();
     assert!(Transport::bind(pool, pool).err() == Some(8));
     let p = pool.map(Access::ReadWrite).unwrap();
@@ -27,19 +29,28 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     send(peer, 1).unwrap();
     let mut replies = 0;
     loop {
-        assert_eq!(recv(peer, u64::MAX), Ok(1));
+        let event=recv(peer,u64::MAX).unwrap();
+        let (id,size)=if event==3{
+            let mut payload=[0;tempori::socket::MAX];
+            let n=if let Some(gw)=iface.gateway && let Ok((n,(_,port)))=endpoint.outgoing(&mut payload){
+                ether::ipv4::outgoing(mac,gw,port,&payload[..n],frame(0))
+            }else{0};
+            (0,n)
+        }else{
+        assert_eq!(event,1);
         let (id, len) = link.pop(false).unwrap();
         let data = unsafe { core::slice::from_raw_parts(link.slot(false, id).add(HEAD), len) };
         let prev = iface.gateway;
-        let size = iface.input(data, frame(id));
+        let size = iface.dispatch(data,frame(id),|ip,port,body|{let _=endpoint.deliver((ip,port),body);});
         if iface.gateway != prev {
             write(b"netd: gateway ARP learned\n")
         }
+        (id,size)};
         link.push(true, id, size).unwrap();
         if size != 0 {
             replies += 1
         }
-        if test && replies == 96 {
+        if test && replies == 113 {
             assert!(iface.gateway.is_some());
             send(peer, 2).unwrap();
             wait_signal(1, u64::MAX).unwrap();

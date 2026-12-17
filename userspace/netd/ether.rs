@@ -1,6 +1,6 @@
 //! Ethernet II with ARP and local ICMP and UDP Echo. No VLAN, FCS or routing.
 #[path = "ipv4.rs"]
-mod ipv4;
+pub mod ipv4;
 pub type Mac = [u8; 6];
 pub type Ip = [u8; 4];
 pub const IP: Ip = [10, 0, 2, 15];
@@ -33,9 +33,18 @@ impl Interface {
     pub fn request(&self, out: &mut [u8]) -> usize {
         encode(out, self.mac, BCAST, GATEWAY, 1)
     }
+    #[cfg(test)]
     pub fn input(&mut self, f: &[u8], out: &mut [u8]) -> usize {
+        self.dispatch(f, out, |_, _, _| {})
+    }
+    pub fn dispatch(
+        &mut self,
+        f: &[u8],
+        out: &mut [u8],
+        deliver: impl FnMut(Ip, u16, &[u8]),
+    ) -> usize {
         if f.get(12..14) == Some(&[8, 0]) {
-            return ipv4::echo(self.mac, f, out);
+            return ipv4::dispatch(self.mac, f, out, deliver);
         }
         if !(42..=1514).contains(&f.len())
             || (f[..6] != self.mac && f[..6] != BCAST)

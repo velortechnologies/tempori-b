@@ -85,8 +85,20 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     assert_eq!(recv(peer, u64::MAX), Ok(1));
     transmit(&t, &mut tx, &link, 0);
     write(b"virtio-netd: link up, IRQ48\n");
+    // Bound the delay for application TX even under sustained RX.
+    let mut due=tempori::process::now()+1_000_000;
     loop {
-        let (id, n) = next(&t, &mut rx);
+        if tempori::process::now()>=due {
+            send(peer,3).unwrap();
+            let status=recv(peer,u64::MAX).unwrap();
+            transmit(&t,&mut tx,&link,0);
+            if status==2 {break}
+            due=tempori::process::now()+1_000_000;
+        }
+        ack(&t);
+        let Some((id,n))=rx.pop().unwrap() else {
+            match t.wait(due){Ok(())|Err(6)=>continue,Err(_)=>exit(150)}
+        };
         if (HEAD + 14..=HEAD + MAX).contains(&n) {
             link.push(false, id, n - HEAD).unwrap();
             send(peer, 1).unwrap();

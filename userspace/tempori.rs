@@ -358,3 +358,6 @@ pub mod driver;
 pub mod link;
 #[path = "virtio.rs"]
 pub mod virtio;
+
+#[path = "socket.rs"]
+pub mod socket;

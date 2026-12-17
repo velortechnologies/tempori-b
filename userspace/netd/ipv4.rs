@@ -26,7 +26,50 @@ fn finish(mut sum: u32) -> u16 {
     !(sum as u16)
 }
 
-pub(super) fn echo(mac: Mac, f: &[u8], out: &mut [u8]) -> usize {
+#[cfg(test)]
+fn echo(mac: Mac, f: &[u8], out: &mut [u8]) -> usize {
+    dispatch(mac, f, out, |_, _, _| {})
+}
+
+pub fn outgoing(mac: Mac, gw: Mac, port: u16, data: &[u8], out: &mut [u8]) -> usize {
+    let Some(body) = out.get_mut(34..) else {
+        return 0;
+    };
+    let Some(n) = udp::encode(
+        super::GATEWAY,
+        udp::Datagram {
+            src: 7026,
+            dst: port,
+            payload: data,
+        },
+        body,
+    ) else {
+        return 0;
+    };
+    let end = 34 + n;
+    if out.len() < end.max(60) {
+        return 0;
+    }
+    out[..6].copy_from_slice(&gw);
+    out[6..12].copy_from_slice(&mac);
+    out[12..14].copy_from_slice(&[8, 0]);
+    let len = ((20 + n) as u16).to_be_bytes();
+    let ip = &mut out[14..34];
+    ip[..12].copy_from_slice(&[0x45, 0, len[0], len[1], 0, 0, 0x40, 0, 64, 17, 0, 0]);
+    ip[12..16].copy_from_slice(&IP);
+    ip[16..20].copy_from_slice(&super::GATEWAY);
+    let c = checksum(ip);
+    ip[10..12].copy_from_slice(&c.to_be_bytes());
+    out[end..end.max(60)].fill(0);
+    end.max(60)
+}
+
+pub(super) fn dispatch(
+    mac: Mac,
+    f: &[u8],
+    out: &mut [u8],
+    mut deliver: impl FnMut([u8; 4], u16, &[u8]),
+) -> usize {
     if !(42..=1514).contains(&f.len()) || f[..6] != mac {
         return 0;
     }
@@ -58,6 +101,10 @@ pub(super) fn echo(mac: Mac, f: &[u8], out: &mut [u8]) -> usize {
         let Some(req) = udp::parse(addr, msg) else {
             return 0;
         };
+        if req.dst == 7026 {
+            deliver(addr, req.src, req.payload);
+            return 0;
+        }
         if req.dst != udp::ECHO || req.src == 0 || req.src == udp::ECHO {
             return 0;
         }

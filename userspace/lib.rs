@@ -12,3 +12,6 @@ pub use abi::*;
 mod ether;
 #[cfg(test)]
 mod link;
+
+#[cfg(test)]
+mod socket;

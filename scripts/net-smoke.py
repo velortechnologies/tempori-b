@@ -143,6 +143,12 @@ def boot(opts):
                 peer.settimeout(5)
                 expect(peer, arp(BC, NIC, 1, LOCAL, ZERO, ROUTER))
                 send(peer, arp(NIC, GW, 2, ROUTER, NIC, LOCAL))
+                # No incoming UDP or further RX to kick the driver's TX path.
+                expect(peer, udp(b"pi", 9000, reply=True, dst_port=7026))
+                for i, size in enumerate([0, 1, 17, 18, 19, 255, 1471, 1472] * 2):
+                    payload = bytes((i+j) % 256 for j in range(size))
+                    send(peer, udp(payload, 56000+i, dst_port=7026))
+                    expect(peer, udp(payload, 56000+i, reply=True, dst_port=7026))
                 bad = arp(BC, GW, 1, ROUTER, ZERO, LOCAL)
                 # A following valid request fences every rejected frame.
                 expected=[]
@@ -171,7 +177,7 @@ def boot(opts):
                             raise RuntimeError("early guest exit")
                         log.extend(data)
                 for marker in (b"armed RX crash probe", b"fault EC=60 ISS=9", b"armed fault + reset + reclaim OK",
-                               b"gateway ARP learned", b"IRQ48 + two EL0 processes + page balance OK",
+                               b"gateway ARP learned", b"SDK timeout + TX OK", b"IRQ48 + three EL0 processes + page balance OK",
                                b"proc: lifecycle OK", b"] 0: ready"):
                     if marker not in log:
                         raise RuntimeError("missing "+str(marker))
@@ -184,7 +190,7 @@ def boot(opts):
             log.extend(tail)
             if sys.exc_info()[0]:
                 print(log.decode(errors="replace")[-1700:],flush=True)
-        print(opts, "gateway + 32 ARP + 32 ICMP + 32 UDP replies + 39 drops + fault/restart OK",flush=True)
+        print(opts, "gateway + 32 ARP + 32 ICMP + 32 UDP replies + SDK TX + 16 SDK replies + 39 drops + fault/restart OK",flush=True)
 
 
 if __name__=="__main__":

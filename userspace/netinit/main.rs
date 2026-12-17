@@ -46,10 +46,13 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     let before = inspect::irq(cpu as u64, 48).unwrap().count;
     let stack = launch(1, None, b"/sbin/netd", test);
     let nic = launch(cpu, Some(stack), DRIVER, test);
+    let app=launch(1,Some(stack),b"/sbin/udpd",test);
     driver::grant(nic, Device::Virtio0).unwrap();
     assert!(driver::grant(stack, Device::Virtio0) == Err(2));
     send(stack, nic).unwrap();
     resume(stack).unwrap();
+    send_until(stack,app,now()+2_000_000_000).unwrap();
+    resume(app).unwrap();
     resume(nic).unwrap();
     finish(
         nic,
@@ -60,6 +63,8 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
             u64::MAX
         },
     );
+    kill(app).unwrap();
+    finish(app,KILLED,now()+2_000_000_000);
     signal(stack, 1).unwrap();
     finish(stack, 0, now() + 2_000_000_000);
     assert!(inspect::irq(cpu as u64, 48).unwrap().count > before);
@@ -69,7 +74,7 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         }
     }
     assert_eq!(inspect::memory().unwrap().free_pages, baseline);
-    write(b"net: IRQ48 + two EL0 processes + page balance OK\n");
+    write(b"net: IRQ48 + three EL0 processes + page balance OK\n");
     exit(0)
 }
 #[panic_handler]
