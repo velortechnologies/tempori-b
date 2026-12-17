@@ -2,6 +2,8 @@
 //!
 //! Register programming lives in `usbd`. This module does not touch hardware.
 
+pub mod ext_caps;
+
 /// Bytes per Transfer Request Block (xHCI §4.11).
 pub const TRB_SIZE: usize = 16;
 /// Default ring depth used by usbd bring-up (one page / 16 bytes).
@@ -322,6 +324,11 @@ impl Trb {
         self.d2 & 0xff_ffff
     }
 
+    /// Port ID of a Port Status Change Event (dword 0 bits 31:24, 1-based).
+    pub fn port_id(&self) -> u8 {
+        (self.d0 >> 24) as u8
+    }
+
     pub fn slot_id(&self) -> u8 {
         ((self.d3 >> 24) & 0xff) as u8
     }
@@ -467,6 +474,14 @@ pub fn portsc_offset(op_base: u64, port: u8) -> u64 {
     op_base + op::PORTSC_BASE + (port as u64 - 1) * op::PORTSC_STRIDE
 }
 
+/// Byte offset from BAR0 of the first extended capability (HCCPARAMS1 xECP, bits 31:16).
+pub fn xecp_offset(hccparams1: u32) -> Option<u64> {
+    match hccparams1 >> 16 {
+        0 => None,
+        dwords => Some(u64::from(dwords) * 4),
+    }
+}
+
 /// Doorbell register offset from BAR0 for doorbell index `n`.
 pub fn doorbell_offset(db_base: u64, n: u8) -> u64 {
     db_base + (n as u64) * 4
@@ -485,6 +500,7 @@ pub fn dci(ep_num: u8, dir_in: bool) -> u8 {
 mod test {
     use super::{
         ErstEntry, Trb, cap_length, context_size_64, dci, max_ports, max_slots, trb_cc, trb_type,
+        xecp_offset,
     };
 
     #[test]
@@ -561,6 +577,21 @@ mod test {
 
         assert_eq!(t.completion_code(), trb_cc::SHORT_PACKET);
         assert_eq!(t.residual(), 480);
+    }
+
+    #[test]
+    fn psc_event_port_id() {
+        let mut t = Trb::zero();
+        t.d0 = 5 << 24;
+        t.d3 = trb_type::PORT_STATUS_CHANGE << 10;
+
+        assert_eq!(t.port_id(), 5);
+    }
+
+    #[test]
+    fn xecp_offset_from_hccparams1() {
+        assert_eq!(xecp_offset(0x0008_0000), Some(0x20));
+        assert_eq!(xecp_offset(0), None);
     }
 
     #[test]

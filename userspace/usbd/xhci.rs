@@ -1,15 +1,17 @@
 //! qemu-xhci / VL805 operational bring-up + BOT READ(10) via [`UsbHost`].
 //!
-//! Path: Halt/Reset → rings → Run → root-port reset/PED → Enable Slot → Address
-//! Device. If the root device is a Hub (`USB_HUB=1` / QEMU `usb-hub`), walk
-//! port 1 (power/reset) and Address the MSC behind it with a route string;
-//! otherwise treat the root device as MSC. Then SET_CONFIGURATION → Configure
-//! Endpoint → BOT READ(10) LBA0.
+//! Path: Halt/Reset → rings → Run → Supported Protocol port ranges → port scan → root-port
+//! reset/PED → Enable Slot → Address Device. If the root device is a Hub, power and walk every
+//! hub port, then Address each connected device with a route string until one has a
+//! Bulk-Only interface. Then SET_CONFIGURATION → Configure Endpoint → BOT READ(10) LBA0.
 //! Progress is printed as serial banners; success ends with `usbd: bot sector0 OK`.
 //! Never prints that line unless SECTOR0_MARK matches.
+//!
+//! Limit: a device that is skipped (no Bulk-Only interface) keeps its slot. `usbd` does not
+//! issue Disable Slot yet.
 
 use crate::enumerate::{self, CONFIG_BUF_LEN};
-use crate::log::{write_dec, write_hex8, write_msd};
+use crate::log::{write_dec, write_hex2, write_hex8, write_msd};
 use crate::transport::{self, XhciBulk};
 use tempori::driver::UsbHost;
 use tempori::dynamic::sleep_until;
@@ -25,14 +27,15 @@ use tempori_usb::hub::{
     route_string,
 };
 use tempori_usb::msc::{DataDir, XferError};
+use tempori_usb::xhci::ext_caps::{Protocol, ProtocolTable};
 use tempori_usb::xhci::{
     ErstEntry, RING_TRBS, Trb, cap, context_size_64, crcr, dci, doorbell_offset, ep_type,
     max_ports, max_scratchpads, max_slots, op, pool, portsc, portsc_offset, rt, trb_cc, trb_type,
-    usbcmd, usbsts, xfer_off,
+    usbcmd, usbsts, xecp_offset, xfer_off,
 };
 
-const QEMU_ROOT_PORT: u8 = 1;
-const QEMU_HUB_PORT: u8 = 1;
+/// Highest hub port a one-tier route string can name (four bits per tier).
+const MAX_ROUTE_PORT: u8 = 15;
 const REQ_SET_CONFIGURATION: u8 = 9;
 const REQ_CLEAR_FEATURE: u8 = 1;
 const REQ_BOT_RESET: u8 = 0xff;
@@ -48,6 +51,19 @@ const RT_HUB_IN: u8 = DIR_DEVICE_TO_HOST | 0x20;
 const RT_HUB_PORT_OUT: u8 = DIR_HOST_TO_DEVICE | 0x20 | 0x03;
 /// Class | Other | Device-to-host for hub GET_STATUS(port).
 const RT_HUB_PORT_IN: u8 = DIR_DEVICE_TO_HOST | 0x20 | 0x03;
+
+/// EP0 ring and slot fields that identify the active device.
+#[derive(Clone, Copy)]
+struct SlotState {
+    slot_id: u8,
+    dev_ctx_off: usize,
+    ep0_ring_off: usize,
+    ep0_cycle: bool,
+    ep0_idx: usize,
+    root_port: u8,
+    route_string: u32,
+    device_speed: u32,
+}
 
 /// xHCI HostController with DMA pool state for rings and BOT buffers.
 pub struct Xhci {
@@ -81,6 +97,15 @@ pub struct Xhci {
     device_speed: u32,
     /// Bulk-Only interface parsed from the configuration descriptor.
     msd: Option<MsdInterface>,
+    /// Root port ranges from the Supported Protocol capabilities.
+    ports: ProtocolTable,
+    /// Ports with a device that wait for enumeration.
+    pending: [u8; 8],
+    pending_len: usize,
+    /// Bit `n` set once port `n` was queued.
+    seen_ports: u64,
+    /// `bDeviceClass` of the device under enumeration (0 until read).
+    device_class: u8,
     addressed: bool,
     configured: bool,
 }
@@ -193,6 +218,13 @@ impl Xhci {
         }
         write(b"usbd: xhci run\n");
 
+        let xecp = xecp_offset(hcc1).ok_or_else(|| {
+            write(b"usbd: xhci no extended capabilities\n");
+            5u64
+        })?;
+        let ports_table = ProtocolTable::parse(xecp, |off| host.read(0, off).unwrap_or(0));
+        write_port_ranges(&ports_table);
+
         let mut xhci = Self {
             host,
             pool_va,
@@ -214,10 +246,15 @@ impl Xhci {
             slot_id: 0,
             dev_ctx_off: pool::DEV_CTX_OFF,
             ep0_ring_off: pool::EP0_RING_OFF,
-            root_port: QEMU_ROOT_PORT,
+            root_port: 0,
             route_string: 0,
             device_speed: 0,
             msd: None,
+            ports: ports_table,
+            pending: [0; 8],
+            pending_len: 0,
+            seen_ports: 0,
+            device_class: 0,
             addressed: false,
             configured: false,
         };
@@ -225,13 +262,6 @@ impl Xhci {
         if scratch > 0 {
             write(b"usbd: xhci BOT blocked (scratchpads>0)\n");
             return Ok(xhci);
-        }
-
-        if ports >= 1 {
-            let psc = xhci.host.read(0, portsc_offset(op_base, QEMU_ROOT_PORT))?;
-            write(b"usbd: xhci PORTSC1=0x");
-            write_hex8(psc);
-            write(b"\n");
         }
 
         if let Err(e) = xhci.enumerate_and_bot() {
@@ -245,15 +275,122 @@ impl Xhci {
         Ok(xhci)
     }
 
+    /// Finds an attached Bulk-Only device on a root port or behind a hub and reads sector 0.
+    ///
+    /// Boot attach comes from the initial port scan. Later changes arrive as Port Status Change
+    /// events and join the same pending list.
     fn enumerate_and_bot(&mut self) -> Result<(), u64> {
-        let root_port = self.wait_any_port_ccs()?;
-        self.root_port = root_port;
-        self.port_reset(PortId(root_port))?;
+        self.scan_ports()?;
+        while let Some(port) = self.take_pending() {
+            match self.attach_and_select(port) {
+                Ok(()) => {
+                    write(b"usbd: xhci set_config\n");
+                    self.configure_msc_endpoints()?;
+                    write(b"usbd: xhci eps configured\n");
+                    return self.bot_read10_lba0();
+                }
+                Err(e) => {
+                    write(b"usbd: xhci port ");
+                    write_dec(port as u32);
+                    write(b" skipped class=0x");
+                    write_hex2(self.device_class);
+                    write(b" err=");
+                    write_dec(e as u32);
+                    write(b"\n");
+                }
+            }
+        }
+        write(b"usbd: xhci no Bulk-Only device found\n");
+        Err(6)
+    }
+
+    /// Powers every root port and collects ports with a device, from `PORTSC` and PSC events.
+    ///
+    /// This is the first status read of a root hub. The loop is bounded.
+    fn scan_ports(&mut self) -> Result<(), u64> {
+        for _ in 0..400u32 {
+            for port in 1..=self.max_ports {
+                if self.ports.protocol_of(port).is_none() {
+                    continue;
+                }
+                let off = portsc_offset(self.op_base, port);
+                if self.host.read(0, off)? & portsc::PP == 0 {
+                    let psc = self.host.read(0, off)?;
+                    self.host
+                        .write(0, off, (psc & portsc::PRESERVE) | portsc::PP)?;
+                }
+                self.on_port_change(port)?;
+            }
+            while let Some(ev) = self.poll_event()? {
+                if ev.trb_type() == trb_type::PORT_STATUS_CHANGE {
+                    self.on_port_change(ev.port_id())?;
+                }
+            }
+            if self.pending_len > 0 {
+                return Ok(());
+            }
+            sleep_until(now() + 5_000_000);
+        }
+        write(b"usbd: xhci port CCS timeout\n");
+        for port in 1..=self.max_ports {
+            let psc = self
+                .host
+                .read(0, portsc_offset(self.op_base, port))
+                .unwrap_or(0);
+            write(b"usbd: xhci PORTSC");
+            write_dec(port as u32);
+            write(b"=0x");
+            write_hex8(psc);
+            write(b"\n");
+        }
+        Err(6)
+    }
+
+    /// Handles a change on `port`: clears the change bits and queues the port if a device is
+    /// connected.
+    fn on_port_change(&mut self, port: u8) -> Result<(), u64> {
+        if port == 0 || port > self.max_ports {
+            return Ok(());
+        }
+        let psc = self.host.read(0, portsc_offset(self.op_base, port))?;
+        self.clear_port_change(port)?;
+        if psc & portsc::CCS != 0 {
+            self.queue_port(port);
+        }
+        Ok(())
+    }
+
+    /// Queues `port` once. A port already queued or taken is ignored.
+    fn queue_port(&mut self, port: u8) {
+        let bit = 1u64.checked_shl(u32::from(port)).unwrap_or(0);
+        if bit == 0 || self.seen_ports & bit != 0 || self.pending_len == self.pending.len() {
+            return;
+        }
+        self.seen_ports |= bit;
+        self.pending[self.pending_len] = port;
+        self.pending_len += 1;
+    }
+
+    fn take_pending(&mut self) -> Option<u8> {
+        if self.pending_len == 0 {
+            return None;
+        }
+        let port = self.pending[0];
+        self.pending.copy_within(1..self.pending_len, 0);
+        self.pending_len -= 1;
+        Some(port)
+    }
+
+    /// Resets or trains the root port, addresses the device and selects its Bulk-Only
+    /// configuration. A hub is walked port by port.
+    fn attach_and_select(&mut self, port: u8) -> Result<(), u64> {
+        self.device_class = 0;
+        self.attach_port(port)?;
         write(b"usbd: xhci port PED on=");
-        write_dec(root_port as u32);
+        write_dec(port as u32);
         write(b"\n");
 
-        let psc = self.host.read(0, portsc_offset(self.op_base, root_port))?;
+        let psc = self.host.read(0, portsc_offset(self.op_base, port))?;
         let root_speed = portsc::speed(psc);
         if root_speed == 0 {
             write(b"usbd: xhci port speed unknown\n");
@@ -263,7 +400,7 @@ impl Xhci {
         self.enable_and_address(
             pool::DEV_CTX_OFF,
             pool::EP0_RING_OFF,
-            root_port,
+            port,
             0,
             root_speed,
             false,
@@ -274,26 +411,35 @@ impl Xhci {
         write(b"\n");
 
         let device = enumerate::read_device(self, DeviceAddress(self.slot_id))?;
+        self.device_class = device.class;
         write(b"usbd: xhci root class=0x");
         write_hex8(device.class as u32);
         write(b"\n");
 
         if device.class == CLASS_HUB {
             write(b"usbd: xhci hub path\n");
-            self.enumerate_msc_behind_hub(root_speed)?;
+            self.select_msd_behind_hub(root_speed)
         } else {
             self.route_string = 0;
             self.device_speed = root_speed;
+            self.select_msd()
         }
+    }
 
-        self.select_msd()?;
-        write(b"usbd: xhci set_config\n");
-
-        self.configure_msc_endpoints()?;
-        write(b"usbd: xhci eps configured\n");
-
-        self.bot_read10_lba0()?;
-        Ok(())
+    /// USB2 port: port reset. USB3 port: wait for link training, reset only if it stays down.
+    fn attach_port(&mut self, port: u8) -> Result<(), u64> {
+        if self.ports.protocol_of(port) == Some(Protocol::Usb3) {
+            let off = portsc_offset(self.op_base, port);
+            for _ in 0..100 {
+                let psc = self.host.read(0, off)?;
+                if psc & portsc::CCS != 0 && psc & portsc::PED != 0 {
+                    self.clear_port_change(port)?;
+                    return Ok(());
+                }
+                sleep_until(now() + 1_000_000);
+            }
+        }
+        self.port_reset(PortId(port))
     }
 
     /// Reads the configuration, finds the Bulk-Only interface and selects its configuration.
@@ -310,9 +456,9 @@ impl Xhci {
         Ok(())
     }
 
-    /// Hub on root port → power/reset hub port 1 → Address MSC with route string.
-    fn enumerate_msc_behind_hub(&mut self, hub_speed: u32) -> Result<(), u64> {
-        let hub_slot = self.slot_id;
+    /// Configures the hub, powers every port and tries each connected port in turn.
+    fn select_msd_behind_hub(&mut self, hub_speed: u32) -> Result<(), u64> {
+        let hub_slot = self.save_slot();
         let mut hub_desc_buf = [0u8; HubDescriptor::FIXED_LEN];
         self.get_hub_descriptor(&mut hub_desc_buf)?;
         let hub_desc = HubDescriptor::decode_fixed(&hub_desc_buf)?;
@@ -321,7 +467,7 @@ impl Xhci {
         write(b"\n");
 
         let mut config = [0u8; CONFIG_BUF_LEN];
-        let len = enumerate::read_config(self, DeviceAddress(hub_slot), &mut config)?;
+        let len = enumerate::read_config(self, DeviceAddress(hub_slot.slot_id), &mut config)?;
         let hub = descriptor::find_hub(&config[..len]).map_err(|_| {
             write(b"usbd: xhci hub config invalid\n");
             6u64
@@ -329,8 +475,11 @@ impl Xhci {
         self.set_configuration(hub.config_value as u16)?;
         self.configure_hub_slot(hub_speed, hub_desc.b_nbr_ports)?;
 
-        let hub_port = QEMU_HUB_PORT;
-        self.hub_set_port_feature(hub_port, PortFeature::Power)?;
+        // The route string holds four bits per tier, so ports above 15 are unreachable.
+        let ports = hub_desc.b_nbr_ports.min(MAX_ROUTE_PORT);
+        for port in 1..=ports {
+            self.hub_set_port_feature(port, PortFeature::Power)?;
+        }
         // bPwrOn2PwrGood is in 2 ms units; give QEMU a generous settle.
         let settle_ms = (hub_desc.b_pwr_on_2_pwr_good as u64)
             .saturating_mul(2)
@@ -339,26 +488,57 @@ impl Xhci {
             sleep_until(now() + 10_000_000);
         }
 
-        let mut st = self.hub_get_port_status(hub_port)?;
-        for _ in 0..100 {
-            if st.connected() {
+        let mut connected = 0u16;
+        for _ in 0..40 {
+            for port in 1..=ports {
+                if self.hub_get_port_status(port)?.connected() {
+                    connected |= 1 << port;
+                }
+            }
+            if connected != 0 {
                 break;
             }
             sleep_until(now() + 5_000_000);
-            st = self.hub_get_port_status(hub_port)?;
         }
-        if !st.connected() {
-            write(b"usbd: hub path TODO (no connect on hub port)\n");
+        if connected == 0 {
+            write(b"usbd: xhci hub has no connected port\n");
             return Err(6);
         }
+
+        for port in 1..=ports {
+            if connected & (1 << port) == 0 {
+                continue;
+            }
+            match self.select_msd_on_hub_port(&hub_slot, port) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    write(b"usbd: xhci hub port ");
+                    write_dec(port as u32);
+                    write(b" skipped class=0x");
+                    write_hex2(self.device_class);
+                    write(b" err=");
+                    write_dec(e as u32);
+                    write(b"\n");
+                    self.restore_slot(&hub_slot);
+                }
+            }
+        }
+        Err(6)
+    }
+
+    /// Resets hub `port`, addresses the device behind it with a route string and selects its
+    /// Bulk-Only configuration.
+    fn select_msd_on_hub_port(&mut self, hub: &SlotState, port: u8) -> Result<(), u64> {
+        self.device_class = 0;
+        let mut st = self.hub_get_port_status(port)?;
         if st.connection_changed() {
-            self.hub_clear_port_feature(hub_port, PortFeature::CConnection)?;
+            self.hub_clear_port_feature(port, PortFeature::CConnection)?;
         }
 
-        self.hub_set_port_feature(hub_port, PortFeature::Reset)?;
+        self.hub_set_port_feature(port, PortFeature::Reset)?;
         let mut enabled = false;
         for _ in 0..200 {
-            st = self.hub_get_port_status(hub_port)?;
+            st = self.hub_get_port_status(port)?;
             let resetting = st.w_port_status & tempori_usb::hub::port_status::RESET != 0;
             if st.enabled() && !resetting {
                 enabled = true;
@@ -367,34 +547,61 @@ impl Xhci {
             sleep_until(now() + 5_000_000);
         }
         if !enabled {
-            write(b"usbd: hub path TODO (hub port reset)\n");
+            write(b"usbd: xhci hub port reset failed\n");
             return Err(6);
         }
         if st.reset_changed() {
-            self.hub_clear_port_feature(hub_port, PortFeature::CReset)?;
+            self.hub_clear_port_feature(port, PortFeature::CReset)?;
         }
         let child_speed = st.xhci_speed();
         write(b"usbd: xhci hub port enabled speed=");
         write_dec(child_speed);
         write(b"\n");
 
-        // Keep hub device context; Address MSC on the second pool pages.
+        // Keep the hub device context; address the child on the second pool pages.
         self.enable_and_address(
             pool::DEV_CTX2_OFF,
             pool::EP0_RING2_OFF,
-            self.root_port,
-            route_string(&[hub_port]).ok_or(3u64)?,
+            hub.root_port,
+            route_string(&[port]).ok_or(3u64)?,
             child_speed,
             false,
             0,
         )?;
-        let _ = hub_slot;
         write(b"usbd: xhci msc behind hub slot=");
         write_dec(self.slot_id as u32);
         write(b" route=0x");
         write_hex8(self.route_string);
         write(b"\n");
-        Ok(())
+        let device = enumerate::read_device(self, DeviceAddress(self.slot_id))?;
+        self.device_class = device.class;
+        self.select_msd()
+    }
+
+    fn save_slot(&self) -> SlotState {
+        SlotState {
+            slot_id: self.slot_id,
+            dev_ctx_off: self.dev_ctx_off,
+            ep0_ring_off: self.ep0_ring_off,
+            ep0_cycle: self.ep0_cycle,
+            ep0_idx: self.ep0_idx,
+            root_port: self.root_port,
+            route_string: self.route_string,
+            device_speed: self.device_speed,
+        }
+    }
+
+    /// Makes `state` the active slot again, so hub requests reach the hub after a failed child.
+    fn restore_slot(&mut self, state: &SlotState) {
+        self.slot_id = state.slot_id;
+        self.dev_ctx_off = state.dev_ctx_off;
+        self.ep0_ring_off = state.ep0_ring_off;
+        self.ep0_cycle = state.ep0_cycle;
+        self.ep0_idx = state.ep0_idx;
+        self.root_port = state.root_port;
+        self.route_string = state.route_string;
+        self.device_speed = state.device_speed;
+        self.msd = None;
     }
 
     fn enable_and_address(
@@ -826,7 +1033,7 @@ impl Xhci {
                 match ev.trb_type() {
                     trb_type::COMMAND_COMPLETION => return Ok(ev),
                     trb_type::PORT_STATUS_CHANGE => {
-                        self.clear_port_change(QEMU_ROOT_PORT)?;
+                        self.on_port_change(ev.port_id())?;
                     }
                     _ => {}
                 }
@@ -845,7 +1052,7 @@ impl Xhci {
                 match ev.trb_type() {
                     trb_type::TRANSFER_EVENT => return Ok((ev.completion_code(), ev.residual())),
                     trb_type::PORT_STATUS_CHANGE => {
-                        self.clear_port_change(QEMU_ROOT_PORT)?;
+                        self.on_port_change(ev.port_id())?;
                     }
                     _ => {}
                 }
@@ -882,7 +1089,7 @@ impl Xhci {
                     return Ok(Some(ev));
                 }
                 if ev.trb_type() == trb_type::PORT_STATUS_CHANGE {
-                    self.clear_port_change(QEMU_ROOT_PORT)?;
+                    self.on_port_change(ev.port_id())?;
                 }
             } else {
                 idle += 1;
@@ -934,56 +1141,6 @@ impl Xhci {
             self.host.write(0, off, neutral)?;
         }
         Ok(())
-    }
-}
-
-impl Xhci {
-    /// Power every root port and wait until some PORTSC shows CCS.
-    ///
-    /// QEMU `usb-hub` is full-speed and may land on a USB2 companion port
-    /// (not always PORTSC1 where SuperSpeed `usb-storage` appears).
-    fn wait_any_port_ccs(&mut self) -> Result<u8, u64> {
-        for i in 0..400u32 {
-            for port in 1..=self.max_ports {
-                let off = portsc_offset(self.op_base, port);
-                let psc = self.host.read(0, off)?;
-                if psc & portsc::PP == 0 {
-                    let v = (psc & portsc::PRESERVE) | portsc::PP;
-                    let _ = self.host.write(0, off, v);
-                }
-                let psc = self.host.read(0, off)?;
-                if psc & portsc::CCS != 0 {
-                    if psc & portsc::CSC != 0 {
-                        self.clear_port_change(port)?;
-                    }
-                    if port != QEMU_ROOT_PORT || i > 0 {
-                        write(b"usbd: xhci CCS on port=");
-                        write_dec(port as u32);
-                        write(b" PORTSC=0x");
-                        write_hex8(psc);
-                        write(b"\n");
-                    }
-                    return Ok(port);
-                }
-            }
-            while let Some(ev) = self.poll_event()? {
-                let _ = ev;
-            }
-            sleep_until(now() + 5_000_000);
-        }
-        write(b"usbd: xhci port CCS timeout\n");
-        for port in 1..=self.max_ports {
-            let psc = self
-                .host
-                .read(0, portsc_offset(self.op_base, port))
-                .unwrap_or(0);
-            write(b"usbd: xhci PORTSC");
-            write_dec(port as u32);
-            write(b"=0x");
-            write_hex8(psc);
-            write(b"\n");
-        }
-        Err(6)
     }
 }
 
@@ -1345,6 +1502,23 @@ fn halt_and_reset(host: &UsbHost, op_base: u64) -> Result<(), u64> {
 fn write64(host: &UsbHost, offset: u64, value: u64) -> Result<(), u64> {
     host.write(0, offset, value as u32)?;
     host.write(0, offset + 4, (value >> 32) as u32)
+}
+
+/// Prints `usbd: xhci ports usb3=1..4 usb2=5..8`.
+fn write_port_ranges(table: &ProtocolTable) {
+    write(b"usbd: xhci ports");
+    for (protocol, label) in [
+        (Protocol::Usb3, &b" usb3="[..]),
+        (Protocol::Usb2, &b" usb2="[..]),
+    ] {
+        if let Some(range) = table.ranges().iter().find(|r| r.protocol == protocol) {
+            write(label);
+            write_dec(range.first as u32);
+            write(b"..");
+            write_dec(range.last() as u32);
+        }
+    }
+    write(b"\n");
 }
 
 /// Initial EP0 max packet size by xHCI port speed ID (xHCI §4.3.5).

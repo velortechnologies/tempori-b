@@ -2,11 +2,12 @@
 """Guest probe: ``USB_XHCI=1 ./run smp=2 user=usb`` → BOT READ(10) LBA0.
 
 Expects serial lines from usbd after xHCI enum + MSC BOT:
+  - ``usbd: xhci ports usb3=1..4 usb2=5..8`` (Supported Protocol capabilities of qemu-xhci)
   - ``usbd: msd if=0 in=0x81 out=0x02`` (endpoints parsed from the descriptors)
   - ``usbd: bot sector0 OK``
   - ``usbd: vfs published`` (path stub after BOT)
 
-With ``USB_HUB=1``, QEMU inserts ``usb-hub`` and usbd walks hub port 1
+With ``USB_HUB=1``, QEMU inserts ``usb-hub`` and usbd walks every hub port
 before BOT (same success banners).
 
 Also accepts intermediate banners for diagnostics on failure:
@@ -15,7 +16,7 @@ Also accepts intermediate banners for diagnostics on failure:
 
 Env:
   QEMU_AARCH64, QEMU_USB_BOT_TIMEOUT (seconds, default 60),
-  USB_HUB=1 — storage behind ``usb-hub`` on qemu-xhci,
+  USB_HUB=1 — storage behind ``usb-hub`` on qemu-xhci (``USB_HUB_PORT=1..8`` picks the hub port),
   STRICT_QEMU=1 — fail if QEMU missing instead of skip.
 """
 
@@ -68,6 +69,7 @@ def main() -> int:
     assert proc.stdout is not None
 
     needles = (
+        b"usbd: xhci ports usb3=1..4 usb2=5..8",
         b"usbd: msd if=0 in=0x81 out=0x02",
         b"usbd: msc ready blocks=16384 block=512",
         b"usbd: bot sector0 OK",

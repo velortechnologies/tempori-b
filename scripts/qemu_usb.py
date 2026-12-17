@@ -76,9 +76,15 @@ def virt_xhci_usb_device_args(
     image: Path,
     *,
     hub: bool = False,
+    hub_port: int = 1,
     readonly: bool = True,
 ) -> list[str]:
-    """Attach qemu-xhci + usb-storage on QEMU `virt` (Pi 4 / VL805 path stand-in)."""
+    """Attach qemu-xhci + usb-storage on QEMU `virt` (Pi 4 / VL805 path stand-in).
+
+    With ``hub``, the storage sits on port ``hub_port`` (1..=8) of a ``usb-hub``.
+    """
+    if hub and not 1 <= hub_port <= 8:
+        raise ValueError(f"hub_port must be 1..=8, got {hub_port}")
     drive = (
         f"if=none,id=usbstick,format=raw,file={image}"
         + (",readonly=on" if readonly else "")
@@ -95,7 +101,7 @@ def virt_xhci_usb_device_args(
                 "-device",
                 "usb-hub,bus=xhci.0,port=1,id=usbhub0",
                 "-device",
-                "usb-storage,bus=xhci.0,port=1.1,drive=usbstick,id=usbmsd0",
+                f"usb-storage,bus=xhci.0,port=1.{hub_port},drive=usbstick,id=usbmsd0",
             ]
         )
     else:

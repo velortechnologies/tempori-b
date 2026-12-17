@@ -238,11 +238,12 @@ test-usb-bot:
 test-usb-bot-hub:
     USB_HUB=1 python3 scripts/qemu-usb-bot.py
 
-# Guest BOT on every QEMU topology: virt direct, virt behind usb-hub, Zero DWC2 direct.
+# Guest BOT on every QEMU topology: virt direct, virt behind usb-hub (ports 1 and 3), Zero DWC2 direct.
 # A future merge that drops one of the three recipes fails here.
 test-usb-guest:
     STRICT_QEMU=1 python3 scripts/qemu-usb-bot.py
     STRICT_QEMU=1 USB_HUB=1 python3 scripts/qemu-usb-bot.py
+    STRICT_QEMU=1 USB_HUB=1 USB_HUB_PORT=3 python3 scripts/qemu-usb-bot.py
     STRICT_QEMU=1 python3 scripts/qemu-zero2w-usb-bot.py
 
 # Build RTOS_BOARD=rpi-zero2w → target/zero2w-kernel.img and boot on QEMU raspi3ap.

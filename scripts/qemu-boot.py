@@ -185,6 +185,7 @@ def main() -> int:
             virt_xhci_usb_device_args(
                 image,
                 hub=_env_flag("USB_HUB"),
+                hub_port=int(os.environ.get("USB_HUB_PORT", "1")),
                 readonly=not _env_flag("USB_RW"),
             )
         )
