@@ -1,4 +1,6 @@
-//! Ethernet II with IPv4 ARP. No VLAN, FCS, IPv4 payload or routing.
+//! Ethernet II with ARP and local IPv4 Echo. No VLAN, FCS or routing.
+#[path = "ipv4.rs"]
+mod ipv4;
 pub type Mac = [u8; 6];
 pub type Ip = [u8; 4];
 pub const IP: Ip = [10, 0, 2, 15];
@@ -32,6 +34,9 @@ impl Interface {
         encode(out, self.mac, BCAST, GATEWAY, 1)
     }
     pub fn input(&mut self, f: &[u8], out: &mut [u8]) -> usize {
+        if f.get(12..14) == Some(&[8, 0]) {
+            return ipv4::echo(self.mac, f, out);
+        }
         if !(42..=1514).contains(&f.len())
             || (f[..6] != self.mac && f[..6] != BCAST)
             || f[12..21] != [8, 6, 0, 1, 8, 0, 6, 4, 0]

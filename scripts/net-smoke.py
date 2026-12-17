@@ -23,6 +23,49 @@ def arp(dst, src, op, spa, tha, tpa):
             + src + spa + tha + tpa).ljust(60, b"\0")
 
 
+def checked(data, offset):
+    padded = data + bytes(len(data) % 2)
+    total = sum(v for v, in struct.iter_unpack("!H", padded))
+    check = (~(total % 65535)) & 65535 if total % 65535 else (0 if total else 65535)
+    return data[:offset] + struct.pack("!H", check) + data[offset+2:]
+
+
+def ping(seq, size, reply=False, *, src=ROUTER, dst=LOCAL, flags=0, ttl=37,
+         version=0x45, proto=1, kind=8, code=0, length=None):
+    payload = bytes((i + seq) % 256 for i in range(size))
+    if reply:
+        src, dst, flags, ttl, kind = LOCAL, ROUTER, 0x4000, 64, 0
+    body = checked(struct.pack("!BBHHH", kind, code, 0, 0x7069, seq) + payload, 2)
+    header = struct.pack("!BBHHHBBH4s4s", version, 0, 28+size if length is None else length,
+                         0 if reply else 123, flags, ttl, proto, 0, src, dst)
+    frame = (GW+NIC if reply else NIC+GW) + b"\x08\x00" + checked(header, 10) + body
+    return frame.ljust(60, b"\0" if reply else b"\xa5")
+
+
+def check_echo(peer):
+    base = ping(42, 27)
+    invalid = [base[:-1], BC + base[6:], base[:6] + BC + base[12:],
+               base[:24] + bytes([base[24] ^ 1]) + base[25:],
+               base[:-1] + bytes([base[-1] ^ 1])]
+    invalid.extend(ping(42, 27, **opts) for opts in (
+        dict(src=LOCAL), dict(src=bytes(4)), dict(src=ROUTER[:3]+b"\xff"),
+        dict(dst=ROUTER), dict(flags=0x2000), dict(flags=1), dict(flags=0x8000),
+        dict(ttl=0), dict(version=0x46), dict(version=0x65), dict(proto=17),
+        dict(kind=0), dict(code=1), dict(length=27), dict(length=65535)))
+    sizes = [0, 1, 2, 17, 18, 19, 56, 57, 511, 512, 1471, 1472]
+    expected = []
+    for i in range(32):
+        if i < len(invalid):
+            send(peer, invalid[i])
+        size = sizes[i % len(sizes)]
+        send(peer, ping(i, size, flags=0x4000 if i%2 else 0))
+        expected.append(ping(i, size, reply=True))
+        if i < 24 or i == 31:
+            for frame in expected:
+                expect(peer, frame)
+            expected.clear()
+
+
 def send(peer, frame):
     peer.sendall(struct.pack("!I", len(frame)) + frame)
 
@@ -79,6 +122,7 @@ def boot(opts):
                         for frame in expected:
                             expect(peer, frame)
                         expected.clear()
+                check_echo(peer)
                 deadline = time.monotonic()+4
                 while time.monotonic()<deadline and b"] 0: ready" not in log:
                     for f in select.select([p.stdout,peer],[],[],0.1)[0]:
@@ -102,7 +146,7 @@ def boot(opts):
             log.extend(tail)
             if sys.exc_info()[0]:
                 print(log.decode(errors="replace")[-1700:],flush=True)
-        print(opts, "gateway + 32 ARP replies + 6 drops + fault/restart OK",flush=True)
+        print(opts, "gateway + 32 ARP + 32 ICMP replies + 26 drops + fault/restart OK",flush=True)
 
 
 if __name__=="__main__":

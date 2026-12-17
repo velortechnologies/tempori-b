@@ -1,4 +1,4 @@
-# Ethernet II + ARP on QEMU virt
+# Ethernet II + ARP + IPv4 Echo on QEMU virt
 
     ./run smp=3 user=net
 
@@ -22,8 +22,14 @@ A private socket and an independent Python peer are used by test-net.
 * netd has no device rights. It emits a gateway ARP request, learns the
   gateway from a matching Ethernet/IPv4 ARP reply and answers broadcast
   or locally addressed requests for the guest identity. Frames are padded
-  to 60 bytes without FCS. No IPv4 payload, ICMP, TCP, DHCP, routing, VLAN,
+  to 60 bytes without FCS. No TCP, UDP, DHCP, routing, VLAN,
   cache expiration or authentication. ARP is not an identity guarantee.
+* netd answers unicast IPv4 ICMP Echo Requests from other hosts on
+  10.0.2.0/24 only. It checks both checksums, lengths, nonzero TTL and
+  type/code; no options or fragments. Echo replies go to the sending MAC,
+  TTL 64, DF set, ID zero. Echo identifier, sequence and 0..1472 data bytes
+  are preserved; input padding is ignored. No outbound ping client.
+  Use the isolated test peer below, not host ping through user-mode NAT.
 * The driver owns a nine-page shared packet arena. The first page carries
   the MAC and two 8-entry SPSC descriptor rings. Then come eight RX and
   eight TX slots (2048 bytes each, with 12 bytes reserved headroom). IPC
@@ -57,6 +63,6 @@ user=nettest requires the byte peer. It deliberately faults a driver with
 RX DMA armed, verifies reclamation, starts a fresh driver and stack, and
 requires IRQ affinity and final page balance. This is a supervisor test,
 not a production watchdog. For each 2/3/8 CPU boot the peer checks the
-outgoing gateway request, sends the corresponding reply, injects six
-bad frames, and compares 32 replies byte-for-byte, including bursts of
+outgoing gateway request, sends the corresponding reply, injects 6 invalid ARP and
+20 rejected IPv4 frames, and compares 32 ARP and 32 Echo replies byte-for-byte, including bursts of
 eight. The 8-CPU case mixes shared, isolated, dedicated and bare roles.
