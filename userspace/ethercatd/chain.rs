@@ -145,12 +145,18 @@ impl Master {
             if caps[5] < 4 || caps[4] > 16 || u(&self.sii(p, 0x1c)?) & 4 == 0 {
                 return Err(22);
             }
-            if c.dc
-                && (features & 12 != 12
-                    || self.word(p, 0x110)? & 0x5500 != if i + 1 == count { 0x100 } else { 0x500 }
-                    || self.word(p, 0x980)? & 0xff00 != 0)
-            {
-                return Err(26);
+            if c.dc {
+                if features & 12 != 12 {
+                    return Err(26);
+                }
+                // ESC DL Status 0x0111: each port is a pair (bit 0 closed,
+                // bit 1 communicating). Require port 0 upstream, port 1 downstream.
+                // Beckhoff ESC section II, table 2: 01 closed, 10 open + link.
+                let ports = self.word(p, 0x110)? >> 8;
+                let expected = if i + 1 == count { 0x56 } else { 0x5a };
+                if ports != expected || self.word(p, 0x980)? & 0xff00 != 0 {
+                    return Err(26);
+                }
             }
             for j in 0..caps[4] {
                 if self.word(p, 0x60c + 16 * j as u16)? & 1 != 0 {

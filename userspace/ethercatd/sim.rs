@@ -75,7 +75,7 @@ fn setup(n: usize) -> (Master, Chain, [u8; CONFIG]) {
             r[0x440] = 1;
             r[0x400..0x402].copy_from_slice(&2498u16.to_le_bytes());
             r[0x420..0x422].copy_from_slice(&100u16.to_le_bytes());
-            r[0x111] = if i + 1 == n { 1 } else { 5 };
+            r[0x111] = if i + 1 == n { 0x56 } else { 0x5a };
             r[0x904..0x908].copy_from_slice(&(((n - i - 1) * 200) as u32).to_le_bytes());
             r[0x918..0x920].copy_from_slice(&(500000u64 + i as u64 * 105).to_le_bytes());
             r[0x910..0x918].copy_from_slice(&1_000_000_000u64.to_le_bytes());
@@ -547,9 +547,27 @@ fn dc_line() {
     with(|s| assert!(s.nodes.iter().all(|n| n[0x981] == 0)));
     let (mut m, mut c, mut cfg) = setup(3);
     cfg[5] = 1;
-    with(|s| s.nodes[1][0x111] = 0x15);
+    with(|s| s.nodes[1][0x111] = 0x6a);
     assert_eq!(m.chain_call(&mut c, CHAIN_START, &mut cfg), Err(26));
     with(|s| assert!(s.nodes.iter().all(|n| n[0x130] == 2)));
+}
+
+#[test]
+fn dc_port_status_polarity() {
+    // Independent wire values, including the old inverted simulator patterns.
+    for (count, port_byte) in [(1, 0x01), (2, 0x05), (1, 0x55), (1, 0x54),
+                               (1, 0x59), (1, 0x5a), (2, 0x56), (2, 0x66)] {
+        let (mut m, mut c, mut cfg) = setup(count);
+        cfg[5] = 1;
+        with(|s| s.nodes[0][0x111] = port_byte);
+        assert_eq!(m.chain_call(&mut c, CHAIN_START, &mut cfg), Err(26));
+        with(|s| assert!(s.nodes.iter().all(|n| n[0x130] == 2 && n[0x981] == 0)));
+    }
+    let (mut m, mut c, mut cfg) = setup(1);
+    cfg[5] = 1;
+    with(|s| s.nodes[0][0x110..0x112].copy_from_slice(&0x5611u16.to_le_bytes()));
+    m.chain_call(&mut c, CHAIN_START, &mut cfg).unwrap();
+    m.chain_shutdown(&mut c, 0).unwrap();
 }
 
 #[test]
