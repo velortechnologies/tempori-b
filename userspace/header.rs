@@ -59,6 +59,16 @@ impl Gpio {
 }
 pub struct I2c(Peer);
 impl I2c {
+    /// Open a registered device from a scheduled, authorized client.
+    pub fn open(path: &str) -> Result<Self, u64> {
+        let id = super::devfs::instance(path).ok_or(3u64)?;
+        send(0, super::devfs::OPEN | id as u64)?;
+        let pid = recv(0, now() + 500_000_000)?;
+        if pid == u64::MAX || pid == 0 {
+            return Err(3);
+        }
+        Ok(Self::new(pid))
+    }
     pub fn new(pid: Pid) -> Self {
         Self(Peer(pid, false))
     }

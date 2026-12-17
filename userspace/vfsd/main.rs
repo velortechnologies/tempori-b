@@ -5,6 +5,7 @@ use core::{
     sync::atomic::{AtomicU8, Ordering::*},
 };
 use tempori::{exit, raw_dir, raw_read, write};
+mod devfs;
 mod procfs;
 #[path = "../sysfs.rs"]
 mod sysfs;
@@ -19,6 +20,7 @@ fn metric_call(key: u64, id: u64) -> i64 {
     v as i64
 }
 static MOUNTS: AtomicU8 = AtomicU8::new(0);
+const DEV: u8 = 4;
 const SYS: u8 = 1;
 const PROC: u8 = 2;
 fn mount(bit: u8) {
@@ -41,7 +43,7 @@ fn route(p: &[u8], list: bool, i: u64, out: &mut [u8], caller: u64) -> i64 {
         return -2;
     }
     let mask = MOUNTS.load(Acquire);
-    if mask != (SYS | PROC) {
+    if mask != (SYS | PROC | DEV) {
         return -5;
     }
     if p == b"/" && list {
@@ -57,6 +59,7 @@ fn route(p: &[u8], list: bool, i: u64, out: &mut [u8], caller: u64) -> i64 {
         return match i {
             0 => entry(b"sys", true, out),
             1 => entry(b"proc", true, out),
+            2 => entry(b"dev", true, out),
             _ => 0,
         };
     }
@@ -65,6 +68,7 @@ fn route(p: &[u8], list: bool, i: u64, out: &mut [u8], caller: u64) -> i64 {
         let (name, rest) = sub.split_at(at);
         let tail = if rest.is_empty() { b"/" as &[u8] } else { rest };
         return match name {
+            b"dev" => run(&devfs::Dev, tail, list, i, out),
             b"sys" => run(&sysfs::Sys, tail, list, i, out),
             b"proc" => run(&procfs::Proc(caller), tail, list, i, out),
             _ => -2,
@@ -93,7 +97,8 @@ pub unsafe extern "C" fn _start(block: *mut u8) -> ! {
     let result = if op == 0 {
         mount(SYS);
         mount(PROC);
-        write(b"vfsd: /bird/sys + /bird/proc mounted\n");
+        mount(DEV);
+        write(b"vfsd: /bird/sys + /bird/proc + /bird/dev mounted\n");
         0
     } else {
         let mut path = [0u8; 256];

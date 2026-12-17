@@ -553,6 +553,7 @@ pub unsafe fn prepare_jobs(
     user: Option<&[u8]>,
     fs: &kernel::ramfs::RamFs<'_>,
 ) {
+    let devfs = user == Some(b"user=devfs");
     let unified = user == Some(b"user=unified");
     let net = unified || matches!(user, Some(b"user=net" | b"user=nettest"));
     let drivers = user == Some(b"user=drivers");
@@ -560,6 +561,7 @@ pub unsafe fn prepare_jobs(
         .split(|b| b.is_ascii_whitespace() || *b == 0)
         .any(|s| s == b"drivers=virt");
     if net
+        || devfs
         || drivers
         || user == Some(b"user=dynamic")
         || boot
@@ -570,7 +572,11 @@ pub unsafe fn prepare_jobs(
             .split(|b| b.is_ascii_whitespace() || *b == 0)
             .find_map(|s| s.strip_prefix(b"dynroot="))
             .unwrap_or(b"/sbin/dyninit");
-        let root = if unified {
+        let root = if devfs {
+            assert!(plan.count >= 4 && (1..=3).all(|n| plan.roles[n] == Role::Shared));
+            dynamic::console::ENABLE.store(2, Release);
+            &b"/sbin/devinit"[..]
+        } else if unified {
             dynamic::console::ENABLE.store(1, Release);
             &b"/sbin/init"[..]
         } else if net {
@@ -594,7 +600,7 @@ pub unsafe fn prepare_jobs(
         }
         assert!(plan.count > 1 && plan.roles[1] == Role::Shared);
         #[cfg(board = "rpi4")]
-        if root == b"/sbin/ioinit"
+        if (root == b"/sbin/ioinit" || devfs)
             && boot
                 .split(|b| b.is_ascii_whitespace() || *b == 0)
                 .any(|s| s == b"drivers=header")

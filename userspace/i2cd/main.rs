@@ -60,16 +60,37 @@ fn handle(r: u64) -> Result<u64, u64> {
     }
     Ok(u64::from_le_bytes(out))
 }
+fn transfer(r: u64) -> Result<u64, u64> {
+    let v = handle(r);
+    clear()?;
+    v
+}
 #[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
+pub unsafe extern "C" fn _start(args: *const u64) -> ! {
+    use tempori::{devfs, dynamic::*};
+    let raw = unsafe { args.read_unaligned() };
+    let id = if raw == 0 {
+        None
+    } else {
+        Some(devfs::parse(raw).unwrap_or_else(|| exit(3)))
+    };
     assert_eq!(gpio(22, 0, 0), Err(8));
     bsc_init().unwrap();
     write(20, 2500).unwrap();
-    serve(|r| {
-        let v = handle(r);
-        clear()?;
-        v
-    })
+    let Some(id) = id else { serve(transfer) };
+    send(0, devfs::REGISTER | id as u64).unwrap();
+    loop {
+        let client = recv(0, u64::MAX).unwrap();
+        if client == 0 || client == u64::MAX {
+            exit(3)
+        }
+        while let Ok(req) = recv(client, u64::MAX) {
+            let v = transfer(req).unwrap_or_else(|e| e.clamp(1, 255) << 56);
+            if send(client, v).is_err() {
+                break;
+            }
+        }
+    }
 }
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

@@ -1,0 +1,125 @@
+//! Userspace registry behind vfsd and scheduled open. One physical BSC1.
+#![no_std]
+#![no_main]
+use tempori::{
+    bootctl, devfs,
+    dynamic::*,
+    exit,
+    header::{Device, grant},
+    process::*,
+    write,
+};
+fn deadline() -> u64 {
+    now() + 1_000_000_000
+}
+fn launch(cpu: u8, path: &[u8], arg: u64) -> Result<Pid, u64> {
+    Launch {
+        cpu,
+        priority: 12,
+        policy: Policy::Fifo,
+        held: true,
+        peer: None,
+    }
+    .spawn(path, arg)
+}
+fn drain(p: Pid) {
+    let _ = kill(p);
+    let _ = wait(p, deadline());
+}
+#[derive(Default)]
+struct Registry {
+    bus: Option<(u8, Pid)>,
+}
+impl Registry {
+    fn stop(&mut self) {
+        if let Some((_, p)) = self.bus.take() {
+            drain(p)
+        }
+    }
+    fn start(&mut self, id: u8) -> Result<(), u64> {
+        if self.bus.is_some() {
+            return Err(2);
+        }
+        let p = launch(3, b"/sbin/i2cd", devfs::arg(id).ok_or(3u64)?)?;
+        let result = (|| {
+            grant(p, Device::I2c1)?;
+            resume(p)?;
+            // Only the intended lease holder can publish this node.
+            let msg = recv(p, deadline())?;
+            if msg != (devfs::REGISTER | u64::from(id)) {
+                return Err(8);
+            }
+            self.bus = Some((id, p));
+            Ok(())
+        })();
+        if result.is_err() {
+            drain(p)
+        }
+        result
+    }
+    fn app(&self) -> Result<(), u64> {
+        let client = launch(2, b"/sbin/imuread", 0)?;
+        let result = (|| {
+            resume(client)?;
+            let req = recv(client, deadline())?;
+            // The supervisor authorizes this specific executable and only I2C.
+            let Some((id, pid)) = self
+                .bus
+                .filter(|(id, _)| req == (devfs::OPEN | u64::from(*id)))
+            else {
+                send(client, u64::MAX)?;
+                return Err(3);
+            };
+            let _ = id;
+            connect(client, pid)?;
+            send(pid, client)?;
+            send(client, pid)?;
+            let status = wait(client, deadline())?;
+            if status != 0 {
+                return Err(5);
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            drain(client)
+        }
+        result
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+    let mut devices = Registry::default();
+    loop {
+        let cmd = bootctl::next().unwrap();
+        if cmd >> 63 != 0 {
+            let p = cmd & !(1 << 63);
+            if devices.bus.is_some_and(|(_, pid)| pid == p) {
+                devices.bus = None
+            }
+            let _ = wait(p, deadline());
+            continue;
+        }
+        let value = match cmd {
+            1 => devices.start(0).err().unwrap_or(0),
+            40 => devices.bus.map_or(0, |(id, _)| 256 + id as u64),
+            41 => devices.app().err().unwrap_or(0),
+            50..=59 => devices.start((cmd - 50) as u8).err().unwrap_or(0),
+            60..=69 => {
+                devices.stop();
+                devices.start((cmd - 60) as u8).err().unwrap_or(0)
+            }
+            255 => {
+                devices.stop();
+                bootctl::reply(0).unwrap();
+                exit(0)
+            }
+            _ => u64::MAX,
+        };
+        bootctl::reply(value).unwrap();
+    }
+}
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    write(b"devinit: fault\n");
+    exit(217)
+}

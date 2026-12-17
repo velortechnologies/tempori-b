@@ -93,3 +93,41 @@ restart the driver with a fresh PID after a lost reply.
 Physical UART: 22 high with pull-down, bidirectional weak pulls,
 32 output changes sampled on 27, 16 WHO_AM_I=0x6b replies before
 and 16 after killing and replacing i2cd, stale grant rejected.
+
+## Devfs + I2C (interactive)
+
+Use the same 250 MHz core clock settings and firmware layout as the header
+test above. Build SMP, then build the tar with:
+
+    ./run --pi4-ramfs smp=4 user=devfs drivers=header
+
+cmdline.txt: smp=4 user=devfs drivers=header
+
+This is a distinct four-shared-CPU profile. No GPIO loopback is needed.
+CPU0 runs the shell and vfsd, CPU1 devinit, CPU2 imuread on demand,
+CPU3 i2cd. The physical controller is BSC1 on BCM2/3 regardless of ID.
+devinit launches i2cd with -i 0 by default. Launch encodes the exact
+short argument as a zero-padded little-endian word; zero retains the legacy
+ioinit test protocol. This is not a general argv implementation.
+
+    ls /bird/dev
+    imu
+    restart i2cd -i 1
+    ls /bird/dev
+    imu
+    restart i2cd -i 0
+    imu
+
+Expect i2c0 and WHO_AM_I=0x6b with the lab sensor, then i2c1 and
+unavailable (imuread deliberately opens i2c0), then success again.
+start i2cd -i 0 refuses a duplicate. IDs are decimal 0..9.
+The imu command launches /sbin/imuread; this is a fresh scheduled
+client, not a sensor read by the shell. Its argument carries no driver PID.
+
+    let mut bus = tempori::header::I2c::open("/bird/dev/i2c0")?;
+    let mut id = [0];
+    bus.read_reg(0x6a, 0x0f, &mut id)?;
+
+v1: one controller and one serialized, authorized client per launch.
+The client opens once and exits to release its channel. Restart requires
+a new open by a new client. GPIO and network are not registered here.

@@ -86,6 +86,30 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         }
         return;
     }
+    if cmd == b"imu" && words.clone().next().is_none() {
+        if tempori::bootctl::request(41) != 0 {
+            write(b"imu: unavailable\r\n")
+        }
+        return;
+    }
+    if matches!(cmd, b"start" | b"restart") && words.clone().next() == Some(b"i2cd" as &[u8]) {
+        words.next();
+        if let (Some(b"-i"), Some([d]), None) = (words.next(), words.next(), words.next())
+            && d.is_ascii_digit()
+        {
+            let code = if cmd == b"start" { 50 } else { 60 };
+            write(
+                if tempori::bootctl::request(code + u64::from(d - b'0')) == 0 {
+                    b"ok\r\n"
+                } else {
+                    b"service: failed\r\n"
+                },
+            );
+        } else {
+            write(b"usage: start|restart i2cd -i 0..9\r\n")
+        }
+        return;
+    }
     if cmd == b"ps" {
         let mut d = [0u8; 20];
         for (i, name) in [

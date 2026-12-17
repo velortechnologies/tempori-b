@@ -310,6 +310,10 @@ pub mod dynamic {
             if b == 0 { Ok(a) } else { Err(b) }
         }
     }
+    /// Supervisor only. Bind an unbound process to a generation-checked peer.
+    pub fn connect(client: Pid, server: Pid) -> Result<(), u64> {
+        invoke(129, client, server, 0).map(|_| ())
+    }
     pub fn resume(p: Pid) -> Result<u64, u64> {
         invoke(62, p, 0, 0)
     }
@@ -405,3 +409,6 @@ pub mod bootctl {
 
 #[path = "header.rs"]
 pub mod header;
+
+#[path = "devfs.rs"]
+pub mod devfs;

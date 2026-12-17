@@ -29,7 +29,7 @@ def expect(marker):
 
 try:
     boot = expect(b"Bird Shell\r\nbsh> ")
-    assert boot.count(b"vfsd: /bird/sys + /bird/proc mounted")==1
+    assert boot.count(b"vfsd: /bird/sys + /bird/proc + /bird/dev mounted")==1
     for cpu in range(0 if single else 8):
         role = {2: "isolated", 3: "dedicated"}.get(cpu, "shared") if isolated else "shared"
         if f"smp: CPU{cpu} {role} online".encode() not in boot:
@@ -76,7 +76,9 @@ try:
     ]
     cases += [
         (b"ls /sys", b"ls: no such directory\r\n"),
-        (b"ls /bird", b"sys/\r\nproc/\r\n"),
+        (b"ls /bird", b"sys/\r\nproc/\r\ndev/\r\n"),
+        (b"ls /bird/dev", b""),
+        (b"ls /bird/dev/i2c0", b"ls: no such directory\r\n"),
         (b"ls /bird/sysx", b"ls: no such directory\r\n"),
         (b"cat /bird/sys/cpu/0", b"housekeeping\n"),
         (b"cd /bird", b""),

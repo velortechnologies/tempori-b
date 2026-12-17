@@ -39,3 +39,19 @@ Names, directory traversal and text formatting all live in EL0. Data is
 sampled per read, not a consistent snapshot. CPU0 timer may be zero while
 the shell owns CPU0. Process and device counts refer to the dynamic profile,
 not shell children. /bird/sys/bare is described in bare.md.
+
+### Native devfs
+vfsd mounts /bird/dev at the same time as /bird/sys and /bird/proc,
+including profiles with no devices. No fstab. The RAMFS /dev is unrelated.
+Directory enumeration queries the userspace registry via the synchronous
+console bridge (40); an absent registry means an empty directory.
+Device nodes are typed endpoints, not regular files for cat.
+
+In the Pi 4 devfs profile, devinit holds the single live registry. It
+accepts REGISTER|id only from the held/granted i2cd PID after hardware init.
+On supervised exit or restart it removes the record. The scheduled client
+uses the SDK's canonical path parser and OPEN|id IPC to the same registry,
+not the synchronous shell ABI. Only the launched imuread is serviced in v1.
+PID0 binds that client once to the live driver via numeric SVC 129; no path
+or device lookup occurs in the kernel. Transactions then use direct IPC.
+See pi4.md for profile, limitations and the positive/negative hardware test.

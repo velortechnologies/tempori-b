@@ -135,6 +135,16 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
         (native::GATE, 5) => write(ctx.slot, regs[0], regs[1]),
         (native::GATE, 6) => return if regs[0] == 0 { 1 } else { 3 },
         #[cfg(feature = "smp")]
+        (native::GATE, 124)
+            if ctx.identity == 2
+                && regs[0] == 40
+                && crate::secondary::dynamic::console::ENABLE
+                    .load(core::sync::atomic::Ordering::Acquire)
+                    == 2 =>
+        {
+            crate::secondary::dynamic::console::rpc(40)
+        }
+        #[cfg(feature = "smp")]
         (native::GATE, 124) if ctx.child && ctx.server.is_some() && regs[0] < 255 => {
             crate::secondary::dynamic::console::rpc(regs[0])
         }

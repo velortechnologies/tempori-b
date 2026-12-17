@@ -833,6 +833,18 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         82 => Ok(sched::cpu_id() as u64),
         #[cfg(board = "rpi4")]
         126..=128 => header::call(i, op, a, b, c),
+        // PID0 may connect a live, unbound client to one live server.
+        129 if i == 0 && j != 0 && index(b) != 0 && j != index(b) => {
+            let _guard = transaction();
+            let k = index(b);
+            if !live(a) || !live(b) || !leader(j) || !leader(k) || stopping(j) || stopping(k) {
+                return Err(3);
+            }
+            r.peer
+                .compare_exchange(NONE, b, AcqRel, Acquire)
+                .map_err(|_| 2u64)?;
+            Ok(0)
+        }
         124 | 125 => console::service(i, op, a),
         116 | 117 if console::ENABLE.load(Acquire) != 0 => Err(8),
         116 | 117 => bare_client::call(i, op, a, b),
