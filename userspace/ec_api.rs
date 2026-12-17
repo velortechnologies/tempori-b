@@ -1,4 +1,5 @@
 // Device ABI: op in low byte, argument in bits 8..39, exact buffer size above.
+pub const INPUT_ONLY: u8 = 0x8a;
 pub const SCAN: u8 = 0x80;
 pub const STATUS: u8 = 0x81;
 pub const SET: u8 = 0x82;
@@ -25,6 +26,7 @@ impl TryFrom<u8> for BusState {
 }
 pub fn allowed(op: u8, a: u32, n: usize) -> bool {
     match op {
+        INPUT_ONLY => a == 0 && n == 45,
         BEGIN | END => a == 0 && n == 1,
         SNAPSHOT => a == 0 && n == 113,
         PUBLISH => a == 0 && n == 44,
@@ -122,4 +124,15 @@ fn snapshot_bounds() {
     }
     b[112] = 45;
     assert!(ProcessImage::decode(&b).is_err())
+}
+
+#[cfg(test)]
+#[test]
+fn only_inputs() {
+    assert!(!allowed(INPUT_ONLY, 0, 1));
+    assert!(allowed(BEGIN, 0, 1));
+    assert!(!allowed(BEGIN, 0, 45));
+    assert!(allowed(INPUT_ONLY, 0, 45));
+    assert!(!allowed(INPUT_ONLY, 1, 45));
+    assert!(!allowed(INPUT_ONLY, 0, 44));
 }

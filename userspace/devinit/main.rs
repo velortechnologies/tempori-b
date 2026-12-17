@@ -251,11 +251,25 @@ pub extern "C" fn _start() -> ! {
     let mut key = [0u64; 4];
     let mut k = 65usize;
     let mut wifi: Option<(Pid, Pid, Pid, Pid)> = None;
+    let mut reader = None;
+    let mut image = None;
+    let mut subscriber = 0;
     let mut bridge = netctl::Bridge::default();
     loop {
         let cmd = bootctl::next().unwrap();
         if cmd >> 63 != 0 {
             let p = cmd & !(1 << 63);
+            if reader == Some(p) {
+                reader = None;
+                let _ = wait(p, deadline());
+                continue;
+            }
+            if p == subscriber || devices.ec.is_some_and(|(_, s)| s == p) {
+                if let Some(r) = reader.take() {
+                    drain(r)
+                }
+            }
+
             let group = devices
                 .net
                 .as_mut()
@@ -331,6 +345,54 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         let value = match cmd {
+            94 if reader.is_none() => (|| -> Result<(), u64> {
+                let (_, _, _, app) = wifi.ok_or(3u64)?;
+                let (0, server) = devices.ec.ok_or(3u64)? else {
+                    return Err(3);
+                };
+                if app == 0 {
+                    return Err(3);
+                }
+                if image.is_none() {
+                    image = Some(tempori::shm::create(1)?);
+                }
+                let page = image.unwrap();
+                if subscriber != app {
+                    page.send_to(app, tempori::shm::Access::Read)?;
+                    subscriber = app
+                }
+                let p = launch(1, b"/sbin/encoder", 0)?;
+                let res = (|| -> Result<(), u64> {
+                    page.send_to(p, tempori::shm::Access::ReadWrite)?;
+                    resume(p)?;
+                    if recv(p, deadline())? != devfs::OPEN | tempori::ethercat::BASE {
+                        return Err(3);
+                    }
+                    connect(p, server)?;
+                    send(server, p)?;
+                    send(p, server)?;
+                    if recv(p, now() + 2_000_000_000)? != 1 {
+                        return Err(5);
+                    }
+                    Ok(())
+                })();
+                if res.is_err() {
+                    drain(p)
+                } else {
+                    reader = Some(p)
+                }
+                res
+            })()
+            .err()
+            .unwrap_or(0),
+            95 => {
+                if let Some(r) = reader.take() {
+                    drain(r)
+                }
+                0
+            }
+            91 if reader.is_some() => 2,
+
             92 | 93 | 144..=159 | 180..=254 => bridge.call(
                 devices
                     .net
@@ -503,6 +565,9 @@ pub extern "C" fn _start() -> ! {
                 devices.start((cmd - 60) as u8).err().unwrap_or(0)
             }
             255 => {
+                if let Some(r) = reader.take() {
+                    drain(r)
+                }
                 if let Some((_, p)) = devices.ec.take() {
                     drain(p)
                 }

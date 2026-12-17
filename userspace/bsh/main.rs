@@ -82,6 +82,19 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         }
         return;
     }
+    if cmd == b"encoder" && cfg!(pi_lab) {
+        let code = match words.next() {
+            None => 94,
+            Some(b"stop") => 95,
+            _ => return,
+        };
+        write(if tempori::bootctl::request(code) == 0 {
+            b"ok\r\n"
+        } else {
+            b"encoder: unavailable\r\n"
+        });
+        return;
+    }
     if cmd == b"ecat-ctl" && cfg!(pi_lab) {
         let tail = &line[(cmd.as_ptr() as usize - line.as_ptr() as usize) + cmd.len()..];
         let Some(packet) = ec_cli::parse(tail) else {

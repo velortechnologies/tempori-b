@@ -342,6 +342,12 @@ impl Master {
             return Err(2);
         }
         match op {
+            INPUT_ONLY => {
+                let mut r = Cycle::default();
+                self.prepare_input(&mut r)?;
+                b[..44].copy_from_slice(&r.input.0);
+                b[44] = r.size as u8;
+            }
             BEGIN => self.begin(c)?,
             END if c.active => self.stop_cycle(c)?,
             SNAPSHOT if c.active => {
@@ -442,7 +448,7 @@ impl Master {
         }
         res.and(zero)
     }
-    fn begin(&mut self, c: &mut Cycle) -> R<()> {
+    fn prepare_input(&mut self, c: &mut Cycle) -> R<()> {
         if c.active
             || self.wire(7, 0, 0x130, &mut [0; 2])? != 1
             || self.word(0, 0x130)? != 4
@@ -452,12 +458,6 @@ impl Master {
         }
         let mut sm = [0; 16];
         self.read(0, 0x810, &mut sm)?;
-        tempori::write(b"SM2/3 ");
-        for &v in &sm {
-            let h = b"0123456789abcdef";
-            tempori::write(&[h[(v >> 4) as usize], h[(v & 15) as usize]])
-        }
-        tempori::write(b"\n");
         let rx = u(&sm);
         let tx = u(&sm[8..]);
         let size = u(&sm[2..]) as usize;
@@ -500,6 +500,12 @@ impl Master {
         if cycle::powered(&c.input.0) {
             return Err(18);
         }
+        Ok(())
+    }
+    fn begin(&mut self, c: &mut Cycle) -> R<()> {
+        self.prepare_input(c)?;
+        let (rx, tx, size) = (c.rx, c.tx, c.size);
+
         if size == 44 {
             c.output.0[..8].copy_from_slice(&c.input.0[..8]);
             c.output.0[16..24].copy_from_slice(&c.input.0[8..16]);
