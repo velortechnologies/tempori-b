@@ -11,7 +11,9 @@ pub mod edf;
 mod elf_aarch64;
 pub use elf_aarch64::{IMAGE_BASE, Program, STACK_TOP, program, program_for_stack};
 mod fdt;
-pub use fdt::{IntxMap, PciHost, VirtRam, pci_host, pci_intx_map, pci_intx_spi, virt_ram};
+pub use fdt::{
+    DmaRange, IntxMap, PciHost, VirtRam, dma_range, pci_host, pci_intx_map, pci_intx_spi, virt_ram,
+};
 #[cfg(any(test, feature = "smp"))]
 pub mod caps;
 pub mod ipc;

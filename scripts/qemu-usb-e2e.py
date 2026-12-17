@@ -11,6 +11,7 @@ Subcommands:
   probes        — virt + Zero topology probes (direct attach)
   hub           — same probes with USB_HUB=1 (storage behind usb-hub)
   break         — missing-device probe must fail
+  zero-dma-break — Zero BOT without DTB dma-ranges must fail with `usb: no dma-ranges`
 
 Env: same as ``qemu-virt-xhci-usb.py`` / ``qemu-zero2w-usb.py`` (QEMU_AARCH64,
 USB_HUB, USB_IMAGE, USB_RW, STRICT_QEMU=1 to fail if QEMU is missing).
@@ -25,6 +26,7 @@ import sys
 from pathlib import Path
 
 from qemu_common import find_qemu, repo_root
+from qemu_zero2w import dma_break_verdict
 from qemu_usb import SECTOR0_MARK, SECTOR1_MARK, ensure_smoke_image, smoke_image_path
 
 # Must stay byte-identical to tempori-usb/src/bot.rs and scripts/qemu_usb.py.
@@ -218,6 +220,29 @@ def run_break_check() -> int:
     return 0
 
 
+def run_zero_dma_break() -> int:
+    """Zero BOT without ``/soc`` ``dma-ranges`` must fail: the bus address comes from the DTB."""
+    if find_qemu() is None:
+        msg = "qemu-usb-e2e zero-dma-break: QEMU missing"
+        if _strict_qemu():
+            raise SystemExit(msg)
+        print(msg + " (skip)", file=sys.stderr)
+        return 0
+    root = repo_root()
+    proc = subprocess.run(
+        [sys.executable, str(root / "scripts" / "qemu-zero2w-usb-bot.py")],
+        cwd=root,
+        env=dict(os.environ, ZERO_DTS_NO_DMA_RANGES="1"),
+        capture_output=True,
+        text=True,
+    )
+    problem = dma_break_verdict(proc.returncode, proc.stdout + proc.stderr)
+    if problem:
+        raise SystemExit(problem + "\n" + (proc.stdout + proc.stderr)[-3000:])
+    print("zero-dma-break OK: no dma-ranges fails with `usb: no dma-ranges`")
+    return 0
+
+
 def main() -> int:
     args = sys.argv[1:]
     action = args[0] if args else "all"
@@ -232,6 +257,8 @@ def main() -> int:
         return run_hub_probes()
     if action == "break":
         return run_break_check()
+    if action == "zero-dma-break":
+        return run_zero_dma_break()
     if action == "all":
         check_markers()
         rc = run_probes(hub=False)
@@ -240,8 +267,13 @@ def main() -> int:
         rc = run_hub_probes()
         if rc != 0:
             return rc
-        return run_break_check()
-    raise SystemExit(f"unknown action {action!r}; use all|markers|probes|hub|break")
+        rc = run_break_check()
+        if rc != 0:
+            return rc
+        return run_zero_dma_break()
+    raise SystemExit(
+        f"unknown action {action!r}; use all|markers|probes|hub|break|zero-dma-break"
+    )
 
 
 if __name__ == "__main__":

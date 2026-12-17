@@ -30,6 +30,9 @@ pub(super) fn run(dtb: *const u8) -> ! {
             // QEMU and the firmware place the DTB near 128 MiB, above the early identity map.
             if kernel::hal::mmu::map_boot_blob(dtb as u64) {
                 ram::init(dtb);
+                if let Some(blob) = kernel::dtb_as_slice(dtb) {
+                    kernel::bsp::usb::init_dma_range(blob);
+                }
             } else {
                 kernel::bsp::uart::puts("ram: no FDT, fixed 512 MiB (EL0 disabled)\n");
                 ram::init_fixed(kernel::bsp::GUEST_RAM_BYTES);

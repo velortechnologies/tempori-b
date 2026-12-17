@@ -1,15 +1,23 @@
 """Unit tests for scripts/qemu_zero2w.py (no QEMU needed; `dtc` builds the DTB)."""
 
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from qemu_zero2w import FORBIDDEN, build_dtb, find_forbidden, zero2w_qemu_argv  # noqa: E402
+from qemu_zero2w import (  # noqa: E402
+    FORBIDDEN,
+    build_dtb,
+    dma_break_verdict,
+    find_forbidden,
+    zero2w_qemu_argv,
+)
 
 
 def decompile(dtb: Path) -> str:
@@ -35,6 +43,24 @@ class DtbTest(unittest.TestCase):
 
         self.assertNotIn("dma-ranges", dts)
         self.assertIn("usb@7e980000", dts)
+
+    def test_env_switch_drops_dma_ranges(self):
+        with mock.patch.dict(os.environ, {"ZERO_DTS_NO_DMA_RANGES": "1"}):
+            with tempfile.TemporaryDirectory() as tmp:
+                dts = decompile(build_dtb(Path(tmp) / "z.dtb"))
+
+        self.assertNotIn("dma-ranges", dts)
+
+
+class DmaBreakTest(unittest.TestCase):
+    def test_expected_failure_is_accepted(self):
+        self.assertIsNone(dma_break_verdict(1, "usb: no dma-ranges\nFAILED"))
+
+    def test_unexpected_pass_is_rejected(self):
+        self.assertIn("passed", dma_break_verdict(0, "usb: no dma-ranges"))
+
+    def test_failure_without_marker_is_rejected(self):
+        self.assertIn("usb: no dma-ranges", dma_break_verdict(1, "timeout"))
 
 
 class ArgvTest(unittest.TestCase):

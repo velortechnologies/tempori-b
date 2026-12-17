@@ -6,6 +6,7 @@ bootargs and the ``-initrd`` bounds, the same contract as QEMU ``virt``.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -19,9 +20,12 @@ FORBIDDEN = (b"fixed initrd", b"ZERO_INITRD")
 
 
 def build_dtb(out: Path, *, dma_ranges: bool = True) -> Path:
-    """Compile the minimal Zero 2 W DTS. ``dma_ranges=False`` drops the ``/soc`` window."""
+    """Compile the minimal Zero 2 W DTS.
+
+    ``dma_ranges=False`` or ``ZERO_DTS_NO_DMA_RANGES=1`` drops the ``/soc`` window (break-check).
+    """
     text = DTS.read_text()
-    if not dma_ranges:
+    if not dma_ranges or os.environ.get("ZERO_DTS_NO_DMA_RANGES") == "1":
         text = re.sub(r"^\s*dma-ranges\s*=.*\n", "", text, flags=re.M)
     src = out.with_suffix(".dts")
     src.write_text(text)
@@ -94,3 +98,15 @@ def check_serial(name: str, serial: bytes, missing: list[bytes]) -> None:
             + "\n--- serial ---\n"
             + serial.decode(errors="replace")[-6000:]
         )
+
+
+DMA_BREAK_MARKER = "usb: no dma-ranges"
+
+
+def dma_break_verdict(returncode: int, output: str) -> str | None:
+    """``None`` when the no-``dma-ranges`` run failed for the right reason, else the problem."""
+    if returncode == 0:
+        return "zero-dma-break: BOT passed without dma-ranges (oracle is broken)"
+    if DMA_BREAK_MARKER not in output:
+        return f"zero-dma-break: failed, but the log has no `{DMA_BREAK_MARKER}`"
+    return None

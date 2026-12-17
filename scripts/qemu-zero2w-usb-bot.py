@@ -30,6 +30,7 @@ import tarfile
 NEEDLES = (
     b"Board: rpi-zero2w",
     b"usbinit: supervisor online",
+    b" (dma-ranges)",
     b"usbd: UsbHost bound backend=Dwc2",
     b"usbd: Dwc2 GSNPSID mediated OK",
     b"usbd: msd if=0 in=0x81 out=0x02",

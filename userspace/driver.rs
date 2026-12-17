@@ -140,7 +140,7 @@ impl UsbHost {
     pub fn write(&self, window: u64, offset: u64, value: u32) -> Result<(), u64> {
         invoke(136, window, offset, value as u64).map(|_| ())
     }
-    /// Identity bus address for a page-aligned span inside the pinned pool.
+    /// Bus address, as the controller sees it, for a page-aligned span inside the pinned pool.
     pub fn bus_addr(&self, offset: usize, len: usize) -> Result<u64, u64> {
         invoke(137, offset as u64, len as u64, 0)
     }

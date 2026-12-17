@@ -3,8 +3,8 @@
 //!
 //! Buffer-DMA host channels via mediated [`UsbHost`] MMIO. Completions are
 //! **polled** (`HCINT.CHH`) — Zero's IRQ model is BCM2836 local; EL0 has no
-//! USB wait edge yet. HCDMA uses the BCM2836 VideoCore bus alias
-//! (`PA | 0xC000_0000`). Success ends with `usbd: bot sector0 OK` only when
+//! USB wait edge yet. HCDMA takes the bus address the kernel
+//! computes from the DTB `dma-ranges` ([`UsbHost::bus_addr`]). Success ends with `usbd: bot sector0 OK` only when
 //! `TEMPORI-USB-SECTOR0` matches.
 
 use crate::enumerate::{self, CONFIG_BUF_LEN};
@@ -23,9 +23,6 @@ use tempori_usb::msc::{DataDir, XferError};
 
 /// BCM2835/2836/2837 (and Zero 2 W / QEMU raspi3*) USB DWC2 register base.
 pub const MMIO_BASE: usize = 0x3f98_0000;
-
-/// VideoCore / GPU bus alias for BCM2836/2837 DMA masters (raspi3ap / Zero 2 W).
-const BUS_ALIAS: u32 = 0xC000_0000;
 
 // Core
 const GAHBCFG: u64 = 0x008;
@@ -377,8 +374,9 @@ impl Dwc2 {
         // within-page byte offset into the returned PA.
         let page = off & !0xfff;
         let within = (off & 0xfff) as u64;
-        let pa = self.host.bus_addr(page, 4096)?;
-        Ok(((pa + within) as u32) | BUS_ALIAS)
+        let bus = self.host.bus_addr(page, 4096)? + within;
+        // HCDMA is 32 bits wide.
+        u32::try_from(bus).map_err(|_| 5)
     }
 
     fn rd(&self, off: u64) -> Result<u32, u64> {

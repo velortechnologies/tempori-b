@@ -17,6 +17,8 @@ static CPU: A = A::new(NONE);
 static EVENT: A = A::new(0);
 static POOL: A = A::new(0);
 static POOL_PA: A = A::new(0);
+/// Bus address of the pool start as the controller sees it (`dma-ranges`).
+static POOL_BUS: A = A::new(0);
 static POISON: A = A::new(0);
 static WINDOWS: A = A::new(0);
 /// Soft reset latched until unbind; hardware quiesce needs a live BAR.
@@ -66,6 +68,24 @@ fn quiesce() {
     unsafe { asm!("dsb sy", options(nostack)) }
 }
 
+/// Translate the pool through the DTB `dma-ranges` window (identity on `virt`).
+fn pool_bus(pa: u64) -> Result<u64, u64> {
+    #[cfg(board = "rpi_zero2w")]
+    let Some(range) = kernel::bsp::usb::dma_range() else {
+        kernel::bsp::uart::puts("usb: no dma-ranges\n");
+        return Err(5);
+    };
+    #[cfg(not(board = "rpi_zero2w"))]
+    let range = kernel::DmaRange::IDENTITY;
+    let Some(bus) = range.to_bus(pa, USB_POOL_PAGES as u64 * 4096) else {
+        kernel::bsp::uart::puts("usb: dma window rejects pool\n");
+        return Err(5);
+    };
+    #[cfg(board = "rpi_zero2w")]
+    kernel::bsp::usb::log_dma_bus(bus);
+    Ok(bus)
+}
+
 fn bind(pid: u64, pool: u64) -> Result<u64, u64> {
     if POISON.load(Acquire) != 0 || CPU.load(Acquire) != NONE {
         return Err(2);
@@ -89,7 +109,9 @@ fn bind(pid: u64, pool: u64) -> Result<u64, u64> {
         let mut g = transaction();
         shm::dma_owner(&mut g, pid, pool, USB_POOL_PAGES, true)?
     };
+    let bus = pool_bus(pa as u64)?;
     POOL_PA.store(pa as u64, Release);
+    POOL_BUS.store(bus, Release);
     POOL.store(pool, Release);
     EVENT.store(0, Release);
     QUIESCED.store(0, Release);
@@ -119,7 +141,7 @@ fn bus_addr(offset: u64, len: u64) -> Result<u64, u64> {
         return Err(8);
     }
     let off = policy::usb_bus_offset(USB_POOL_PAGES as u64, offset, len)?;
-    Ok(POOL_PA.load(Acquire) + off as u64)
+    Ok(POOL_BUS.load(Acquire) + off as u64)
 }
 
 fn mmio(write: bool, window: u64, off: u64, val: u64) -> Result<u64, u64> {

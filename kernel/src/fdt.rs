@@ -1293,6 +1293,105 @@ pub fn pci_intx_spi(blob: &[u8], devfn: u8, pin: u8) -> Option<u32> {
     pci_intx_map(blob)?.lookup(devfn, pin)
 }
 
+/// One `dma-ranges` window: bus addresses `[bus, bus + size)` alias CPU `[cpu, cpu + size)`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DmaRange {
+    pub bus: u64,
+    pub cpu: u64,
+    pub size: u64,
+}
+
+impl DmaRange {
+    /// Bus address equals the physical address (no translation, any span).
+    pub const IDENTITY: Self = Self {
+        bus: 0,
+        cpu: 0,
+        size: u64::MAX,
+    };
+
+    /// Bus address for `[pa, pa + len)`, or `None` if the span leaves the window.
+    pub fn to_bus(&self, pa: u64, len: u64) -> Option<u64> {
+        let end = pa.checked_add(len)?;
+        let window_end = self.cpu.checked_add(self.size)?;
+        if pa < self.cpu || end > window_end {
+            return None;
+        }
+        self.bus.checked_add(pa - self.cpu)
+    }
+}
+
+/// First `dma-ranges` row of the root child `node_path` (`b"/soc"`; a `@unit` suffix matches).
+/// An empty `dma-ranges;` means identity.
+pub fn dma_range(blob: &[u8], node_path: &[u8]) -> Option<DmaRange> {
+    let want = node_path.strip_prefix(b"/")?;
+    if be_u32(blob, 0)? != FDT_MAGIC {
+        return None;
+    }
+    let l = fdt_layout(blob)?;
+    let (mut cur, mut depth) = (l.struct_off, 0usize);
+    let (mut root_ac, mut ac, mut sc) = (2u32, 2u32, 1u32);
+    let mut hit = false;
+    let mut span: Option<Span> = None;
+    while cur + 4 <= l.struct_end {
+        let token = be_u32(blob, cur)?;
+        cur += 4;
+        match token {
+            FDT_BEGIN_NODE => {
+                let (name, next) = read_cstr(blob, cur, l.struct_end)?;
+                cur = next;
+                depth += 1;
+                if depth == 2 {
+                    hit = name == want
+                        || name
+                            .strip_prefix(want)
+                            .is_some_and(|r| r.first() == Some(&b'@'));
+                    (ac, sc, span) = (2, 1, None);
+                }
+            }
+            FDT_END_NODE => {
+                if depth == 2 && hit {
+                    let (off, len) = span?;
+                    if len == 0 {
+                        return Some(DmaRange::IDENTITY);
+                    }
+                    let row = 4 * (ac + root_ac + sc) as usize;
+                    if len < row {
+                        return None;
+                    }
+                    return Some(DmaRange {
+                        bus: cells_at(blob, off, ac)?,
+                        cpu: cells_at(blob, off + 4 * ac as usize, root_ac)?,
+                        size: cells_at(blob, off + 4 * (ac + root_ac) as usize, sc)?,
+                    });
+                }
+                depth = depth.checked_sub(1)?;
+            }
+            FDT_PROP => {
+                let len = be_u32(blob, cur)? as usize;
+                let nameoff = be_u32(blob, cur + 4)? as usize;
+                let data = cur + 8;
+                let end = data.checked_add(len)?;
+                if end > l.struct_end {
+                    return None;
+                }
+                let key = cstr_name_in_strings(blob, l.strings_off, l.strings_end, nameoff)?;
+                match (depth, key) {
+                    (1, b"#address-cells") => root_ac = prop_u32(blob, data, len)?,
+                    (2, b"#address-cells") => ac = prop_u32(blob, data, len)?,
+                    (2, b"#size-cells") => sc = prop_u32(blob, data, len)?,
+                    (2, b"dma-ranges") => span = Some((data, len)),
+                    _ => {}
+                }
+                cur = align4(end);
+            }
+            FDT_NOP => {}
+            FDT_END => break,
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// 2 MiB blocks `[first, end)` that cover a boot blob of `len` bytes at `pa`.
 /// `None` for an empty blob, an overflow, or a span past `limit`.
 pub fn boot_blob_blocks(pa: u64, len: u64, limit: u64) -> Option<(u64, u64)> {
@@ -1955,6 +2054,57 @@ mod tests {
         assert_eq!(boot_blob_blocks(0x0820_0000, 0, limit), None);
         assert_eq!(boot_blob_blocks(u64::MAX, 2, limit), None);
     }
+    /// `zero_dtb` plus `/soc` with one `dma-ranges` row `<bus cpu size>` (all 32-bit cells).
+    fn zero_dtb_with_soc_dma_ranges(bus: u32, cpu: u32, size: u32) -> Vec<u8> {
+        let keys = ["#address-cells", "#size-cells", "dma-ranges"];
+        let (strings, o) = strings_block(&keys);
+        let mut st = Vec::new();
+        push_begin(&mut st, "");
+        push_prop(&mut st, o[0], &cells(&[1]));
+        push_prop(&mut st, o[1], &cells(&[1]));
+        push_begin(&mut st, "soc");
+        push_prop(&mut st, o[0], &cells(&[1]));
+        push_prop(&mut st, o[1], &cells(&[1]));
+        push_prop(&mut st, o[2], &cells(&[bus, cpu, size]));
+        push_end(&mut st);
+        push_end(&mut st);
+        st.extend_from_slice(&be_u32_w(FDT_END));
+        assemble(&st, &strings)
+    }
+
+    #[test]
+    fn bcm2837_dma_ranges_alias() {
+        let dtb = zero_dtb_with_soc_dma_ranges(0xc000_0000, 0, 0x3f00_0000);
+
+        let r = dma_range(&dtb, b"/soc").unwrap();
+
+        assert_eq!(
+            r,
+            DmaRange {
+                bus: 0xc000_0000,
+                cpu: 0,
+                size: 0x3f00_0000
+            }
+        );
+        assert_eq!(r.to_bus(0x0100_0000, 4096), Some(0xc100_0000));
+        assert_eq!(r.to_bus(0x3eff_f000, 0x2000), None);
+    }
+
+    #[test]
+    fn identity_range_keeps_pa() {
+        assert_eq!(
+            DmaRange::IDENTITY.to_bus(0x4800_0000, 4096),
+            Some(0x4800_0000)
+        );
+    }
+
+    #[test]
+    fn missing_dma_ranges_returns_none() {
+        let dtb = zero_dtb(0x2000_0000, None);
+
+        assert_eq!(dma_range(&dtb, b"/soc"), None);
+    }
+
     #[test]
     fn zero_bank_at_zero_from_memory_node() {
         let dtb = zero_dtb(0x2000_0000, Some((0x0800_0000, 0x0810_0000)));
