@@ -88,10 +88,10 @@ Errors match the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
    → `usbd: bot sector0 OK` (`just test-usb-bot`). Event ring is polled.
 2. **MSI → GIC ITS** — no IRQ wake; usbd polls the event ring with `sleep_until`.
 3. **Hub / USB_HUB=1** — hub walk + route string; `just test-usb-bot-hub`.
-4. **DWC2 EL0 on `rpi-zero2w`** — kernel smoke publishes the live catalogue and
-   mediated GSNPSID (`usb: lease backend=Dwc2 … (mediated)` via `usb_dwc2` +
-   HAL). EL0 `UsbHost::bind` / `user=usb` still blocked (see below). Host
-   channels + BOT remain TODO.
+4. **DWC2 EL0 on `rpi_zero2w`** — `just test-zero2w-usb-el0` → Usb0 grant +
+   `UsbHost::bind` backend=Dwc2 + mediated GSNPSID from usbd. Host channels +
+   BOT remain TODO (do not claim BOT on Zero yet).
+
 5. **Noncoherent sync / IOMMU** — out of scope; QEMU virt is coherent identity.
 6. **Default `just test` machine** — unchanged (`highmem-ecam` stays on unless
    USB scripts / `USB_XHCI=1` add `highmem-ecam=off`).
