@@ -1,4 +1,12 @@
-use super::tempori::{net::*, write};
+#![no_std]
+#![no_main]
+mod entry;
+use tempori::{net::*, write};
+fn run(args: &[u8]) {
+    if execute(args).is_none() {
+        write(b"ip: unavailable or invalid request\r\n");
+    }
+}
 use core::net::Ipv4Addr;
 fn cidr(s: &str) -> Option<([u8; 4], u8)> {
     if s == "default" {
@@ -7,9 +15,8 @@ fn cidr(s: &str) -> Option<([u8; 4], u8)> {
     let (a, b) = s.split_once('/')?;
     Some((a.parse::<Ipv4Addr>().ok()?.octets(), b.parse().ok()?))
 }
-pub fn run(line: &[u8]) -> Option<()> {
+fn execute(line: &[u8]) -> Option<()> {
     let mut args = core::str::from_utf8(line).ok()?.split_ascii_whitespace();
-    args.next()?;
     let what = args.next().unwrap_or("link");
     let api = Network::open("/bird/dev/net").ok()?;
     let Some(action) = args.next() else {

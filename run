@@ -18,7 +18,8 @@ if [ "${1:-}" = --pi4-ramfs ]; then
     mkdir -p target
 fi
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/libtempori_cia402.rlib" "$tmp/motor-demo" "$tmp/motor-mode" "$tmp/motor-bench" "$tmp/libtempori_tgz.rlib" "$tmp/libtempori_bare_sdk.rlib" "$tmp/encoder" "$tmp/devinit" "$tmp/dhcpd" "$tmp/cyw43455" "$tmp/broadcom-genet" "$tmp/ethercatd" "$tmp/ecprobe" "$tmp/ecat-ctl" "$tmp/imuread" "$tmp/imud" "$tmp/ioinit" "$tmp/gpiod" "$tmp/i2cd" "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd" "$tmp/udpd" "$tmp/bareio" "$tmp/bclient" "$tmp/broot" "$tmp/vfsd" "$tmp/barectl" "$tmp/bareignore" "$tmp/beacon"; rmdir "$tmp"' EXIT
+mkdir "$tmp/bin"
+trap 'rm -f "$tmp"/bin/*; rmdir "$tmp/bin"; rm -f "$tmp/libtempori_cia402.rlib" "$tmp/motor-demo" "$tmp/motor-mode" "$tmp/motor-bench" "$tmp/libtempori_tgz.rlib" "$tmp/libtempori_bare_sdk.rlib" "$tmp/encoder" "$tmp/devinit" "$tmp/dhcpd" "$tmp/cyw43455" "$tmp/broadcom-genet" "$tmp/ethercatd" "$tmp/ecprobe" "$tmp/ecat-ctl" "$tmp/imuread" "$tmp/imud" "$tmp/ioinit" "$tmp/gpiod" "$tmp/i2cd" "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd" "$tmp/udpd" "$tmp/bareio" "$tmp/bclient" "$tmp/broot" "$tmp/vfsd" "$tmp/barectl" "$tmp/bareignore" "$tmp/beacon"; rmdir "$tmp"' EXIT
 opts=""; case " $* " in *" user=devfs "*) opts="--cfg pi_lab";; esac
 rustc $opts --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes userspace/lib.rs -o "$tmp/libtempori.rlib"
 rustc --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori_bare_sdk --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes tempori-bare-sdk/src/lib.rs -o "$tmp/libtempori_bare_sdk.rlib"
@@ -35,6 +36,13 @@ case " $* " in *" user=net "*|*" user=nettest "*) apps="$apps netinit virtio-net
 case " $* " in *" user=drivers "*|*" drivers=virt "*) apps="$apps drvinit uartd dmad";; esac
 case " $* " in *" bare="*) apps="$apps barecheck barefault bareio"; case " $* " in *" user=bsh "*) apps="$apps barectl bareignore";; *"dynroot=/sbin/broot "*) apps="$apps broot bclient";; esac;; esac
 if [ "${TEMPORI_MOTOR_SIM:-0}" = 1 ] && [ -z "$opts" ]; then apps="$apps motor-demo"; fi
+commands="ps ip start restart enable imu gpiotest"
+if [ -n "$opts" ]; then commands="$commands wifiprobe wifijoin ecprobe ecat-ctl encoder"; fi
+for cmd in $commands; do
+    rustc $opts --edition 2024 --target aarch64-unknown-none-softfloat -C panic=abort -C opt-level=z -C lto=fat \
+        -C link-arg=-Tuserspace/init/init.ld -C link-arg=-zmax-page-size=4096 --extern tempori="$tmp/libtempori.rlib" \
+        "userspace/commands/$cmd.rs" -o "$tmp/bin/$cmd"
+done
 for app in $apps; do
     extra=""
     if [ "$app" = cyw43455 ] && [ -n "${BIRD_WIFI_ASSETS:-}" ]; then extra="--cfg wifi_fw"; fi

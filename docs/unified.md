@@ -27,7 +27,9 @@ The manager and driver sleep on events. This is not a fully scheduled shell.
 
 ## Policy and authority
 
-* Shell builtins accept only a compiled catalogue; IPC carries numeric
+* The kernel limits each console tool to its own operations by matching
+  its immutable RAMFS image, not argv[0]. The shell has no service-control
+  grant. Service tools accept a compiled catalogue; IPC carries numeric
   requests, never paths. PID 0 alone starts RAMFS images, kills/reaps
   generations and grants hardware. procd decides enable, start, restart
   and bounded retry policy. There is no global name registry.

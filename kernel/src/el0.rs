@@ -8,6 +8,34 @@ const BASE: u64 = aspace::USER_GIB4_BASE;
 const PAGE: usize = 4096;
 mod server;
 use crate::space::{SP, Slot, Space};
+// Authority follows the immutable RAMFS image, never PATH or argv[0].
+fn console_tool(fs: &RamFs<'_>, image: &[u8]) -> &'static [u8] {
+    const TOOLS: &[&[u8]] = &[
+        b"/bin/ps", b"/bin/ip", b"/bin/start", b"/bin/restart", b"/bin/enable",
+        b"/bin/imu", b"/bin/gpiotest", b"/bin/wifiprobe", b"/bin/wifijoin",
+        b"/bin/ecprobe", b"/bin/ecat-ctl", b"/bin/encoder", b"/bin/motor-demo",
+    ];
+    TOOLS.iter().copied().find(|p| fs.read(p).is_ok_and(|bin| ptr::eq(bin, image))).unwrap_or(b"")
+}
+#[cfg(feature = "smp")]
+fn console_allowed(tool: &[u8], op: u64) -> bool {
+    match tool {
+        b"/bin/ps" => matches!(op, 16..=21),
+        b"/bin/ip" => matches!(op, 92 | 93 | 144..=159 | 180..=254),
+        b"/bin/start" => matches!(op, 4 | 5 | 43 | 50..=59 | 70..=79),
+        b"/bin/restart" => matches!(op, 6 | 7 | 60..=69),
+        b"/bin/enable" => matches!(op, 2 | 3),
+        b"/bin/imu" => op == 41,
+        b"/bin/gpiotest" => op == 42,
+        b"/bin/wifiprobe" => op == 44,
+        b"/bin/wifijoin" => matches!(op, 46..=48 | 128..=143),
+        b"/bin/ecprobe" => matches!(op, 45 | 80..=89),
+        b"/bin/ecat-ctl" => matches!(op, 90 | 91 | 160..=175),
+        b"/bin/encoder" => matches!(op, 94 | 95),
+        b"/bin/motor-demo" => matches!(op, 96..=98),
+        _ => false,
+    }
+}
 struct Context<'a> {
     fs: &'a RamFs<'a>,
     slot: Slot,
@@ -16,6 +44,7 @@ struct Context<'a> {
     server: Option<&'a server::Server>,
     identity: u64,
     can_manage_bare: bool,
+    console_tool: &'static [u8],
     reply: Cell<Option<i64>>,
     sdk_path: Cell<[u8; 256]>,
 }
@@ -140,7 +169,7 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
             crate::primary::dynamic::console::rpc(regs[0])
         }
         #[cfg(feature = "smp")]
-        (native::GATE, 124) if ctx.child && ctx.server.is_some() && regs[0] < 255 => {
+        (native::GATE, 124) if ctx.server.is_some() && console_allowed(ctx.console_tool, regs[0]) => {
             crate::primary::dynamic::console::rpc(regs[0])
         }
         #[cfg(feature = "smp")]
@@ -246,6 +275,7 @@ fn spawn_wait(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
     let child = Context {
         server: ctx.server,
         identity,
+        console_tool: console_tool(ctx.fs, image),
         can_manage_bare: ctx.server.is_some()
             && ctx
                 .fs
@@ -303,6 +333,7 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
     let ctx = Context {
         server: server.as_ref(),
         identity: 1,
+        console_tool: b"",
         can_manage_bare: false,
         reply: Cell::new(None),
         fs,

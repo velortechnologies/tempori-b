@@ -111,7 +111,25 @@ fn main() {
 #[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
 pub extern "C" fn _start(s: &tempori::Start) -> ! {
-    tempori::exit(finish(run(tempori::strings(&s.args).skip(1))) as _)
+    let args = tempori::strings(&s.args).skip(1);
+    #[cfg(pi_lab)]
+    {
+        let mut a = tempori::strings(&s.args).skip(1);
+        let code = match (a.next(), a.next(), a.next()) {
+            (Some(b"set-csp"), None, None) => Some(96),
+            (Some(b"check-csp"), None, None) => Some(97),
+            (Some(b"stroke"), Some(b"confirm-local"), None) => Some(98),
+            _ => None,
+        };
+        if let Some(code) = code {
+            if tempori::bootctl::request(code) != 0 {
+                tempori::write(b"motor-demo: session failed\r\n");
+                tempori::exit(1)
+            }
+            tempori::exit(0)
+        }
+    }
+    tempori::exit(finish(run(args)) as _)
 }
 #[cfg(target_os = "none")]
 #[panic_handler]

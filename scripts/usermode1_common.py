@@ -40,6 +40,12 @@ def write_initrd_tar(path: str, init: bytes | None = None, bindir: Path | None =
                 item.mode = 0o755
                 item.size = len(program)
                 tf.addfile(item, io.BytesIO(program))
+            for program_path in sorted((bindir / "bin").glob("*")):
+                program = program_path.read_bytes()
+                item = tarfile.TarInfo("bin/" + program_path.name)
+                item.mode = 0o755
+                item.size = len(program)
+                tf.addfile(item, io.BytesIO(program))
         hostname = b"tempori-b\n"
         config = tarfile.TarInfo("etc/hostname")
         config.size = len(hostname)
