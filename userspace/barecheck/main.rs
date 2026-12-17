@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 use core::arch::asm;
-use tempori::exit;
+use tempori_bare_sdk::exit;
 fn call(op: u64) -> (u64, u64) {
     let (a, b);
     unsafe { asm!("svc #26",in("x8")op,inlateout("x0")0u64=>a,inlateout("x1")0u64=>b) }
