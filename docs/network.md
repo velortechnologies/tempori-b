@@ -76,7 +76,7 @@ outgoing gateway request, sends the corresponding reply, injects 6 invalid ARP a
 32 ARP, 32 ICMP and 32 UDP replies byte-for-byte, including bursts of
 eight. The 8-CPU case mixes shared, isolated, dedicated and bare roles.
 
-## UDP socket SDK v2
+## UDP socket SDK v3
 
 The net profile starts a third EL0 child, /sbin/udpd, on CPU1. Replace
 userspace/udpd/main.rs for another client. netinit selects netd as its
@@ -90,18 +90,22 @@ let mut buf = [0; MAX];
 let (n, from) = socket.recv_from(&mut buf, deadline)?;
 ```
 
-One provisioned application and one socket per netd instance. Bind a
+One provisioned single-threaded application per netd instance, up to 64 bindings. Bind a
 nonzero port except DHCP 67/68 and internal echo 7007. The example uses
 7026 on wired profiles and 17026 on Wi-Fi. Its echo loop ignores senders
 on 7, 7007, 7026 and 17026; this is not an SDK restriction.
 QEMU and Wi-Fi can address on-link unicast peers in the local /24.
 No DNS or off-subnet routing. The Pi wired lab profile retains its fixed
 peer filter. The supervisor supplies the stack PID, not a radio handle.
-Bind once; stack must keep the mapping alive. netinit stops and reaps
+Call unsafe bind once; stack must keep the mapping alive. Add sockets via
+`let other = socket.bind_more(0)?;` (0 assigns a free ephemeral port,
+inspect with local_port). Duplicate/full returns 2. Bindings last until
+process exit, not Drop. UdpSocket::poll(&[&socket, &other], deadline)
+returns the first readable index; try_recv_from returns 2 if empty. netinit stops and reaps
 the app before allowing netd to exit on normal test shutdown.
 
-netd grants one RW page, not the DMA pool. Each half has a single
-datagram slot, atomic bytes and a release/acquire IPv4 + port + length word.
+netd grants 33 RW pages, not the DMA pool. One TX slot shared by all
+bindings (busy returns 2), 64 independent single-datagram RX slots, atomic bytes and a release/acquire IPv4 + port + length word.
 The stack bounds-checks the untrusted metadata and checks local subnet and
 port policy. An IPC word wakes the receiver. A full RX slot drops
 new traffic. recv_from takes an absolute monotonic ns deadline (6 timeout);
@@ -114,5 +118,5 @@ publishing; netd waits on both PID lanes, then signals the driver (bit 2).
 The driver waits for signal or IRQ48 with no periodic deadline. Learning
 the gateway also triggers a TX check to drain pre-ARP data. The demo echoes permitted datagrams;
 only nettest initiates a probe. scripts/net-smoke.py checks timeout,
-two unsolicited sends to distinct peers then 16 alternating application replies including 0 and 1472 bytes,
+two unsolicited sends to distinct peers then 16 application replies across two local ports and two peers including 0 and 1472 bytes,
 alongside the original 96 responses. Isolated QEMU test network only.

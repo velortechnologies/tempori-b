@@ -1,4 +1,4 @@
-//! Single-producer / single-consumer UDP endpoint. One page, two independent slots.
+//! Single-producer / single-consumer UDP endpoint. One shared TX lane, separate RX slots per binding.
 #[cfg(not(test))]
 use super::{
     dynamic::{recv, send},
@@ -85,38 +85,101 @@ impl Slot {
         result
     }
 }
+pub const SOCKETS: usize = 64;
+const PAGES: usize = 1 + SOCKETS / 2;
+impl Slot {
+    fn lane(&self, i: usize) -> Slot {
+        assert!(i < SOCKETS);
+        Slot(unsafe { self.0.add(4096 + i * 2048) })
+    }
+    fn find(&self, p: u16) -> Option<Slot> {
+        (0..SOCKETS).map(|i| self.lane(i)).find(|x| x.port() == p)
+    }
+    fn reserve(&self, mut port: u16) -> Result<Slot, u64> {
+        if port == 0 {
+            port = (49152..=49216)
+                .find(|&p| self.find(p).is_none())
+                .ok_or(2u64)?;
+        }
+        if !allowed(port) {
+            return Err(8);
+        }
+        if self.find(port).is_some() {
+            return Err(2);
+        }
+        let lane = self.find(0).ok_or(2u64)?;
+        lane.bind(port)?;
+        Ok(lane)
+    }
+}
 #[cfg(not(test))]
 pub struct UdpSocket {
     stack: Pid,
     tx: Slot,
     rx: Slot,
+    port: u16,
 }
 #[cfg(not(test))]
 impl UdpSocket {
     /// # Safety
-    /// Trusted supervisor-selected stack must keep the mapping live through
-    /// socket use. Bind once per process; no concurrent unmap or rebind.
+    /// Trusted stack must keep the mapping live. One single-threaded client;
+    /// call bind once, then bind_more. Bindings live until process exit.
     pub unsafe fn bind(stack: Pid, port: u16, deadline: u64) -> Result<Self, u64> {
-        if !allowed(port) {
+        if port != 0 && !allowed(port) {
             return Err(8);
         }
         let h = Handle::from_token(recv(stack, deadline)?)?;
-        if h.pages()? != 1 {
+        if h.pages()? != PAGES {
             return Err(8);
         }
-        let base = h.map(Access::ReadWrite)?;
-        Slot(base).bind(port)?;
+        let tx = Slot(h.map(Access::ReadWrite)?);
+        let rx = tx.reserve(port)?;
         Ok(Self {
             stack,
-            tx: Slot(base),
-            rx: Slot(unsafe { base.add(2048) }),
+            tx,
+            port: rx.port(),
+            rx,
         })
+    }
+    pub fn bind_more(&mut self, port: u16) -> Result<Self, u64> {
+        let rx = self.tx.reserve(port)?;
+        Ok(Self {
+            stack: self.stack,
+            tx: Slot(self.tx.0),
+            port: rx.port(),
+            rx,
+        })
+    }
+    pub fn local_port(&self) -> u16 {
+        self.port
+    }
+    pub fn try_recv_from(&mut self, out: &mut [u8]) -> Result<(usize, Endpoint), u64> {
+        self.rx.take(out)
+    }
+    /// Wait for any readable socket from one stack. Returns slice index.
+    pub fn poll(set: &[&Self], deadline: u64) -> Result<usize, u64> {
+        let first = set.first().ok_or(3u64)?;
+        if set.iter().any(|s| s.tx.0 != first.tx.0) {
+            return Err(3);
+        }
+        loop {
+            if let Some(i) = set.iter().position(|s| s.rx.state().load(Acquire) != 0) {
+                return Ok(i);
+            }
+            if recv(first.stack, deadline)? != 1 {
+                return Err(3);
+            }
+        }
     }
     /// Success means queued, not delivered. 2 busy, 3 invalid, 8 off-link.
     pub fn send_to(&mut self, data: &[u8], to: Endpoint) -> Result<usize, u64> {
         if !on_link(self.tx.local(), to.0) {
             return Err(8);
         }
+        if self.tx.state().load(Acquire) != 0 {
+            return Err(2);
+        }
+        self.tx.config(1).store(self.port as u64, Relaxed);
         let n = self.tx.put(data, to)?;
         // This lane carries only TX-ready. A pending notification also
         // covers a subsequent publication consumed after the first slot.
@@ -128,9 +191,7 @@ impl UdpSocket {
     }
     /// Absolute monotonic ns. Too-small buffer consumes the datagram.
     pub fn recv_from(&mut self, out: &mut [u8], deadline: u64) -> Result<(usize, Endpoint), u64> {
-        if recv(self.stack, deadline)? != 1 {
-            return Err(3);
-        }
+        Self::poll(&[self], deadline)?;
         self.rx.take(out)
     }
 }
@@ -138,12 +199,11 @@ impl UdpSocket {
 pub struct Server {
     app: Pid,
     tx: Slot,
-    rx: Slot,
 }
 #[cfg(not(test))]
 impl Server {
     pub fn grant(app: Pid, ip: [u8; 4]) -> Result<Self, u64> {
-        let page = create(1)?;
+        let page = create(PAGES)?;
         let base = page.map(Access::ReadWrite)?;
         Slot(base)
             .config(0)
@@ -152,7 +212,6 @@ impl Server {
         Ok(Self {
             app,
             tx: Slot(base),
-            rx: Slot(unsafe { base.add(2048) }),
         })
     }
     pub fn configure(&self, ip: [u8; 4]) {
@@ -162,7 +221,7 @@ impl Server {
     }
     pub fn port(&self) -> Option<u16> {
         let p = self.tx.port();
-        allowed(p).then_some(p)
+        (allowed(p) && self.tx.find(p).is_some()).then_some(p)
     }
     pub fn destination(&self) -> Option<[u8; 4]> {
         let v = self.tx.state().load(Acquire);
@@ -172,11 +231,14 @@ impl Server {
         self.tx.state().store(0, Release)
     }
     pub fn deliver(&mut self, dst: u16, src: Endpoint, data: &[u8]) -> Result<(), u64> {
-        if self.port() != Some(dst) {
+        if !allowed(dst) {
             return Err(8);
         }
-        self.rx.put(data, src)?;
-        send(self.app, 1).map(|_| ())
+        self.tx.find(dst).ok_or(8u64)?.put(data, src)?;
+        match send(self.app, 1) {
+            Ok(_) | Err(2) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
     pub fn outgoing(&mut self, out: &mut [u8]) -> Result<(usize, Endpoint), u64> {
         self.tx.take(out)
@@ -185,6 +247,26 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bindings() {
+        let mut p = [0u64; PAGES * 512];
+        let table = Slot(p.as_mut_ptr().cast());
+        let mut a = table.reserve(7026).unwrap();
+        assert!(matches!(table.reserve(7026), Err(2)));
+        assert!(matches!(table.reserve(68), Err(8)));
+        a.put(b"first", (HOST, 22)).unwrap();
+        for i in 1..SOCKETS {
+            let mut b = table.reserve(0).unwrap();
+            assert_eq!(b.port() as usize, 49151 + i);
+            b.put(b"b", (HOST, 23)).unwrap();
+        }
+        assert!(matches!(table.reserve(0), Err(2)));
+        assert_eq!(
+            table.find(49214).unwrap().take(&mut [0; 2]),
+            Ok((1, (HOST, 23)))
+        );
+        assert_eq!(a.take(&mut [0; 5]), Ok((5, (HOST, 22))));
+    }
     #[test]
     fn tuple() {
         let mut p = [0u64; 512];

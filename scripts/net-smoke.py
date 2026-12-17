@@ -152,8 +152,9 @@ def boot(opts):
                 for i, size in enumerate([0, 1, 17, 18, 19, 255, 1471, 1472] * 2):
                     payload = bytes((i+j) % 256 for j in range(size))
                     dest = dict(neighbor=other, hw=hw) if i % 2 else {}
-                    send(peer, udp(payload, 56000+i, dst_port=7026, **dest))
-                    expect(peer, udp(payload, 56000+i, reply=True, dst_port=7026, **dest))
+                    local_port = 49152 if i % 4 >= 2 else 7026
+                    send(peer, udp(payload, 56000+i, dst_port=local_port, **dest))
+                    expect(peer, udp(payload, 56000+i, reply=True, dst_port=local_port, **dest))
                 bad = arp(BC, GW, 1, ROUTER, ZERO, LOCAL)
                 # A following valid request fences every rejected frame.
                 expected=[]

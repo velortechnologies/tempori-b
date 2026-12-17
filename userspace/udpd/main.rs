@@ -13,6 +13,14 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     let stack = unsafe { args.add(1).read_unaligned() };
     let mut socket =
         unsafe { UdpSocket::bind(stack, if mode == 4 { 17026 } else { PORT }, u64::MAX) }.unwrap();
+    let mut extra = if test {
+        assert!(matches!(socket.bind_more(PORT), Err(2)));
+        let second = socket.bind_more(0).unwrap();
+        assert_eq!(second.local_port(), 49152);
+        Some(second)
+    } else {
+        None
+    };
     let mut buf = [0; MAX];
     if mode == 3 {
         tempori::dynamic::send(0, 1).unwrap();
@@ -33,11 +41,15 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         write(b"udpd: SDK timeout + TX OK\n");
     }
     loop {
-        let (n, from) = socket.recv_from(&mut buf, u64::MAX).unwrap();
+        let active = match &mut extra {
+            Some(other) if UdpSocket::poll(&[&socket, other], u64::MAX).unwrap() == 1 => other,
+            _ => &mut socket,
+        };
+        let (n, from) = active.recv_from(&mut buf, u64::MAX).unwrap();
         if matches!(from.1, 7 | 7007 | 7026 | 17026) {
             continue;
         }
-        match socket.send_to(&buf[..n], from) {
+        match active.send_to(&buf[..n], from) {
             Ok(_) | Err(2) => (),
             _ => exit(149),
         }
