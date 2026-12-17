@@ -11,12 +11,26 @@ fn show(ip: [u8; 4]) {
     }
     write(&b)
 }
-fn input(ip: [u8; 4], mac: [u8; 6], f: &[u8], out: &mut [u8]) -> usize {
+fn input(
+    ip: [u8; 4],
+    mac: [u8; 6],
+    f: &[u8],
+    out: &mut [u8],
+    server: &mut tempori::socket::Server,
+    neigh: &mut neighbor::Neighbor,
+) -> usize {
     if f.len() < 42 || f[6] & 1 != 0 || f[6..12] == mac {
         return 0;
     }
-    if f[12..14] == [8, 0] && f[23] == 1 {
-        return ether::ipv4::local(ip, mac, f, out, |_, _, _| {});
+    if neigh.reply(ip, mac, f) {
+        return 0;
+    }
+    if f[12..14] == [8, 0] {
+        return ether::ipv4::local(ip, mac, f, out, |addr, port, dst, data| {
+            if server.deliver(dst, (addr, port), data).is_ok() {
+                neigh.learn(addr, f[6..12].try_into().unwrap())
+            }
+        });
     }
     if (f[..6] != mac && f[..6] != [255; 6])
         || f[12..22] != [8, 6, 0, 1, 8, 0, 6, 4, 0, 1]
@@ -37,6 +51,9 @@ fn input(ip: [u8; 4], mac: [u8; 6], f: &[u8], out: &mut [u8]) -> usize {
 }
 pub fn run(peer: u64) -> Result<(), u64> {
     let client = recv(0, u64::MAX)?;
+    let app = recv(0, u64::MAX)?;
+    let mut server = tempori::socket::Server::grant(app, [0; 4])?;
+    let mut neigh = neighbor::Neighbor::default();
     let pool = Handle::from_token(recv(peer, u64::MAX)?)?;
     let p = pool.map(Access::ReadWrite)?;
     let link = unsafe { Link::new(p) };
@@ -115,9 +132,34 @@ pub fn run(peer: u64) -> Result<(), u64> {
                 }
             }
         }
+        server.configure(bound.unwrap_or([0; 4]));
+        if bound.is_none() {
+            server.discard();
+            neigh = neighbor::Neighbor::default();
+        } else if size == 0
+            && let Some(ip) = bound
+        {
+            size = neigh.tx(&mut server, ip, mac, out)
+        }
         link.push(true, 0, size)?;
         send(peer, 1)?;
-        match recv(peer, now() + 60_000_000_000)? {
+        let until = now() + 60_000_000_000;
+        loop {
+            let bits = wait_any([Some(peer), Some(app)], 0, Interrupt::None, until)?;
+            if bits & CLOSED != 0 {
+                return Err(1);
+            }
+            if bits & SECOND != 0 {
+                let _ = recv(app, 0);
+                if bits & FIRST == 0 {
+                    signal(peer, 2)?;
+                }
+            }
+            if bits & FIRST != 0 {
+                break;
+            }
+        }
+        match recv(peer, until)? {
             1 => (),
             2 => {
                 bound = None;
@@ -138,7 +180,7 @@ pub fn run(peer: u64) -> Result<(), u64> {
         size = if let Some(ip) = bound
             && now() < expires
         {
-            input(ip, mac, &packet[..n], out)
+            input(ip, mac, &packet[..n], out, &mut server, &mut neigh)
         } else {
             0
         };

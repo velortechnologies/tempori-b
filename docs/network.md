@@ -76,7 +76,7 @@ outgoing gateway request, sends the corresponding reply, injects 6 invalid ARP a
 32 ARP, 32 ICMP and 32 UDP replies byte-for-byte, including bursts of
 eight. The 8-CPU case mixes shared, isolated, dedicated and bare roles.
 
-## UDP socket SDK v1
+## UDP socket SDK v2
 
 The net profile starts a third EL0 child, /sbin/udpd, on CPU1. Replace
 userspace/udpd/main.rs for another client. netinit selects netd as its
@@ -90,25 +90,29 @@ let mut buf = [0; MAX];
 let (n, from) = socket.recv_from(&mut buf, deadline)?;
 ```
 
-This is a provisioned endpoint, not POSIX bind: one process, fixed
-10.0.2.15:7026, peer IP 10.0.2.2 only (the learned gateway MAC).
-Remote ports 0, 7007 and 7026 are excluded. No DNS or routing.
+One provisioned application and one socket per netd instance. Bind a
+nonzero port except DHCP 67/68 and internal echo 7007. The example uses
+7026 on wired profiles and 17026 on Wi-Fi. Its echo loop ignores senders
+on 7, 7007, 7026 and 17026; this is not an SDK restriction.
+QEMU and Wi-Fi can address on-link unicast peers in the local /24.
+No DNS or off-subnet routing. The Pi wired lab profile retains its fixed
+peer filter. The supervisor supplies the stack PID, not a radio handle.
 Bind once; stack must keep the mapping alive. netinit stops and reaps
 the app before allowing netd to exit on normal test shutdown.
 
 netd grants one RW page, not the DMA pool. Each half has a single
-datagram slot, atomic bytes and a release/acquire port + length word.
-The stack bounds-checks the untrusted metadata and fixes both IPs and
-the local port. An IPC word wakes the receiver. A full RX slot drops
+datagram slot, atomic bytes and a release/acquire IPv4 + port + length word.
+The stack bounds-checks the untrusted metadata and checks local subnet and
+port policy. An IPC word wakes the receiver. A full RX slot drops
 new traffic. recv_from takes an absolute monotonic ns deadline (6 timeout);
 short buffer consumes the packet (3). send_to returns the queued length,
-not delivery; 2 busy, 3 bad length/port, 8 disallowed IP. Before gateway
-ARP resolves one TX may remain queued indefinitely. No retry guarantee.
+not delivery; 2 busy, 3 bad length/port, 8 disallowed IP. One cached peer (30 s) and one pending ARP query
+(1 s); unresolved traffic may be dropped. No retry guarantee.
 
-RX uses IRQ48. TX is event-driven: the application sends a word after
+On QEMU, RX uses IRQ48. TX is event-driven: the application sends a word after
 publishing; netd waits on both PID lanes, then signals the driver (bit 2).
 The driver waits for signal or IRQ48 with no periodic deadline. Learning
 the gateway also triggers a TX check to drain pre-ARP data. The demo echoes permitted datagrams;
 only nettest initiates a probe. scripts/net-smoke.py checks timeout,
-unsolicited "pi" then 16 application replies including 0 and 1472 bytes,
+two unsolicited sends to distinct peers then 16 alternating application replies including 0 and 1472 bytes,
 alongside the original 96 responses. Isolated QEMU test network only.

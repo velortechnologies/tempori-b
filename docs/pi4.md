@@ -251,8 +251,10 @@ It keeps the expiry locally if dhcpd exits; no automatic client respawn.
 The static broadcom-genet profile does not launch dhcpd. Names identify
 driver families, not a runtime device enumeration mechanism.
 
-netd answers local ARP and ICMP
-Echo only. No Wi-Fi UDP sockets, routing or general subnet support yet.
+netd answers local ARP and ICMP Echo and serves the same UDP SDK as
+wired netd. With a /24 lease the demo udpd echoes on UDP 17026.
+Bench: 56/56 over Wi-Fi from two source ports, 0 to 1472 bytes.
+One application socket, on-link only; see network.md. No routing.
 After five attempts discovery starts again. Reacquisition at 90% rather than T1/T2 renewal.
 A firmware LINK-down indication starts up to three reassociation attempts
 using the firmware supplicant, followed by fresh DHCP. Loss detection

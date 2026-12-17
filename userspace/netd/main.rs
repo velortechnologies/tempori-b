@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 mod ether;
+mod neighbor;
 mod wireless;
 use tempori::{
     dynamic::*,
@@ -31,7 +32,7 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
             Err(6)
         );
     }
-    let mut endpoint = tempori::socket::Server::grant(app).unwrap();
+    let mut endpoint = tempori::socket::Server::grant(app, ether::IP).unwrap();
     let pool = Handle::from_token(recv(peer, u64::MAX).unwrap()).unwrap();
     #[cfg(not(pi_lab))]
     assert!(Transport::bind(pool, pool).err() == Some(8));
@@ -48,13 +49,26 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         send(0, 1).unwrap();
     }
     let mut replies = 0;
+    let mut neigh = neighbor::Neighbor::default();
     loop {
-        let bits = wait_any([Some(peer), Some(app)], 0, Interrupt::None, u64::MAX).unwrap();
+        let bits = match wait_any(
+            [Some(peer), Some(app)],
+            0,
+            Interrupt::None,
+            neigh.deadline(),
+        ) {
+            Err(6) => {
+                endpoint.discard();
+                neigh = neighbor::Neighbor::default();
+                continue;
+            }
+            b => b.unwrap(),
+        };
         if bits & CLOSED != 0 {
             exit(1)
         }
         if bits & SECOND != 0 {
-            assert_eq!(recv(app, 0), Ok(1));
+            let _ = recv(app, 0);
             if iface.gateway.is_some() {
                 signal(peer, 2).unwrap()
             }
@@ -64,24 +78,25 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         }
         let event = recv(peer, 0).unwrap();
         let (id, size) = if event == 3 {
-            let mut payload = [0; tempori::socket::MAX];
-            let n = if let Some(gw) = iface.gateway
-                && let Ok((n, (_, port))) = endpoint.outgoing(&mut payload)
-            {
-                ether::ipv4::outgoing(mac, gw, port, &payload[..n], frame(0))
-            } else {
-                0
-            };
+            let n = neigh.tx(&mut endpoint, ether::IP, mac, frame(0));
             (0, n)
         } else {
             assert_eq!(event, 1);
             let (id, len) = link.pop(false).unwrap();
             let data = unsafe { core::slice::from_raw_parts(link.slot(false, id).add(HEAD), len) };
             let prev = iface.gateway;
-            let size = iface.dispatch(data, frame(id), |ip, port, body| {
-                let _ = endpoint.deliver((ip, port), body);
+            if neigh.reply(ether::IP, mac, data) {
+                signal(peer, 2).unwrap()
+            }
+            let size = iface.dispatch(data, frame(id), |ip, port, dst, body| {
+                if endpoint.deliver(dst, (ip, port), body).is_ok() {
+                    neigh.learn(ip, data[6..12].try_into().unwrap())
+                }
             });
             if iface.gateway != prev {
+                if let Some(gw) = iface.gateway {
+                    neigh.learn(ether::GATEWAY, gw)
+                }
                 if mode != 3 {
                     write(b"netd: gateway ARP learned\n");
                 }
@@ -93,7 +108,7 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         if size != 0 {
             replies += 1
         }
-        if test && replies == 113 {
+        if test && replies == 115 {
             assert!(iface.gateway.is_some());
             send(peer, 2).unwrap();
             wait_signal(1, u64::MAX).unwrap();

@@ -11,7 +11,34 @@ pub const MAX: usize = 1472;
 pub const HOST: [u8; 4] = [198, 18, 0, 2];
 #[cfg(not(pi_lab))]
 pub const HOST: [u8; 4] = [10, 0, 2, 2];
-pub const PORT: u16 = 7026;
+pub const PORT: u16 = 7026; // example port, not a binding constraint
+pub fn on_link(local: [u8; 4], dst: [u8; 4]) -> bool {
+    local[0] != 0 && local[..3] == dst[..3] && dst != local && !matches!(dst[3], 0 | 255)
+}
+fn allowed(port: u16) -> bool {
+    !matches!(port, 0 | 67 | 68 | 7007)
+}
+// Spare words in the first half-page, outside the TX payload.
+impl Slot {
+    fn config(&self, offset: usize) -> &AtomicU64 {
+        unsafe { &*self.0.add(1536 + offset * 8).cast() }
+    }
+    fn local(&self) -> [u8; 4] {
+        (self.config(0).load(Acquire) as u32).to_be_bytes()
+    }
+    fn port(&self) -> u16 {
+        self.config(1).load(Acquire) as u16
+    }
+    fn bind(&self, port: u16) -> Result<(), u64> {
+        if !allowed(port) {
+            return Err(8);
+        }
+        self.config(1)
+            .compare_exchange(0, port as u64, AcqRel, Acquire)
+            .map(|_| ())
+            .map_err(|_| 2)
+    }
+}
 pub type Endpoint = ([u8; 4], u16);
 struct Slot(*mut u8);
 impl Slot {
@@ -21,8 +48,8 @@ impl Slot {
     fn byte(&self, i: usize) -> &AtomicU8 {
         unsafe { &*self.0.add(i + 8).cast() }
     }
-    fn put(&mut self, data: &[u8], port: u16) -> Result<usize, u64> {
-        if data.len() > MAX || port == 0 || port == PORT || port == 7007 {
+    fn put(&mut self, data: &[u8], (ip, port): Endpoint) -> Result<usize, u64> {
+        if data.len() > MAX || port == 0 || ip[0] == 0 || ip[0] >= 224 {
             return Err(3);
         }
         if self.state().load(Acquire) != 0 {
@@ -31,8 +58,10 @@ impl Slot {
         for (i, &v) in data.iter().enumerate() {
             self.byte(i).store(v, Relaxed)
         }
-        self.state()
-            .store((port as u64) << 16 | data.len() as u64, Release);
+        self.state().store(
+            ((u32::from_be_bytes(ip) as u64) << 32) | (port as u64) << 16 | data.len() as u64,
+            Release,
+        );
         Ok(data.len())
     }
     fn take(&mut self, out: &mut [u8]) -> Result<(usize, Endpoint), u64> {
@@ -43,19 +72,14 @@ impl Slot {
         let n = (meta & 65535) as usize;
         let port = (meta >> 16) as u16;
         // Never trust a client-supplied size or port, even after SDK validation.
-        let result = if meta >> 32 != 0
-            || n > MAX
-            || n > out.len()
-            || port == 0
-            || port == PORT
-            || port == 7007
-        {
+        let ip = ((meta >> 32) as u32).to_be_bytes();
+        let result = if ip[0] == 0 || ip[0] >= 224 || n > MAX || n > out.len() || port == 0 {
             Err(3)
         } else {
             for (i, b) in out[..n].iter_mut().enumerate() {
                 *b = self.byte(i).load(Relaxed)
             }
-            Ok((n, (HOST, port)))
+            Ok((n, (ip, port)))
         };
         self.state().store(0, Release);
         result
@@ -73,7 +97,7 @@ impl UdpSocket {
     /// Trusted supervisor-selected stack must keep the mapping live through
     /// socket use. Bind once per process; no concurrent unmap or rebind.
     pub unsafe fn bind(stack: Pid, port: u16, deadline: u64) -> Result<Self, u64> {
-        if port != PORT {
+        if !allowed(port) {
             return Err(8);
         }
         let h = Handle::from_token(recv(stack, deadline)?)?;
@@ -81,6 +105,7 @@ impl UdpSocket {
             return Err(8);
         }
         let base = h.map(Access::ReadWrite)?;
+        Slot(base).bind(port)?;
         Ok(Self {
             stack,
             tx: Slot(base),
@@ -89,10 +114,10 @@ impl UdpSocket {
     }
     /// Success means queued, not delivered. 2 busy, 3 invalid, 8 off-link.
     pub fn send_to(&mut self, data: &[u8], to: Endpoint) -> Result<usize, u64> {
-        if to.0 != HOST {
+        if !on_link(self.tx.local(), to.0) {
             return Err(8);
         }
-        let n = self.tx.put(data, to.1)?;
+        let n = self.tx.put(data, to)?;
         // This lane carries only TX-ready. A pending notification also
         // covers a subsequent publication consumed after the first slot.
         match send(self.stack, 1) {
@@ -117,9 +142,12 @@ pub struct Server {
 }
 #[cfg(not(test))]
 impl Server {
-    pub fn grant(app: Pid) -> Result<Self, u64> {
+    pub fn grant(app: Pid, ip: [u8; 4]) -> Result<Self, u64> {
         let page = create(1)?;
         let base = page.map(Access::ReadWrite)?;
+        Slot(base)
+            .config(0)
+            .store(u32::from_be_bytes(ip) as u64, Release);
         page.send_to(app, Access::ReadWrite)?;
         Ok(Self {
             app,
@@ -127,11 +155,27 @@ impl Server {
             rx: Slot(unsafe { base.add(2048) }),
         })
     }
-    pub fn deliver(&mut self, src: Endpoint, data: &[u8]) -> Result<(), u64> {
-        if src.0 != HOST {
+    pub fn configure(&self, ip: [u8; 4]) {
+        self.tx
+            .config(0)
+            .store(u32::from_be_bytes(ip) as u64, Release)
+    }
+    pub fn port(&self) -> Option<u16> {
+        let p = self.tx.port();
+        allowed(p).then_some(p)
+    }
+    pub fn destination(&self) -> Option<[u8; 4]> {
+        let v = self.tx.state().load(Acquire);
+        (v != 0).then_some(((v >> 32) as u32).to_be_bytes())
+    }
+    pub fn discard(&mut self) {
+        self.tx.state().store(0, Release)
+    }
+    pub fn deliver(&mut self, dst: u16, src: Endpoint, data: &[u8]) -> Result<(), u64> {
+        if self.port() != Some(dst) {
             return Err(8);
         }
-        self.rx.put(data, src.1)?;
+        self.rx.put(data, src)?;
         send(self.app, 1).map(|_| ())
     }
     pub fn outgoing(&mut self, out: &mut [u8]) -> Result<(usize, Endpoint), u64> {
@@ -142,18 +186,37 @@ impl Server {
 mod tests {
     use super::*;
     #[test]
+    fn tuple() {
+        let mut p = [0u64; 512];
+        let mut s = Slot(p.as_mut_ptr().cast());
+        for port in [0, 67, 68, 7007] {
+            assert_eq!(s.bind(port), Err(8))
+        }
+        s.bind(49152).unwrap();
+        assert_eq!(s.port(), 49152);
+        assert_eq!(s.bind(42), Err(2));
+        for ip in [[10, 90, 1, 1], [10, 90, 1, 254]] {
+            assert!(on_link([10, 90, 1, 2], ip));
+            s.put(b"pi", (ip, 65535)).unwrap();
+            assert_eq!(s.take(&mut [0; 2]), Ok((2, (ip, 65535))))
+        }
+        for ip in [[10, 90, 2, 1], [10, 90, 1, 255], [10, 90, 1, 2]] {
+            assert!(!on_link([10, 90, 1, 2], ip))
+        }
+    }
+    #[test]
     fn datagrams() {
         let mut page = [0u64; 512];
         let mut slot = Slot(page.as_mut_ptr().cast());
         for n in [0, 1, 1472] {
-            assert_eq!(slot.put(&[7; MAX][..n], 42), Ok(n));
-            assert_eq!(slot.put(b"busy", 42), Err(2));
+            assert_eq!(slot.put(&[7; MAX][..n], (HOST, 42)), Ok(n));
+            assert_eq!(slot.put(b"busy", (HOST, 42)), Err(2));
             let mut out = [0; MAX];
             assert_eq!(slot.take(&mut out), Ok((n, (HOST, 42))));
             assert_eq!(out[..n], [7; MAX][..n]);
         }
-        assert_eq!(slot.put(&[0; 1473], 42), Err(3));
-        slot.put(b"pi", 42).unwrap();
+        assert_eq!(slot.put(&[0; 1473], (HOST, 42)), Err(3));
+        slot.put(b"pi", (HOST, 42)).unwrap();
         assert_eq!(slot.take(&mut [0; 1]), Err(3));
         assert_eq!(slot.take(&mut []), Err(2));
     }

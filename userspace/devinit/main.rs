@@ -234,7 +234,7 @@ pub extern "C" fn _start() -> ! {
     let mut used = 25usize;
     let mut key = [0u64; 4];
     let mut k = 65usize;
-    let mut wifi: Option<(Pid, Pid, Pid)> = None;
+    let mut wifi: Option<(Pid, Pid, Pid, Pid)> = None;
     loop {
         let cmd = bootctl::next().unwrap();
         if cmd >> 63 != 0 {
@@ -257,19 +257,23 @@ pub extern "C" fn _start() -> ! {
                 devices.stop_net();
                 continue;
             }
-            if let Some((w, s, d)) = wifi
-                && (p == w || p == s)
+            if let Some((w, s, d, app)) = wifi
+                && (p == w || p == s || p == app)
             {
                 wifi = None;
-                drain(if p == s { w } else { s });
+                for q in [app, s, w] {
+                    if q != p {
+                        drain(q)
+                    }
+                }
                 if d != 0 {
                     drain(d)
                 }
             }
-            if let Some((w, s, d)) = wifi
+            if let Some((w, s, d, app)) = wifi
                 && p == d
             {
-                wifi = Some((w, s, 0));
+                wifi = Some((w, s, 0, app));
                 write(b"dhcpd exited\n");
             }
             if devices.ec.is_some_and(|(_, pid)| pid == p) {
@@ -335,10 +339,29 @@ pub extern "C" fn _start() -> ! {
                             return Err(e);
                         }
                     };
+                    let app = match (Launch {
+                        cpu: 1,
+                        priority: 12,
+                        policy: Policy::Fifo,
+                        held: true,
+                        peer: Some(s),
+                    })
+                    .spawn(b"/sbin/udpd", 4)
+                    {
+                        Ok(p) => p,
+                        Err(e) => {
+                            drain(pid);
+                            drain(d);
+                            drain(s);
+                            return Err(e);
+                        }
+                    };
                     if let Err(e) = grant(pid, Device::Wifi)
                         .and_then(|_| send(s, pid))
                         .and_then(|_| resume(s))
                         .and_then(|_| send_until(s, d, deadline()))
+                        .and_then(|_| send_until(s, app, deadline()))
+                        .and_then(|_| resume(app))
                         .and_then(|_| resume(d))
                         .and_then(|_| resume(pid).map(|_| ()))
                         .and_then(|_| {
@@ -348,12 +371,13 @@ pub extern "C" fn _start() -> ! {
                             Ok(())
                         })
                     {
+                        drain(app);
                         drain(pid);
                         drain(d);
                         drain(s);
                         return Err(e);
                     }
-                    wifi = Some((pid, s, d));
+                    wifi = Some((pid, s, d, app));
                     Ok(())
                 })();
                 for v in &mut key {

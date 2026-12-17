@@ -28,17 +28,25 @@ fn finish(mut sum: u32) -> u16 {
 
 #[cfg(test)]
 fn echo(mac: Mac, f: &[u8], out: &mut [u8]) -> usize {
-    dispatch(mac, f, out, |_, _, _| {})
+    dispatch(mac, f, out, |_, _, _, _| {})
 }
 
-pub fn outgoing(mac: Mac, gw: Mac, port: u16, data: &[u8], out: &mut [u8]) -> usize {
+pub fn outgoing(
+    mac: Mac,
+    gw: Mac,
+    (local, src): ([u8; 4], u16),
+    (remote, port): ([u8; 4], u16),
+    data: &[u8],
+    out: &mut [u8],
+) -> usize {
     let Some(body) = out.get_mut(34..) else {
         return 0;
     };
     let Some(n) = udp::encode(
-        super::GATEWAY,
+        local,
+        remote,
         udp::Datagram {
-            src: 7026,
+            src,
             dst: port,
             payload: data,
         },
@@ -56,8 +64,8 @@ pub fn outgoing(mac: Mac, gw: Mac, port: u16, data: &[u8], out: &mut [u8]) -> us
     let len = ((20 + n) as u16).to_be_bytes();
     let ip = &mut out[14..34];
     ip[..12].copy_from_slice(&[0x45, 0, len[0], len[1], 0, 0, 0x40, 0, 64, 17, 0, 0]);
-    ip[12..16].copy_from_slice(&IP);
-    ip[16..20].copy_from_slice(&super::GATEWAY);
+    ip[12..16].copy_from_slice(&local);
+    ip[16..20].copy_from_slice(&remote);
     let c = checksum(ip);
     ip[10..12].copy_from_slice(&c.to_be_bytes());
     out[end..end.max(60)].fill(0);
@@ -68,7 +76,7 @@ pub(super) fn dispatch(
     mac: Mac,
     f: &[u8],
     out: &mut [u8],
-    deliver: impl FnMut([u8; 4], u16, &[u8]),
+    deliver: impl FnMut([u8; 4], u16, u16, &[u8]),
 ) -> usize {
     local(IP, mac, f, out, deliver)
 }
@@ -77,7 +85,7 @@ pub(crate) fn local(
     mac: Mac,
     f: &[u8],
     out: &mut [u8],
-    mut deliver: impl FnMut([u8; 4], u16, &[u8]),
+    mut deliver: impl FnMut([u8; 4], u16, u16, &[u8]),
 ) -> usize {
     if !(42..=1514).contains(&f.len()) || f[..6] != mac {
         return 0;
@@ -106,15 +114,14 @@ pub(crate) fn local(
     }
     let msg = &f[34..end];
     if h[9] == 17 {
-        if ip != IP {
-            return 0;
-        }
         let addr = [h[12], h[13], h[14], h[15]];
-        let Some(req) = udp::parse(addr, msg) else {
+        let Some(req) = udp::parse(ip, addr, msg) else {
             return 0;
         };
-        if req.dst == 7026 {
-            deliver(addr, req.src, req.payload);
+        if req.dst != udp::ECHO {
+            if req.src != 0 {
+                deliver(addr, req.src, req.dst, req.payload);
+            }
             return 0;
         }
         if req.dst != udp::ECHO || req.src == 0 || req.src == udp::ECHO {
@@ -125,7 +132,7 @@ pub(crate) fn local(
             dst: req.src,
             payload: req.payload,
         };
-        if udp::encode(addr, reply, &mut out[34..end]).is_none() {
+        if udp::encode(ip, addr, reply, &mut out[34..end]).is_none() {
             return 0;
         }
     } else {
