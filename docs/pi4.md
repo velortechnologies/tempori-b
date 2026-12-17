@@ -144,3 +144,33 @@ masked on delivery. Combined transfers use TXW then read START and DONE;
 the SDK retains its 6/7 byte limits. Recovery releases SDA/SCL, uses at
 most nine open-drain clocks and fails on held SCL. Physical checks cover
 normal sampling and restart, not stuck lines or waveform timing.
+
+## GENET v5 lab profile (Pi 4 only)
+
+Build the same devfs image as above; start net in bsh launches genetd,
+netd and udpd. Startup acknowledgement is asynchronous. Wait for PHY,
+DMA, first RX, gateway ARP and IRQ wake on UART. No DHCP or routing.
+The lab peer is selected by unicast MAC, not authenticated. Only for a
+trusted bench. Set up an isolated Linux test peer **before** start net:
+
+    ip netns add birdtest4
+    ip link add link "$LAB_NIC" name birdpeer0 address 02:54:42:04:00:02 type macvlan mode bridge
+    ip link set birdpeer0 netns birdtest4
+    ip -n birdtest4 addr add 198.18.0.2/24 dev birdpeer0
+    ip -n birdtest4 link set birdpeer0 up
+    ip -n birdtest4 neigh replace 198.18.0.15 lladdr 02:54:42:04:00:0f dev birdpeer0 nud permanent
+    # after start net:
+    ip netns exec birdtest4 python3 scripts/pi4-peer.py
+    # only if you created this namespace:
+    ip netns del birdtest4
+
+Check ping loss summaries, not only exit status. Check gpiotest and imu
+during traffic. Port 7007 echoes in netd; 7026 uses the application SDK.
+Pi ARM GIC INTID 189 (SPI 157). External PHY 1, rgmii-rxid, full duplex.
+Kernel owns bounded DMA ring programming, cache maintenance and copies:
+16 x 2048 per direction, 64 KiB pinned static storage, one TX slot kept
+free. The EL0 driver owns PHY setup, service and queue exchange with netd.
+The device cannot be re-granted for DMA after failure until reboot.
+No hot reset, unplug recovery, throughput or RT guarantees. This is not
+the QEMU zero-copy transport. Frames up to 1514 use a separate checked
+two-page private copy; normal syscall payloads remain capped at 256.

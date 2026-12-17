@@ -28,10 +28,56 @@ fn drain(p: Pid) {
 }
 #[derive(Default)]
 struct Registry {
+    net: Option<[Pid; 3]>,
     gpio: Option<Pid>,
     bus: Option<(u8, Pid)>,
 }
 impl Registry {
+    fn start_net(&mut self) -> Result<(), u64> {
+        if self.net.is_some() {
+            return Err(2);
+        }
+        let stack = launch(1, b"/sbin/netd", 0)?;
+        let mut ids = [stack, 0, 0];
+        let result = (|| {
+            for (j, path, cpu) in [
+                (1, b"/sbin/genetd".as_slice(), 2),
+                (2, b"/sbin/udpd".as_slice(), 1),
+            ] {
+                ids[j] = Launch {
+                    cpu,
+                    priority: 12,
+                    policy: Policy::Fifo,
+                    held: true,
+                    peer: Some(stack),
+                }
+                .spawn(path, 0)?;
+            }
+            grant(ids[1], Device::Genet)?;
+            send(stack, ids[1])?;
+            resume(stack)?;
+            send_until(stack, ids[2], deadline())?;
+            resume(ids[2])?;
+            resume(ids[1])?;
+            Ok(())
+        })();
+        if result.is_err() {
+            for p in ids.into_iter().rev().filter(|p| *p != 0) {
+                drain(p)
+            }
+        } else {
+            self.net = Some(ids)
+        }
+        result
+    }
+    fn stop_net(&mut self) {
+        if let Some([s, n, a]) = self.net.take() {
+            drain(a);
+            drain(s);
+            drain(n)
+        }
+    }
+
     fn stop(&mut self) {
         if let Some((_, p)) = self.bus.take() {
             drain(p)
@@ -120,6 +166,24 @@ pub extern "C" fn _start() -> ! {
         let cmd = bootctl::next().unwrap();
         if cmd >> 63 != 0 {
             let p = cmd & !(1 << 63);
+            if devices.net.is_some_and(|group| group.contains(&p)) {
+                let [s, n, _] = devices.net.unwrap();
+                write(if p == s {
+                    b"netd exited\n"
+                } else if p == n {
+                    b"genetd exited\n"
+                } else {
+                    b"udpd exited\n"
+                });
+                let code = wait(p, deadline()).unwrap_or(u64::MAX);
+                let mut msg = *b"exit 0x0000000000000000\n";
+                for j in 0..16 {
+                    msg[22 - j] = b"0123456789abcdef"[((code >> (4 * j)) & 15) as usize]
+                }
+                write(&msg);
+                devices.stop_net();
+                continue;
+            }
             if devices.gpio == Some(p) {
                 devices.gpio = None;
             }
@@ -135,6 +199,7 @@ pub extern "C" fn _start() -> ! {
                 .and_then(|_| devices.start(0))
                 .err()
                 .unwrap_or(0),
+            43 => devices.start_net().err().unwrap_or(0),
             40 => {
                 devices.bus.map_or(0, |(id, _)| 256 + id as u64)
                     | if devices.gpio.is_some() { 512 } else { 0 }
@@ -146,6 +211,7 @@ pub extern "C" fn _start() -> ! {
                 devices.start((cmd - 60) as u8).err().unwrap_or(0)
             }
             255 => {
+                devices.stop_net();
                 devices.stop();
                 if let Some(p) = devices.gpio.take() {
                     drain(p)

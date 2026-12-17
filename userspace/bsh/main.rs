@@ -86,6 +86,14 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         }
         return;
     }
+    if cmd == b"start" && words.clone().eq([b"net".as_slice()]) && cfg!(pi_lab) {
+        write(if tempori::bootctl::request(43) == 0 {
+            b"starting\r\n"
+        } else {
+            b"net: failed\r\n"
+        });
+        return;
+    }
     if cmd == b"gpiotest" && words.clone().next().is_none() {
         if tempori::bootctl::request(42) != 0 {
             write(b"gpio: unavailable\r\n")

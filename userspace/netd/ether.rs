@@ -3,8 +3,16 @@
 pub mod ipv4;
 pub type Mac = [u8; 6];
 pub type Ip = [u8; 4];
+#[cfg(pi_lab)]
+pub const IP: Ip = [198, 18, 0, 15];
+#[cfg(not(pi_lab))]
 pub const IP: Ip = [10, 0, 2, 15];
+#[cfg(pi_lab)]
+pub const GATEWAY: Ip = [198, 18, 0, 2];
+#[cfg(not(pi_lab))]
 pub const GATEWAY: Ip = [10, 0, 2, 2];
+#[cfg(pi_lab)]
+pub const LAB_PEER: Mac = [2, 0x54, 0x42, 4, 0, 2];
 const BCAST: Mac = [255; 6];
 fn valid(m: Mac) -> bool {
     m[0] & 1 == 0 && m != [0; 6]
@@ -31,7 +39,11 @@ fn encode(out: &mut [u8], mac: Mac, peer: Mac, ip: Ip, op: u8) -> usize {
 }
 impl Interface {
     pub fn request(&self, out: &mut [u8]) -> usize {
-        encode(out, self.mac, BCAST, GATEWAY, 1)
+        #[cfg(pi_lab)]
+        let dst = LAB_PEER;
+        #[cfg(not(pi_lab))]
+        let dst = BCAST;
+        encode(out, self.mac, dst, GATEWAY, 1)
     }
     #[cfg(test)]
     pub fn input(&mut self, f: &[u8], out: &mut [u8]) -> usize {
@@ -43,6 +55,10 @@ impl Interface {
         out: &mut [u8],
         deliver: impl FnMut(Ip, u16, &[u8]),
     ) -> usize {
+        #[cfg(pi_lab)]
+        if f.get(6..12) != Some(LAB_PEER.as_slice()) || f.get(..6) != Some(self.mac.as_slice()) {
+            return 0;
+        }
         if f.get(12..14) == Some(&[8, 0]) {
             return ipv4::dispatch(self.mac, f, out, deliver);
         }

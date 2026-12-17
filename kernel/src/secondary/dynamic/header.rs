@@ -1,7 +1,8 @@
 //! Pi 4 header. Mediate shared GPIO words; neither owner gets a whole MMIO page.
 use super::*;
+mod genet;
 pub(crate) static ENABLE: A = A::new(0);
-static OWN: [A; 2] = [const { A::new(NONE) }; 2];
+static OWN: [A; 3] = [const { A::new(NONE) }; 3];
 const GPIO: usize = 0xfe20_0000;
 const BSC: usize = 0xfe80_4000;
 fn read(a: usize) -> u32 {
@@ -39,7 +40,9 @@ pub(super) fn cleanup(i: usize) {
         }
         #[cfg(board = "rpi4")]
         lines::disarm(k);
-        if k == 0 {
+        if k == 2 {
+            genet::stop()
+        } else if k == 0 {
             edge(0);
             for p in [17, 27] {
                 mode(p, 0);
@@ -70,7 +73,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             || stopping(j)
             || shm::closed(a)
             || DIR[j].held.load(Acquire) == 0
-            || b > 1
+            || b > 2
         {
             return Err(3);
         }
@@ -81,6 +84,12 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             .compare_exchange(NONE, a, AcqRel, Acquire)
             .map_err(|_| 2u64)?;
         return Ok(0);
+    }
+    if op == 130 {
+        if OWN[2].load(Acquire) != DIR[i].pid.load(Acquire) {
+            return Err(8);
+        }
+        return genet::call(i, a, b, c);
     }
     if OWN[(op - 127) as usize].load(Acquire) != DIR[i].pid.load(Acquire) {
         return Err(8);
@@ -147,8 +156,8 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
 pub(crate) mod lines {
     use super::*;
     const D: usize = 0xff841000;
-    const IDS: [usize; 2] = [145, 149];
-    static READY: [A; 2] = [const { A::new(0) }; 2];
+    const IDS: [usize; 3] = [145, 149, 189];
+    static READY: [A; 3] = [const { A::new(0) }; 3];
     fn bit(k: usize, reg: usize) {
         let id = IDS[k];
         write(D + reg + 4 * (id / 32), 1 << (id % 32))
@@ -177,7 +186,7 @@ pub(crate) mod lines {
         true
     }
     pub(crate) fn allowed(i: usize, line: u64) -> bool {
-        matches!(line, 3 | 4)
+        matches!(line, 3..=5)
             && leader(i)
             && OWN[line as usize - 3].load(Acquire) == DIR[i].pid.load(Acquire)
     }

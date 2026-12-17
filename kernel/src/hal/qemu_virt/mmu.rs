@@ -229,6 +229,11 @@ pub unsafe fn init_identity_el1() {
     l2_m[uart_ix] = pte_l2_block(uart_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
     #[cfg(board = "rpi4")]
     {
+        #[cfg(feature = "smp")]
+        {
+            l2_m[(0xfd40_0000u64 >> 21) as usize & 511] =
+                pte_l2_block(0xfd40_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        }
         l2_m[(0xfe80_0000u64 >> 21) as usize & 511] =
             pte_l2_block(0xfe80_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
     }

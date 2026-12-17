@@ -10,6 +10,7 @@ use super::{
 pub enum Device {
     Gpio = 0,
     I2c1 = 1,
+    Genet = 2,
 }
 pub fn grant(pid: Pid, d: Device) -> Result<(), u64> {
     invoke(126, pid, d as u64, 0).map(|_| ())
@@ -151,5 +152,27 @@ pub mod controller {
             }
         }
         super::super::exit(0)
+    }
+}
+/// BCM2711 GENET v5: private DMA buffers, no caller-supplied bus addresses.
+pub mod genet {
+    use super::invoke;
+    pub fn read(o: u64) -> Result<u64, u64> {
+        invoke(130, 0, o, 0)
+    }
+    pub fn write(o: u64, v: u64) -> Result<u64, u64> {
+        invoke(130, 1, o, v)
+    }
+    pub fn setup() -> Result<u64, u64> {
+        invoke(130, 2, 0, 0)
+    }
+    pub fn arm() -> Result<u64, u64> {
+        invoke(130, 3, 0, 0)
+    }
+    pub fn receive(frame: &mut [u8; 1514]) -> Result<usize, u64> {
+        invoke(130, 4, frame.as_mut_ptr() as u64, 0).map(|n| n as usize)
+    }
+    pub fn send(frame: &[u8]) -> Result<u64, u64> {
+        invoke(130, 5, frame.as_ptr() as u64, frame.len() as u64)
     }
 }

@@ -92,7 +92,21 @@ impl Slot {
     // All callers pass valid kernel buffers of at most 256 bytes. Validate
     // both leaves before copying even the first byte. No heap aliases.
     pub(super) fn transfer(self, addr: u64, buf: *mut u8, len: usize, write: bool) -> Option<()> {
-        if len > 256
+        if len > 256 {
+            return None;
+        }
+        unsafe { self.copy_private(addr, buf, len, write) }
+    }
+    // SAFETY: buf covers len bytes of private kernel memory for the direction.
+    // Validate both private pages before copying; never walk more than two.
+    pub(super) unsafe fn copy_private(
+        self,
+        addr: u64,
+        buf: *mut u8,
+        len: usize,
+        write: bool,
+    ) -> Option<()> {
+        if len > PAGE
             || addr < BASE
             || addr >= kernel::STACK_TOP
             || addr.checked_add(len as u64)? > kernel::STACK_TOP

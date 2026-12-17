@@ -514,6 +514,13 @@ mod jobs {
             root: ROOTS[i].load(Acquire),
         }
     }
+    #[cfg(board = "rpi4")]
+    pub fn frame_io(i: usize, addr: u64, data: &mut [u8], out: bool) -> Option<()> {
+        if data.len() > 1514 {
+            return None;
+        }
+        unsafe { job_slot(i).copy_private(addr, data.as_mut_ptr(), data.len(), out) }
+    }
     pub fn job_input(i: usize, addr: u64, len: u64, p: &mut kernel::mail::Packet) -> bool {
         if len <= 256
             && let Some(src) = heap_buffer(i, addr, len as usize)

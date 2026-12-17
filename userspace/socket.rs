@@ -7,6 +7,9 @@ use super::{
 };
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::*};
 pub const MAX: usize = 1472;
+#[cfg(pi_lab)]
+pub const HOST: [u8; 4] = [198, 18, 0, 2];
+#[cfg(not(pi_lab))]
 pub const HOST: [u8; 4] = [10, 0, 2, 2];
 pub const PORT: u16 = 7026;
 pub type Endpoint = ([u8; 4], u16);

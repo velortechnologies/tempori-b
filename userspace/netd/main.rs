@@ -29,6 +29,7 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     }
     let mut endpoint = tempori::socket::Server::grant(app).unwrap();
     let pool = Handle::from_token(recv(peer, u64::MAX).unwrap()).unwrap();
+    #[cfg(not(pi_lab))]
     assert!(Transport::bind(pool, pool).err() == Some(8));
     let p = pool.map(Access::ReadWrite).unwrap();
     let link = unsafe { Link::new(p) };

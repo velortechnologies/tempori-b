@@ -838,7 +838,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         }
         82 => Ok(sched::cpu_id() as u64),
         #[cfg(board = "rpi4")]
-        126..=128 => header::call(i, op, a, b, c),
+        126..=128 | 130 => header::call(i, op, a, b, c),
         // PID0 may connect a live, unbound client to one live server.
         129 if i == 0 && j != 0 && index(b) != 0 && j != index(b) => {
             let _guard = transaction();

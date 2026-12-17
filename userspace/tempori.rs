@@ -336,6 +336,7 @@ pub mod dynamic {
         Uart = 2,
         Gpio = 3,
         I2c = 4,
+        Genet = 5,
     }
     pub fn wait_any(
         peers: [Option<Pid>; 2],
