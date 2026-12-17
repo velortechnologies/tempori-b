@@ -2,6 +2,7 @@
 //! USB host protocol logic shared by `usbd` and host tests. No MMIO, no SVC.
 
 pub mod bot;
+pub mod descriptor;
 pub mod hc;
 pub mod hub;
 pub mod vfs_names;

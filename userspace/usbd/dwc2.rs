@@ -7,15 +7,18 @@
 //! (`PA | 0xC000_0000`). Success ends with `usbd: bot sector0 OK` only when
 //! `TEMPORI-USB-SECTOR0` matches.
 
+use crate::enumerate::{self, CONFIG_BUF_LEN};
+use crate::log::{write_dec, write_hex8, write_msd};
 use tempori::driver::UsbHost;
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
-use tempori_usb::bot::{sector0_matches, Cbw, Csw, SECTOR_SIZE};
-use tempori_usb::hc::{
-    Completion, DeviceAddress, Endpoint, HostController, PortId, SetupPacket, TransferStatus,
-    DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE,
-};
 use tempori::write;
+use tempori_usb::bot::{Cbw, Csw, SECTOR_SIZE, sector0_matches};
+use tempori_usb::descriptor::{self, MsdInterface};
+use tempori_usb::hc::{
+    Completion, DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE, DeviceAddress, Endpoint, HostController,
+    PortId, SetupPacket, TransferStatus,
+};
 
 /// BCM2835/2836/2837 (and Zero 2 W / QEMU raspi3*) USB DWC2 register base.
 pub const MMIO_BASE: usize = 0x3f98_0000;
@@ -89,12 +92,8 @@ const PID_SETUP: u32 = 3;
 const CH_CTRL: u8 = 0;
 const CH_BULK: u8 = 1;
 
-/// QEMU `usb-storage` on `usb-bus.0` (high-speed): EP1 IN + EP2 OUT.
-const QEMU_MSC_CONFIG: u16 = 1;
-const QEMU_MSC_EP_OUT: u8 = 2;
-const QEMU_MSC_EP_IN: u8 = 1;
-const QEMU_MSC_MPS: u16 = 512;
-const EP0_MPS_HS: u16 = 64;
+/// Full-speed EP0 packet size, valid for the first 8-byte GET_DESCRIPTOR at address 0.
+const EP0_MPS_INITIAL: u16 = 8;
 const REQ_SET_ADDRESS: u8 = 5;
 const REQ_SET_CONFIGURATION: u8 = 9;
 
@@ -102,8 +101,8 @@ const REQ_SET_CONFIGURATION: u8 = 9;
 mod pool {
     pub const SETUP_OFF: usize = 0x00;
     pub const DATA_OFF: usize = 0x40;
-    pub const CBW_OFF: usize = 0x200;
-    pub const CSW_OFF: usize = 0x240;
+    pub const CBW_OFF: usize = 0x300;
+    pub const CSW_OFF: usize = 0x340;
     pub const SECTOR_OFF: usize = 0x400;
     pub const PAGE_LEN: usize = 0x1000;
 }
@@ -119,6 +118,8 @@ pub struct Dwc2 {
     bulk_out_pid: u32,
     bulk_in_pid: u32,
     configured: bool,
+    /// Bulk-Only interface parsed from the configuration descriptor.
+    msd: Option<MsdInterface>,
 }
 
 impl Dwc2 {
@@ -139,10 +140,11 @@ impl Dwc2 {
             host,
             pool_va,
             dev_addr: 0,
-            ep0_mps: EP0_MPS_HS,
+            ep0_mps: EP0_MPS_INITIAL,
             bulk_out_pid: PID_DATA0,
             bulk_in_pid: PID_DATA0,
             configured: false,
+            msd: None,
         };
 
         hc.core_init()?;
@@ -151,10 +153,22 @@ impl Dwc2 {
         hc.port_reset(PortId(1))?;
         write(b"usbd: dwc2 port enabled\n");
 
+        hc.ep0_mps = enumerate::read_ep0_max_packet(&mut hc, DeviceAddress(0))?;
         hc.set_address(1)?;
         write(b"usbd: dwc2 addressed\n");
 
-        hc.set_configuration(QEMU_MSC_CONFIG)?;
+        let device = enumerate::read_device(&mut hc, DeviceAddress(1))?;
+        let mut config = [0u8; CONFIG_BUF_LEN];
+        let len = enumerate::read_config(&mut hc, DeviceAddress(1), &mut config)?;
+        let msd = descriptor::find_msd_bot(&config[..len]).map_err(|_| {
+            write(b"usbd: dwc2 no Bulk-Only interface class=0x");
+            write_hex8(device.class as u32);
+            write(b"\n");
+            6u64
+        })?;
+        write_msd(&msd);
+        hc.set_configuration(msd.config_value as u16)?;
+        hc.msd = Some(msd);
         hc.configured = true;
         hc.bulk_out_pid = PID_DATA0;
         hc.bulk_in_pid = PID_DATA0;
@@ -276,11 +290,8 @@ impl Dwc2 {
         Ok(())
     }
 
-    fn bot_command(
-        &mut self,
-        cbw: &Cbw,
-        data: Option<(&mut [u8], bool)>,
-    ) -> Result<Csw, u64> {
+    fn bot_command(&mut self, cbw: &Cbw, data: Option<(&mut [u8], bool)>) -> Result<Csw, u64> {
+        let msd = self.msd.ok_or(8u64)?;
         let cbw_bytes = cbw.encode();
         unsafe {
             core::ptr::write_bytes(self.pool_va, 0, pool::PAGE_LEN);
@@ -293,12 +304,12 @@ impl Dwc2 {
 
         let ep_out = Endpoint {
             addr: DeviceAddress(self.dev_addr),
-            number: QEMU_MSC_EP_OUT,
+            number: msd.bulk_out.number,
             dir_in: false,
         };
         let ep_in = Endpoint {
             addr: DeviceAddress(self.dev_addr),
-            number: QEMU_MSC_EP_IN,
+            number: msd.bulk_in.number,
             dir_in: true,
         };
 
@@ -306,7 +317,7 @@ impl Dwc2 {
         self.channel_xfer(
             CH_BULK,
             ep_out,
-            QEMU_MSC_MPS,
+            msd.bulk_out.max_packet,
             HCCHAR_EPTYPE_BULK,
             false,
             self.bulk_out_pid,
@@ -324,7 +335,7 @@ impl Dwc2 {
                 self.channel_xfer(
                     CH_BULK,
                     ep_in,
-                    QEMU_MSC_MPS,
+                    msd.bulk_in.max_packet,
                     HCCHAR_EPTYPE_BULK,
                     true,
                     self.bulk_in_pid,
@@ -350,7 +361,7 @@ impl Dwc2 {
                 self.channel_xfer(
                     CH_BULK,
                     ep_out,
-                    QEMU_MSC_MPS,
+                    msd.bulk_out.max_packet,
                     HCCHAR_EPTYPE_BULK,
                     false,
                     self.bulk_out_pid,
@@ -364,7 +375,7 @@ impl Dwc2 {
         self.channel_xfer(
             CH_BULK,
             ep_in,
-            QEMU_MSC_MPS,
+            msd.bulk_in.max_packet,
             HCCHAR_EPTYPE_BULK,
             true,
             self.bulk_in_pid,
@@ -420,10 +431,7 @@ impl Dwc2 {
 
         self.wr(base + HCINT, HCINT_ALL)?;
         self.wr(base + HCINTMSK, HCINT_CHH | HCINT_XFRC)?;
-        self.wr(
-            base + HCTSIZ,
-            (len as u32) | (pktcnt << 19) | (pid << 29),
-        )?;
+        self.wr(base + HCTSIZ, (len as u32) | (pktcnt << 19) | (pid << 29))?;
         self.wr(base + HCDMA, bus)?;
 
         // Arm channel.
@@ -662,10 +670,11 @@ impl HostController for Dwc2 {
         if len == 0 || len > 1024 {
             return Err(3);
         }
+        let mps = self.msd.ok_or(8u64)?.bulk_in.max_packet;
         let actual = self.channel_xfer(
             CH_BULK,
             ep,
-            QEMU_MSC_MPS,
+            mps,
             HCCHAR_EPTYPE_BULK,
             true,
             self.bulk_in_pid,
@@ -694,10 +703,11 @@ impl HostController for Dwc2 {
         unsafe {
             core::ptr::copy_nonoverlapping(buf.as_ptr(), self.pool_va.add(pool::SECTOR_OFF), len);
         }
+        let mps = self.msd.ok_or(8u64)?.bulk_out.max_packet;
         let actual = self.channel_xfer(
             CH_BULK,
             ep,
-            QEMU_MSC_MPS,
+            mps,
             HCCHAR_EPTYPE_BULK,
             false,
             self.bulk_out_pid,
@@ -750,28 +760,4 @@ fn toggle_pid(pid: u32) -> u32 {
     } else {
         PID_DATA0
     }
-}
-
-fn write_hex8(v: u32) {
-    let mut buf = [0u8; 8];
-    for i in 0..8 {
-        let n = ((v >> (28 - i * 4)) & 0xf) as u8;
-        buf[i] = if n < 10 { b'0' + n } else { b'a' + n - 10 };
-    }
-    write(&buf);
-}
-
-fn write_dec(mut v: u32) {
-    if v == 0 {
-        write(b"0");
-        return;
-    }
-    let mut buf = [0u8; 10];
-    let mut i = 10;
-    while v != 0 {
-        i -= 1;
-        buf[i] = b'0' + (v % 10) as u8;
-        v /= 10;
-    }
-    write(&buf[i..]);
 }

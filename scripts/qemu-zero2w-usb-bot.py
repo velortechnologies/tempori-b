@@ -6,6 +6,7 @@ Same build/pack path as ``qemu-zero2w-usb-el0.py``, with ``usb-storage`` on
 
   - ``usbd: UsbHost bound backend=Dwc2``
   - ``usbd: Dwc2 GSNPSID mediated OK``
+  - ``usbd: msd if=0 in=0x81 out=0x02``  (endpoints parsed from the descriptors)
   - ``usbd: bot sector0 OK``  (never faked — SECTOR0_MARK must match)
 
 Env: ``QEMU_AARCH64``, ``ZERO2W_USB_BOT_TIMEOUT`` (default 90).
@@ -35,6 +36,7 @@ NEEDLES = (
     b"usbinit: supervisor online",
     b"usbd: UsbHost bound backend=Dwc2",
     b"usbd: Dwc2 GSNPSID mediated OK",
+    b"usbd: msd if=0 in=0x81 out=0x02",
     b"usbd: bot sector0 OK",
 )
 

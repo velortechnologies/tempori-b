@@ -83,6 +83,7 @@ pub mod trb_type {
     pub const DISABLE_SLOT: u32 = 10;
     pub const ADDRESS_DEVICE: u32 = 11;
     pub const CONFIGURE_ENDPOINT: u32 = 12;
+    pub const EVALUATE_CONTEXT: u32 = 13;
     pub const NO_OP_CMD: u32 = 23;
     pub const TRANSFER_EVENT: u32 = 32;
     pub const COMMAND_COMPLETION: u32 = 33;
@@ -178,6 +179,20 @@ impl Trb {
         t.d0 = input_ctx as u32;
         t.d1 = (input_ctx >> 32) as u32;
         let mut ctrl = trb_type::CONFIGURE_ENDPOINT << 10;
+        if cycle {
+            ctrl |= 1;
+        }
+        ctrl |= (slot_id as u32) << 24;
+        t.d3 = ctrl;
+        t
+    }
+
+    /// Evaluate Context; `input_ctx` must be a 16-byte aligned bus address.
+    pub fn evaluate_context(input_ctx: u64, slot_id: u8, cycle: bool) -> Self {
+        let mut t = Self::zero();
+        t.d0 = input_ctx as u32;
+        t.d1 = (input_ctx >> 32) as u32;
+        let mut ctrl = trb_type::EVALUATE_CONTEXT << 10;
         if cycle {
             ctrl |= 1;
         }
@@ -459,6 +474,16 @@ mod test {
         assert_eq!(dci(0, false), 1);
         assert_eq!(dci(2, false), 4); // EP2 OUT (QEMU MSD)
         assert_eq!(dci(1, true), 3); // EP1 IN (QEMU MSD)
+    }
+
+    #[test]
+    fn evaluate_context_trb() {
+        let t = Trb::evaluate_context(0x1_2345_6780, 3, true);
+
+        assert_eq!(t.trb_type(), trb_type::EVALUATE_CONTEXT);
+        assert_eq!((t.d0, t.d1), (0x2345_6780, 1));
+        assert_eq!(t.slot_id(), 3);
+        assert!(t.cycle());
     }
 
     #[test]

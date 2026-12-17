@@ -2,6 +2,7 @@
 """Guest probe: ``USB_XHCI=1 ./run smp=2 user=usb`` → BOT READ(10) LBA0.
 
 Expects serial lines from usbd after xHCI enum + MSC BOT:
+  - ``usbd: msd if=0 in=0x81 out=0x02`` (endpoints parsed from the descriptors)
   - ``usbd: bot sector0 OK``
   - ``usbd: vfs published`` (path stub after BOT)
 
@@ -66,7 +67,11 @@ def main() -> int:
     )
     assert proc.stdout is not None
 
-    needles = (b"usbd: bot sector0 OK", b"usbd: vfs published")
+    needles = (
+        b"usbd: msd if=0 in=0x81 out=0x02",
+        b"usbd: bot sector0 OK",
+        b"usbd: vfs published",
+    )
     try:
         found, captured = stream_until(proc, list(needles), timeout)
     finally:
