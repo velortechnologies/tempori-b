@@ -149,11 +149,28 @@ impl PortStatus {
     }
 }
 
+/// Builds the xHCI Slot Context route string for a hub port path (xHCI §8.9).
+///
+/// `path` lists hub port numbers from the root hub downward, excluding the root port. Returns
+/// [`None`] for a depth above 5 or a port outside `1..=15`.
+pub fn route_string(path: &[u8]) -> Option<u32> {
+    if path.len() > 5 {
+        return None;
+    }
+    path.iter()
+        .enumerate()
+        .try_fold(0u32, |acc, (tier, &port)| {
+            (1..=15)
+                .contains(&port)
+                .then(|| acc | (u32::from(port) << (4 * tier)))
+        })
+}
+
 #[cfg(test)]
 mod test {
     use super::{
         CLASS_HUB, DESCRIPTOR_TYPE_HUB, HubDescriptor, HubRequest, PortFeature, PortStatus,
-        port_change, port_status,
+        port_change, port_status, route_string,
     };
 
     #[test]
@@ -191,5 +208,20 @@ mod test {
         assert_eq!(PortFeature::Power as u16, 8);
         assert_eq!(PortFeature::CConnection as u16, 16);
         assert_eq!(HubRequest::GetStatus as u8, 0);
+    }
+
+    #[test]
+    fn route_string_nibbles_per_tier() {
+        assert_eq!(route_string(&[]), Some(0));
+        assert_eq!(route_string(&[1]), Some(0x1));
+        assert_eq!(route_string(&[3, 2]), Some(0x23));
+        assert_eq!(route_string(&[1, 2, 3, 4, 5]), Some(0x54321));
+    }
+
+    #[test]
+    fn route_string_rejects_bad_path() {
+        assert_eq!(route_string(&[0]), None);
+        assert_eq!(route_string(&[16]), None);
+        assert_eq!(route_string(&[1, 1, 1, 1, 1, 1]), None);
     }
 }

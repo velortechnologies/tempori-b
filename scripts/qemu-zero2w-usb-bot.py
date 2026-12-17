@@ -115,6 +115,7 @@ def main() -> int:
             str(img),
             "-device",
             f"loader,file={blob},addr={ZERO_INITRD_LOAD:#x},force-raw=on",
+            # Direct attach only: DWC2 split transactions (hub BOT) are out of scope.
             *zero2w_usb_device_args(image, hub=False, readonly=True),
         ]
         proc = subprocess.Popen(

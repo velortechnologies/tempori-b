@@ -17,7 +17,7 @@ use tempori_usb::hc::{
     DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE,
 };
 use tempori_usb::hub::{
-    HubDescriptor, HubRequest, PortFeature, PortStatus, CLASS_HUB, DESCRIPTOR_TYPE_HUB,
+    HubDescriptor, HubRequest, PortFeature, PortStatus, CLASS_HUB, DESCRIPTOR_TYPE_HUB, route_string,
 };
 use tempori_usb::xhci::{
     cap, context_size_64, crcr, dci, doorbell_offset, ep_type, max_ports, max_scratchpads,
@@ -359,7 +359,7 @@ impl Xhci {
             pool::DEV_CTX2_OFF,
             pool::EP0_RING2_OFF,
             self.root_port,
-            hub_port as u32,
+            route_string(&[hub_port]).ok_or(3u64)?,
             child_speed,
             false,
             0,
