@@ -224,6 +224,11 @@ test-usb:
 test-usb-e2e:
     python3 scripts/qemu-usb-e2e.py
 
+# Guest xHCI ops bring-up: USB_XHCI=1 ./run smp=2 user=usb → usbd caps + run banners.
+# Env: QEMU_USB_XHCI_TIMEOUT (default 45), STRICT_QEMU=1, QEMU_AARCH64.
+test-usb-xhci-ops:
+    python3 scripts/qemu-usb-xhci-ops.py
+
 # Build RTOS_BOARD=rpi-zero2w → target/zero2w-kernel.img and boot on QEMU raspi3ap.
 boot-zero2w:
     python3 scripts/qemu-zero2w-boot.py run

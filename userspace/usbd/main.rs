@@ -8,31 +8,29 @@
 //! resume(usbd_pid)?;
 //! ```
 //!
-//! Requires the Driver SDK profile (`user=drivers` / `ENABLE=1`). With the
-//! lease, this process creates a private DMA pool and binds:
-//!
-//! ```ignore
-//! let pool = shm::create(USB_POOL_PAGES)?;
-//! let host = UsbHost::bind(pool)?; // XhciPci on qemu_virt; Dwc2 when selected
-//! ```
-//!
-//! Without a grant, `UsbHost::bind` returns 8 and we keep the DWC2 HC stub.
+//! `./run smp=2 user=usb` boots [`usbinit`](../usbinit/main.rs), which grants
+//! `Device::Usb0` and resumes this process. With `USB_XHCI=1`, qemu-xhci BAR0
+//! is live after bind; usbd programs DCBAAP/CRCR/ERST and sets Run/Stop.
 #![no_std]
 #![no_main]
 
 mod dwc2;
+mod xhci;
 
 use dwc2::{Dwc2, MMIO_BASE};
 use tempori::driver::{UsbBackend, UsbHost, USB_POOL_PAGES};
-use tempori::shm::create;
+use tempori::shm::{create, Access};
 use tempori::usb::bot::{sector0_matches, Cbw, SECTOR0_MARK, SECTOR_SIZE};
 use tempori::usb::hc::{HostController, PortId};
 use tempori::{exit, write};
+use xhci::Xhci;
 
-/// Attempt the granted lease path: private pool → [`UsbHost::bind`].
-fn try_bind_host() -> Result<UsbHost, u64> {
+/// Private DMA pool → map → [`UsbHost::bind`] (map required for `dma_owner`).
+fn try_bind_host() -> Result<(UsbHost, *mut u8), u64> {
     let pool = create(USB_POOL_PAGES)?;
-    UsbHost::bind(pool)
+    let va = pool.map(Access::ReadWrite)?;
+    let host = UsbHost::bind(pool)?;
+    Ok((host, va))
 }
 
 fn announce_bound(host: &UsbHost) {
@@ -44,17 +42,9 @@ fn announce_bound(host: &UsbHost) {
         Ok(_) => write(b"usbd: catalogue window_count OK\n"),
         Err(_) => write(b"usbd: window_count failed\n"),
     }
-    // Identity bus address for the first pool page (qemu_virt coherent DMA).
     match host.bus_addr(0, 4096) {
         Ok(_) => write(b"usbd: bus_addr(0,4096) OK\n"),
         Err(_) => write(b"usbd: bus_addr failed\n"),
-    }
-    // Mediated MMIO stays stubbed until PCI BAR / DWC2 window is live (err 5).
-    match host.read(0, 0) {
-        Err(5) => write(b"usbd: MMIO stubbed (device err) — expected until live window\n"),
-        Ok(_) => write(b"usbd: unexpected live MMIO read\n"),
-        Err(8) => write(b"usbd: MMIO denied\n"),
-        Err(_) => write(b"usbd: MMIO probe failed\n"),
     }
 }
 
@@ -92,28 +82,28 @@ fn run() -> Result<(), u64> {
     bot_self_check()?;
 
     match try_bind_host() {
-        Ok(host) => {
+        Ok((host, pool_va)) => {
             announce_bound(&host);
             match host.backend() {
                 UsbBackend::XhciPci => {
-                    // Rings/pool are pinned; TRB/doorbell need a live BAR + MSI.
-                    write(b"usbd: XhciPci — awaiting PCI BAR/MSI for rings\n");
+                    let xhci = Xhci::bring_up(host, pool_va)?;
+                    // Transfer path not ready — leave HostController methods failing.
+                    let _ = xhci;
                 }
                 UsbBackend::Dwc2 => {
-                    // Fixed MMIO catalogue exists; host channels still stubbed.
-                    write(b"usbd: Dwc2 — awaiting live MMIO + host channels\n");
+                    write(b"usbd: Dwc2 - awaiting live MMIO + host channels\n");
+                    let _ = host.reset();
                     run_dwc2_hc_stub()?;
                 }
             }
-            let _ = host.reset();
         }
         Err(_) => {
-            write(b"usbd: UsbHost::bind failed (grant Device::Usb0?) — HC stub\n");
+            write(b"usbd: UsbHost::bind failed (grant Device::Usb0?) - HC stub\n");
             run_dwc2_hc_stub()?;
         }
     }
 
-    write(b"usbd: ready (stub)\n");
+    write(b"usbd: ready\n");
     Ok(())
 }
 

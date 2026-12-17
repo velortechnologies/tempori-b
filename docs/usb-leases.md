@@ -83,17 +83,18 @@ Errors match the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
 
 ## Gaps (honest) — guest BOT still blocked
 
-1. **xHCI operational model** — CAPLENGTH is readable; OP/RT/doorbell rings,
-   DCBAAP, CRCR, ERST, Run/Stop, and port reset are not driven from EL0 yet.
-2. **MSI → GIC ITS** — no interrupt completion path; polling-only would still
-   need the rings above.
-3. **usbd xHCI backend** — HC API + DWC2 stub exist; no qemu-xhci `HostController`
-   impl that programs TRBs and BOT bulk endpoints.
+1. **xHCI bring-up (partial)** — `user=usb` + `USB_XHCI=1` grants Usb0 via
+   `usbinit`, binds BAR0, programs DCBAAP/CRCR/ERST, sets Run/Stop, reads
+   PORTSC (`usbd: xhci caps` / `usbd: xhci run`). Port reset, Enable Slot,
+   Address Device, Configure Endpoint, and doorbells are still TODO.
+2. **MSI → GIC ITS** — no interrupt completion path; bring-up polls USBSTS only.
+3. **BOT READ(10)** — MSC bulk endpoints are not configured; LBA0 /
+   `TEMPORI-USB-SECTOR0` is **not** proven. Do not treat Run/Stop as storage OK.
 4. **DWC2 activation** — constants and backend id exist for Zero / `raspi3ap`;
    this board profile still selects `XhciPci` only.
 5. **Noncoherent sync / IOMMU** — out of scope; QEMU virt is coherent identity.
 6. **Default `just test` machine** — unchanged (`highmem-ecam` stays on unless
    USB scripts / `USB_XHCI=1` add `highmem-ecam=off`).
 
-Default `just test` / qemu-virt boot is unchanged: Usb0 is opt-in via grant;
-PCI devices appear only when `USB_XHCI=1` / Profile B scripts attach qemu-xhci.
+Guest probe: `just test-usb-xhci-ops` (or
+`USB_XHCI=1 ./run smp=2 user=usb`). Default `just test` is unchanged.

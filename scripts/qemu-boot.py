@@ -72,8 +72,11 @@ def main() -> int:
     uart1 = "user=drivers" in words or "drivers=virt" in words
     if uart1 and (count=="probe" or cpus<2 or not ("user=drivers" in words or any(w.startswith("dynroot=") for w in words))):
         raise SystemExit("use smp=2..8 and user=drivers or drivers=virt dynroot=/...")
+    usb_user = "user=usb" in words
+    if usb_user and (count == "probe" or cpus < 2 or uart1 or any(w.startswith(("mode=", "dynroot=")) for w in words)):
+        raise SystemExit("use smp=2..8 user=usb (optionally USB_XHCI=1)")
     network = any(w in ("user=net","user=nettest","user=unified") for w in words)
-    if network and (count=="probe" or cpus<2 or uart1 or any(w.startswith(("mode=", "dynroot=")) for w in words)):
+    if network and (count=="probe" or cpus<2 or uart1 or usb_user or any(w.startswith(("mode=", "dynroot=")) for w in words)):
         raise SystemExit("use smp=2..8 user=net or user=nettest")
     users = [w for w in words if w.startswith("user=")]
     if any(w in ("user=dynamic", "user=aspace", "user=bird", "user=proc", "user=caps", "user=heap", "user=heap-fault", "user=load", "user=contract", "user=cycle", "user=donate", "user=pi", "user=pi-fault", "user=quad", "user=gone") for w in users):
