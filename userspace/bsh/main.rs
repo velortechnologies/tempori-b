@@ -82,6 +82,11 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         }
         return;
     }
+    if cfg!(pi_lab) && cmd == b"motor-demo" && words.clone().next()==Some(&b"set-csp"[..]) {
+        if words.count()!=1 {write(b"usage: motor-demo set-csp\r\n");return;}
+        if tempori::bootctl::request(96)!=0 {write(b"motor-demo: set-csp failed\r\n");}
+        return;
+    }
     if cmd == b"encoder" && cfg!(pi_lab) {
         let code = match words.next() {
             None => 94,

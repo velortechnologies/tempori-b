@@ -1,0 +1,34 @@
+#![no_std]
+#![no_main]
+// Privileged subcommand only; the ordinary demo never receives device access.
+use tempori::{ethercat::Ethercat, exit, write};
+fn run() -> Result<bool, u64> {
+    let mut bus = unsafe { Ethercat::open("/dev/ethercat0")? };
+    tempori_tgz::set_axis1_csp(&mut bus)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+    match run() {
+        Ok(changed) => {
+            write(if changed {
+                b"motor-demo: axis 1 CSP verified 6060=6061=8\n"
+            } else {
+                b"motor-demo: axis 1 already CSP\n"
+            });
+            exit(0)
+        }
+        Err(e) => {
+            write(match e {
+                18 => b"motor-demo: inhibited axes and PRE-OP required\n",
+                11 => b"motor-demo: mode readback failed; inspect before retry\n",
+                3 => b"motor-demo: check station, D-Mode and CSP mapping\n",
+                _ => b"motor-demo: bus error; check drive state\n",
+            });
+            exit(1)
+        }
+    }
+}
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    exit(214)
+}

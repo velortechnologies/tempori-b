@@ -182,3 +182,13 @@ and fixed-layout detection remain separate from this new controller.
 Before live commissioning: independent motion inhibit, verify actual
 drive state and watchdog behavior, qualify timing and fault response on
 the target, then local supervised commissioning. No automatic OP on boot.
+
+### Explicit mode selection, Pi devfs shell only
+The exact shell command `motor-demo set-csp` is a commissioning operation,
+not part of the offline simulation. devinit runs /sbin/motor-mode via
+the existing exclusive client handshake on ethercat0. Requires independent
+motion inhibition, no encoder reader, PRE-OP, one matching TGZD, D-Mode 3
+and 1701/1b01 assignments. Checks both native axis guards. At most one
+one-byte SDO write (axis 1 only, 0x6060:00 = 8); verifies requested and
+displayed modes. A failed readback is not a rollback. No retries, AL
+transitions, remapping, control word, movement, or flash save.

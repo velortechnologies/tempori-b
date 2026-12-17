@@ -79,6 +79,31 @@ pub enum Stage {
     Mapping,
     Ready,
 }
+/// Explicit PRE-OP commissioning only. No AL transitions, enable, or flash save.
+/// Requires independent motion inhibition. A failed readback is not a rollback.
+pub fn set_axis1_csp(b: &mut impl Bus) -> Result<bool, u64> {
+    if b.identity()? != ID {
+        return Err(3);
+    }
+    guard(b)?;
+    if get(b, 0x2303, 0, 4)? != 3 {
+        return Err(3);
+    }
+    for (i, map) in [(0x1c12, CSP[0]), (0x1c13, CSP[1])] {
+        if get(b, i, 0, 1)? != 1 || get(b, i, 1, 2)? != map {
+            return Err(3);
+        }
+    }
+    let changed = get(b, 0x6060, 0, 1)? != 8;
+    if changed {
+        put(b, 0x6060, 0, 1, 8)?;
+    }
+    if get(b, 0x6061, 0, 1)? != 8 {
+        return Err(11);
+    }
+    guard(b)?;
+    Ok(changed)
+}
 fn stage(b: &mut impl Bus, us: u32) -> Result<Stage, u64> {
     if get(b, 0x2303, 0, 4)? != 3 {
         put(b, 0x2303, 0, 4, 3)?;

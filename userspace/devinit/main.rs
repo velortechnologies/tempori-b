@@ -391,6 +391,9 @@ pub extern "C" fn _start() -> ! {
                 }
                 0
             }
+            96 if reader.is_none() && matches!(devices.ec, Some((0,_))) =>
+                devices.ec_launch(b"/sbin/motor-mode",0,None).err().unwrap_or(0),
+            96 => 2,
             91 if reader.is_some() => 2,
 
             92 | 93 | 144..=159 | 180..=254 => bridge.call(

@@ -316,3 +316,49 @@ fn tgzd_after_power_cycle_is_not_csp_ready() {
     assert_eq!(b.writes, 0);
     assert!(csp_position_image(ID, maps, [40; 2], 772832).is_none());
 }
+
+fn mode_fixture() -> Mock {
+    let mut b = Mock::new();
+    b.regs.insert((0x2303, 0), (3, 4));
+    b.regs.insert((0x1c12, 1), (CSP[0], 2));
+    b.regs.insert((0x1c13, 1), (CSP[1], 2));
+    b
+}
+#[test]
+fn explicit_csp_one_write() {
+    let mut b = mode_fixture();
+    let mut expected = b.regs.clone();
+    expected.insert((0x6060, 0), (8, 1));
+    expected.insert((0x6061, 0), (8, 1));
+    assert_eq!(set_axis1_csp(&mut b), Ok(true));
+    assert_eq!(set_axis1_csp(&mut b), Ok(false));
+    assert_eq!(b.regs, expected);
+    assert_eq!((b.writes, b.al), (1, 2));
+}
+#[test]
+fn explicit_csp_no_write() {
+    for (key, v) in [
+        ((0x3325, 0), 0xb2),
+        ((0x3425, 0), 0x82),
+        ((0x2303, 0), 7),
+        ((0x1c12, 1), NATIVE[0]),
+        ((0x1c13, 1), NATIVE[1]),
+        ((0x6060, 0), 8),
+    ] {
+        let mut b = mode_fixture();
+        b.regs.get_mut(&key).unwrap().0 = v;
+        assert!(set_axis1_csp(&mut b).is_err());
+        assert_eq!(b.writes, 0);
+    }
+    let mut b = mode_fixture();
+    b.al = 4;
+    assert_eq!(set_axis1_csp(&mut b), Err(18));
+    assert_eq!(b.writes, 0);
+}
+#[test]
+fn explicit_csp_readback() {
+    let mut b = mode_fixture();
+    b.ignore = true;
+    assert_eq!(set_axis1_csp(&mut b), Err(11));
+    assert_eq!(b.writes, 1);
+}
