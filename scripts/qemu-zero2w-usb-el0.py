@@ -2,7 +2,7 @@
 """Zero 2 W EL0 ``user=usb`` smoke on QEMU ``raspi3ap``.
 
 Builds kernel with ``--features smp``, packs ``/sbin/init`` (hello stub) plus
-``usbinit``/``usbd`` into the fixed initrd at ``ZERO_INITRD_LOAD``, attaches
+``usbinit``/``usbd`` into the QEMU ``-initrd``, attaches
 ``usb-storage`` on ``usb-bus.0``, and requires serial evidence of Usb0 grant +
 DWC2 bind:
 
@@ -17,21 +17,17 @@ See ``docs/zero2w-el0.md``.
 from __future__ import annotations
 
 import os
-import select
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 from el0_build import build_userspace, build_zero_init
 from qemu_common import find_qemu, repo_root
+from qemu_zero2w import build_dtb, check_serial, run_serial, zero2w_qemu_argv
 from qemu_usb import ensure_smoke_image, smoke_image_path, zero2w_usb_device_args
 import io
 import tarfile
-
-ZERO_INITRD_LOAD = 0x1F00_0000
-ZERO_INITRD_MAX = 1024 * 1024
 
 NEEDLES = (
     b"Board: rpi-zero2w",
@@ -100,65 +96,23 @@ def main() -> int:
                 item.mode = 0o755
                 item.size = len(data)
                 tf.addfile(item, io.BytesIO(data))
-        tar = bio.getvalue()
-        blob = tdir / "initrd.bin"
-        if 8 + len(tar) > ZERO_INITRD_MAX:
-            raise SystemExit(
-                f"qemu-zero2w-usb-el0: initrd {8 + len(tar)} > ZERO_INITRD_MAX"
-            )
-        blob.write_bytes(len(tar).to_bytes(8, "little") + tar)
+        initrd = tdir / "initrd.tar"
+        initrd.write_bytes(bio.getvalue())
+        dtb = build_dtb(tdir / "zero2w.dtb")
 
         timeout = float(os.environ.get("ZERO2W_USB_EL0_TIMEOUT", "45"))
         image = ensure_smoke_image(smoke_image_path(root))
-        cmd = [
-            qemu,
-            "-M",
-            "raspi3ap",
-            "-nographic",
-            "-kernel",
-            str(img),
-            "-device",
-            f"loader,file={blob},addr={ZERO_INITRD_LOAD:#x},force-raw=on",
-            *zero2w_usb_device_args(image, hub=False, readonly=True),
-        ]
-        proc = subprocess.Popen(
-            cmd,
-            cwd=root,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+        cmd = zero2w_qemu_argv(
+            img,
+            dtb,
+            initrd,
+            "smp=2 user=usb",
+            # Direct attach only: DWC2 split transactions (hub BOT) are out of scope.
+            zero2w_usb_device_args(image, hub=False, readonly=True),
+            qemu=qemu,
         )
-        assert proc.stdout is not None
-        fd = proc.stdout.fileno()
-        out = bytearray()
-        end = time.monotonic() + timeout
-        try:
-            while time.monotonic() < end:
-                if select.select([fd], [], [], 0.2)[0]:
-                    chunk = os.read(fd, 4096)
-                    if not chunk:
-                        break
-                    out.extend(chunk)
-                if all(n in out for n in NEEDLES):
-                    break
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=2)
-
-        text = out.decode(errors="replace")
-        missing = [m.decode() for m in NEEDLES if m not in out]
-        if missing:
-            raise SystemExit(
-                "qemu-zero2w-usb-el0 FAILED; missing "
-                + ", ".join(missing)
-                + "\n--- serial ---\n"
-                + text[-4000:]
-            )
+        serial, missing = run_serial(cmd, root, NEEDLES, timeout)
+        check_serial("qemu-zero2w-usb-el0", serial, missing)
         print(
             "raspi3ap rpi-zero2w: Usb0+usbd Dwc2 bind OK + GSNPSID mediated (BOT not claimed)",
             flush=True,

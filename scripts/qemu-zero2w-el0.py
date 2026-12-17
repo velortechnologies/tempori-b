@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""EL0 + fixed initrd smoke for ``RTOS_BOARD=rpi-zero2w`` on QEMU ``raspi3ap``.
+"""EL0 + DTB initrd smoke for ``RTOS_BOARD=rpi-zero2w`` on QEMU ``raspi3ap``.
 
-Builds ``userspace/zero-el0``, packs ``/sbin/init`` into a ustar, loads it at
-``ZERO_INITRD_LOAD`` (0x1f000000) via ``-device loader``, and requires
+Builds ``userspace/zero-el0``, packs ``/sbin/init`` into a ustar, boots it with
+``-dtb``, ``-initrd`` and ``-append user=init``, and requires
 ``zero-el0: hello`` on serial.
 
 See ``docs/zero2w-el0.md``.
@@ -11,19 +11,15 @@ See ``docs/zero2w-el0.md``.
 from __future__ import annotations
 
 import os
-import select
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 from qemu_common import find_qemu, repo_root
+from qemu_zero2w import build_dtb, check_serial, run_serial, zero2w_qemu_argv
 from usermode1_common import write_initrd_tar
 
-# Keep in sync with ``kernel/src/hal/rpi_zero2w/mod.rs``.
-ZERO_INITRD_LOAD = 0x1F00_0000
-ZERO_INITRD_MAX = 1024 * 1024
 MARKER = b"zero-el0: hello"
 
 
@@ -74,80 +70,22 @@ def main() -> int:
         archive = tdir / "initrd.tar"
         build_zero_el0(root, exe)
         write_initrd_tar(str(archive), exe.read_bytes())
-        tar = archive.read_bytes()
-        # 8-byte LE length + ustar (matches kernel probe_fixed_zero_initrd).
-        blob = tdir / "initrd.bin"
-        if 8 + len(tar) > ZERO_INITRD_MAX:
-            raise SystemExit(
-                f"qemu-zero2w-el0: initrd {8 + len(tar)} > ZERO_INITRD_MAX"
-            )
-        blob.write_bytes(len(tar).to_bytes(8, "little") + tar)
+        dtb = build_dtb(tdir / "zero2w.dtb")
 
         timeout = float(os.environ.get("ZERO2W_EL0_TIMEOUT", "12"))
-        cmd = [
-            qemu,
-            "-M",
-            "raspi3ap",
-            "-nographic",
-            "-kernel",
-            str(img),
-            "-device",
-            f"loader,file={blob},addr={ZERO_INITRD_LOAD:#x},force-raw=on",
-        ]
-        proc = subprocess.Popen(
-            cmd,
-            cwd=root,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-        assert proc.stdout is not None
-        fd = proc.stdout.fileno()
-        out = bytearray()
-        end = time.monotonic() + timeout
-        try:
-            while time.monotonic() < end:
-                if select.select([fd], [], [], 0.2)[0]:
-                    chunk = os.read(fd, 4096)
-                    if not chunk:
-                        break
-                    out.extend(chunk)
-                if (
-                    MARKER in out
-                    and b"el0: init exit 0" in out
-                    and b"Board: rpi-zero2w" in out
-                    and b"0: ready" in out
-                ):
-                    break
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=2)
-
-        text = out.decode(errors="replace")
+        cmd = zero2w_qemu_argv(img, dtb, archive, "user=init", qemu=qemu)
         need = [
             b"boot OK",
             b"Board: rpi-zero2w",
             b"CurrentEL=1",
             b"mmu-a: EL1 stage-1 MMU on",
-            b"usermode-1: fixed initrd",
             b"[usermode-1] /sbin/init: located, valid ELF",
             MARKER,
             b"el0: init exit 0",
             b"0: ready",
         ]
-        missing = [m.decode() for m in need if m not in out]
-        if missing:
-            raise SystemExit(
-                "qemu-zero2w-el0 FAILED; missing "
-                + ", ".join(missing)
-                + "\n--- serial ---\n"
-                + text[-3000:]
-            )
+        serial, missing = run_serial(cmd, root, need, timeout)
+        check_serial("qemu-zero2w-el0", serial, missing)
         print(
             "raspi3ap rpi-zero2w: EL0 initrd OK + zero-el0: hello + ready",
             flush=True,

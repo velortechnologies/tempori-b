@@ -27,7 +27,13 @@ pub(super) fn run(dtb: *const u8) -> ! {
         }
         #[cfg(board = "rpi_zero2w")]
         unsafe {
-            ram::init_fixed(kernel::bsp::GUEST_RAM_BYTES);
+            // QEMU and the firmware place the DTB near 128 MiB, above the early identity map.
+            if kernel::hal::mmu::map_boot_blob(dtb as u64) {
+                ram::init(dtb);
+            } else {
+                kernel::bsp::uart::puts("ram: no FDT, fixed 512 MiB (EL0 disabled)\n");
+                ram::init_fixed(kernel::bsp::GUEST_RAM_BYTES);
+            }
             ram::report();
         }
         #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
@@ -118,27 +124,6 @@ pub(super) fn run(dtb: *const u8) -> ! {
         #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
         kernel::bsp::gic::init();
 
-        // raspi3ap has no FDT `-append`: detect fixed-initrd `/sbin/usbinit` and
-        // synthesize `smp=2 user=usb` so prepare_jobs + Shared PE can run usbd.
-        #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
-        let zero_usb_args: &[u8] = b"smp=2 user=usb";
-        #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
-        let mut zero_usb = false;
-        #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
-        unsafe {
-            kernel::usermode1::probe_usermode1_from_dtb(dtb, |_image, fs| {
-                zero_usb = fs.read(b"/sbin/usbinit").is_ok();
-            });
-        }
-        #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
-        let plan = if zero_usb {
-            kernel::topology::parse(zero_usb_args).expect("smp=2")
-        } else {
-            plan
-        };
-        #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
-        let bootargs = if zero_usb { zero_usb_args } else { bootargs };
-
         #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
         if !plan.probe
             && bootargs
@@ -156,17 +141,7 @@ pub(super) fn run(dtb: *const u8) -> ! {
             kernel::bsp::uart::puts(NUCLEUS_PARATUS_ASCII);
             unsafe {
                 kernel::usermode1::probe_usermode1_from_dtb(dtb, |_image, _fs| {
-                    #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
-                    if zero_usb {
-                        // Dynamic usbinit already prepared; Shared PE takes over.
-                        return;
-                    }
-                    #[cfg(board = "rpi_zero2w")]
-                    {
-                        // No FDT `-append` on raspi3ap: hello/init path runs `/sbin/init`.
-                        el0::run(_image, _fs, b"init");
-                    }
-                    #[cfg(any(board = "qemu_virt", board = "rpi4"))]
+                    #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
                     for token in bootargs.split(|b| b.is_ascii_whitespace() || *b == 0) {
                         let program = match token {
                             b"user=init" => Some(_image),

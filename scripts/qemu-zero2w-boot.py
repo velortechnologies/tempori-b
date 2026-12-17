@@ -26,14 +26,15 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 from qemu_common import find_qemu, kernel_elf, repo_root
+from qemu_zero2w import build_dtb, zero2w_qemu_argv
 from qemu_usb import ensure_smoke_image, smoke_image_path, zero2w_usb_device_args
 
 BOARD = "rpi-zero2w"
-MACHINE = "raspi3ap"
 IMG_NAME = "zero2w-kernel.img"
 
 
@@ -107,14 +108,13 @@ def qemu_cmd(root: Path, img: Path) -> list[str]:
     qemu = find_qemu()
     if qemu is None:
         raise SystemExit("qemu-zero2w-boot: QEMU missing; set QEMU_AARCH64")
-    cmd = [qemu, "-M", MACHINE, "-nographic", "-kernel", str(img)]
+    extra: list[str] = []
     if _usb_attach():
         image = Path(os.environ["USB_IMAGE"]) if os.environ.get("USB_IMAGE") else smoke_image_path(root)
         ensure_smoke_image(image)
-        cmd.extend(
-            zero2w_usb_device_args(image, hub=_usb_hub(), readonly=_usb_readonly())
-        )
-    return cmd
+        extra = zero2w_usb_device_args(image, hub=_usb_hub(), readonly=_usb_readonly())
+    dtb = build_dtb(Path(tempfile.mkdtemp(prefix="zero2w-dtb-")) / "zero2w.dtb")
+    return zero2w_qemu_argv(img, dtb, None, "", extra, qemu=qemu)
 
 
 def cmd_probe(root: Path) -> int:

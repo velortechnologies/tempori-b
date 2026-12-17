@@ -452,6 +452,52 @@ pub unsafe fn map_device_block_2m(pa: u64) -> Result<(), MapError> {
     Ok(())
 }
 
+/// Map the 2 MiB RAM blocks that hold the boot DTB so `ram::init` can read it before
+/// [`configure_ram`] extends the identity map. Returns `false` unless `pa` points at a
+/// valid FDT header below the peripheral window.
+/// # Safety
+/// CPU0 only, once, before [`configure_ram`]. The caller guarantees `pa` is the `x0` value.
+#[cfg(board = "rpi_zero2w")]
+pub unsafe fn map_boot_blob(pa: u64) -> bool {
+    use crate::fdt::boot_blob_blocks;
+    const LIMIT: u64 = 0x3f00_0000;
+    const FDT_MAGIC: u32 = 0xd00d_feed;
+    const FDT_MAX: u64 = 16 << 20;
+    if pa % 8 != 0 {
+        return false;
+    }
+    let map = |first: u64, end: u64| unsafe {
+        // Same descriptor as `configure_ram`, so the later pass rewrites an identical value.
+        let l2 = (default_kernel_ttbr0() as *mut u64).add(2 * 512);
+        for blk in (first..end).step_by(2 << 20) {
+            let slot = l2.add((blk >> 21) as usize);
+            if blk >= RAM_IDENTITY_SIZE && slot.read_volatile() == 0 {
+                slot.write_volatile(pte_l2_block(blk, ATTR_NORMAL, AP_RW_EL1, 1, 1, 3));
+            }
+        }
+        dsb_ishst();
+        tlb_invalidate_local_el1();
+    };
+    let Some((first, end)) = boot_blob_blocks(pa, 8, LIMIT) else {
+        return false;
+    };
+    map(first, end);
+    let (magic, total) = unsafe {
+        (
+            u32::from_be((pa as *const u32).read_volatile()),
+            u32::from_be(((pa + 4) as *const u32).read_volatile()),
+        )
+    };
+    if magic != FDT_MAGIC || u64::from(total) > FDT_MAX {
+        return false;
+    }
+    let Some((first, end)) = boot_blob_blocks(pa, u64::from(total), LIMIT) else {
+        return false;
+    };
+    map(first, end);
+    true
+}
+
 /// Extend the low bootstrap map exactly to the end of the DT bank.
 /// # Safety
 /// CPU0 only, before cloning roots, once. Never replace a live descriptor.

@@ -1293,6 +1293,14 @@ pub fn pci_intx_spi(blob: &[u8], devfn: u8, pin: u8) -> Option<u32> {
     pci_intx_map(blob)?.lookup(devfn, pin)
 }
 
+/// 2 MiB blocks `[first, end)` that cover a boot blob of `len` bytes at `pa`.
+/// `None` for an empty blob, an overflow, or a span past `limit`.
+pub fn boot_blob_blocks(pa: u64, len: u64, limit: u64) -> Option<(u64, u64)> {
+    const BLOCK: u64 = 2 << 20;
+    let end = pa.checked_add(len).filter(|e| len != 0 && *e <= limit)?;
+    Some((pa & !(BLOCK - 1), end.div_ceil(BLOCK) * BLOCK))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1901,6 +1909,79 @@ mod tests {
         assert_eq!(pci_host(&minimal_dtb_bootargs(b"x")), None);
     }
 
+    /// Zero 2 W / `raspi3ap` shape: root 32-bit cells, `memory@0`, QEMU-style 32-bit initrd cells.
+    fn zero_dtb(ram_bytes: u32, initrd: Option<(u32, u32)>) -> Vec<u8> {
+        let keys = [
+            "#address-cells",
+            "#size-cells",
+            "device_type",
+            "reg",
+            "linux,initrd-start",
+            "linux,initrd-end",
+        ];
+        let (strings, o) = strings_block(&keys);
+        let mut st = Vec::new();
+        push_begin(&mut st, "");
+        push_prop(&mut st, o[0], &cells(&[1]));
+        push_prop(&mut st, o[1], &cells(&[1]));
+        push_begin(&mut st, "memory@0");
+        push_prop(&mut st, o[2], b"memory\0");
+        push_prop(&mut st, o[3], &cells(&[0, ram_bytes]));
+        push_end(&mut st);
+        push_begin(&mut st, "chosen");
+        if let Some((a, b)) = initrd {
+            push_prop(&mut st, o[4], &cells(&[a]));
+            push_prop(&mut st, o[5], &cells(&[b]));
+        }
+        push_end(&mut st);
+        push_end(&mut st);
+        st.extend_from_slice(&be_u32_w(FDT_END));
+        assemble(&st, &strings)
+    }
+
+    #[test]
+    fn boot_blob_blocks_cover_span() {
+        let limit = 0x3f00_0000;
+
+        assert_eq!(
+            boot_blob_blocks(0x0820_0000, 0x1000, limit),
+            Some((0x0820_0000, 0x0840_0000))
+        );
+        assert_eq!(
+            boot_blob_blocks(0x083f_f000, 0x2000, limit),
+            Some((0x0820_0000, 0x0860_0000))
+        );
+        assert_eq!(boot_blob_blocks(0x3eff_f000, 0x2000, limit), None);
+        assert_eq!(boot_blob_blocks(0x0820_0000, 0, limit), None);
+        assert_eq!(boot_blob_blocks(u64::MAX, 2, limit), None);
+    }
+    #[test]
+    fn zero_bank_at_zero_from_memory_node() {
+        let dtb = zero_dtb(0x2000_0000, Some((0x0800_0000, 0x0810_0000)));
+
+        let ram = parse_bank(&dtb, true).unwrap();
+
+        assert_eq!(ram.bytes, 0x2000_0000);
+        assert_eq!(ram.reserved[0], (0x0800_0000, 0x0810_0000));
+    }
+
+    #[test]
+    fn zero_chosen_initrd_cells_32bit() {
+        let dtb = zero_dtb(0x2000_0000, Some((0x0800_0000, 0x0810_0000)));
+
+        assert_eq!(
+            chosen_linux_initrd_bounds(&dtb),
+            Some((0x0800_0000, 0x0810_0000))
+        );
+    }
+
+    #[test]
+    fn virt_bank_still_rejects_32bit_cells() {
+        let dtb = zero_dtb(0x2000_0000, None);
+
+        assert!(parse_bank(&dtb, false).is_none());
+    }
+
     #[test]
     fn chosen_linux_initrd_bounds_reads_u64_pair() {
         let start = 0x4004_0000u64;
@@ -1928,7 +2009,7 @@ impl VirtRam {
     }
 }
 pub fn virt_ram(blob: &[u8]) -> Option<VirtRam> {
-    parse_bank(blob, cfg!(board = "rpi4"))
+    parse_bank(blob, cfg!(any(board = "rpi4", board = "rpi_zero2w")))
 }
 fn parse_bank(blob: &[u8], pi: bool) -> Option<VirtRam> {
     if be_u32(blob, 0)? != FDT_MAGIC || be_u32(blob, 4)? as usize != blob.len() {
@@ -2054,20 +2135,13 @@ fn parse_bank(blob: &[u8], pi: bool) -> Option<VirtRam> {
                     return None;
                 }
                 if key == b"reg" && ((mem && depth == 2) || (reserved && depth == 3)) {
-                    let stride = if pi && sc == 1 { 12 } else { 16 };
+                    let stride = 4 * (ac + sc) as usize;
                     if reg || len == 0 || len % stride != 0 {
                         return None;
                     }
                     reg = true;
                     for pair in v.chunks_exact(stride) {
-                        let (a, n) = (
-                            be_u64(pair, 0)?,
-                            if stride == 12 {
-                                be_u32(pair, 8)? as u64
-                            } else {
-                                be_u64(pair, 8)?
-                            },
-                        );
+                        let (a, n) = (cells_at(pair, 0, ac)?, cells_at(pair, 4 * ac as usize, sc)?);
                         if n == 0 {
                             return None;
                         }
@@ -2092,7 +2166,12 @@ fn parse_bank(blob: &[u8], pi: bool) -> Option<VirtRam> {
             }
             FDT_NOP => {}
             FDT_END => {
-                if depth != 0 || ac != 2 || (sc != 2 && !(pi && sc == 1)) || ram.bytes == 0 {
+                let cells_ok = if pi {
+                    matches!(ac, 1 | 2) && matches!(sc, 1 | 2)
+                } else {
+                    ac == 2 && sc == 2
+                };
+                if depth != 0 || !cells_ok || ram.bytes == 0 {
                     return None;
                 }
                 match (start, end) {

@@ -60,12 +60,9 @@ pub unsafe fn probe_usermode1_from_dtb(dtb: *const u8, loaded: impl FnOnce(&[u8]
 
     let Some(blob) = (unsafe { dtb_as_slice(dtb) }) else {
         puts("usermode-1: FDT unreadable\n");
-        // QEMU `raspi3ap` / Zero 2 W `-kernel` does not hand off an FDT in x0.
         #[cfg(board = "rpi_zero2w")]
         {
-            if !probe_fixed_zero_initrd(loaded) {
-                puts("usermode-1: skipped (no FDT / no fixed initrd)\n");
-            }
+            puts("usermode-1: skipped (no FDT)\n");
             return;
         }
         #[cfg(not(board = "rpi_zero2w"))]
@@ -74,41 +71,10 @@ pub unsafe fn probe_usermode1_from_dtb(dtb: *const u8, loaded: impl FnOnce(&[u8]
 
     let Some((start, end)) = chosen_linux_initrd_bounds(blob) else {
         puts("usermode-1: no linux,initrd-start/end in /chosen (skipped)\n");
-        #[cfg(board = "rpi_zero2w")]
-        {
-            let _ = probe_fixed_zero_initrd(loaded);
-        }
         return;
     };
 
     finish_initrd(start, end, loaded);
-}
-
-/// Fixed-PA initrd for `raspi3ap` (no `dumpdtb` / no `/chosen` contract).
-/// Blob: `u64` LE byte length of the following ustar, then the ustar itself.
-#[cfg(all(target_os = "none", board = "rpi_zero2w"))]
-fn probe_fixed_zero_initrd(loaded: impl FnOnce(&[u8], &RamFs<'_>)) -> bool {
-    use crate::bsp::uart::puts;
-    let base = crate::bsp::ZERO_INITRD_LOAD as usize;
-    let max = crate::bsp::ZERO_INITRD_MAX as usize;
-    if max < 8 + 512 {
-        return false;
-    }
-    let hdr = unsafe { core::slice::from_raw_parts(base as *const u8, 8) };
-    let len = u64::from_le_bytes(hdr.try_into().unwrap_or([0; 8])) as usize;
-    if len < 512 || len > max - 8 {
-        return false;
-    }
-    let tar_pa = base + 8;
-    let magic = unsafe { core::slice::from_raw_parts((tar_pa + 257) as *const u8, 5) };
-    if magic != b"ustar" {
-        return false;
-    }
-    let start = tar_pa as u64;
-    let end = start + len as u64;
-    puts("usermode-1: fixed initrd at ZERO_INITRD_LOAD\n");
-    finish_initrd(start, end, loaded);
-    true
 }
 
 #[cfg(target_os = "none")]

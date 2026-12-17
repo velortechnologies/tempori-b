@@ -42,12 +42,6 @@ pub const DTB_RAM_BASE: u64 = 0;
 /// Early identity carve-out before [`mmu::configure_ram`] extends to [`GUEST_RAM_BYTES`].
 pub const RAM_IDENTITY_SIZE: u64 = 16 * 1024 * 1024;
 
-/// Fixed PA for the EL0 initrd loader (`-device loader,…`) — see `docs/zero2w-el0.md`.
-/// Layout: 8-byte LE ustar length, then uncompressed ustar bytes.
-pub const ZERO_INITRD_LOAD: u64 = 0x1f00_0000;
-/// Upper bound for the packed blob (header + ustar; host script must fit).
-pub const ZERO_INITRD_MAX: u64 = 1024 * 1024;
-
 static RAM_BYTES: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(RAM_IDENTITY_SIZE);
 
