@@ -161,8 +161,52 @@ fn run(peer: u64) -> Result<(), u64> {
         id = (id + 1) % 8;
     }
 }
+mod ec;
+fn hex(n: u16) {
+    let mut b = *b"0000";
+    for i in 0..4 {
+        b[3 - i] = b"0123456789abcdef"[((n >> (4 * i)) & 15) as usize]
+    }
+    write(&b)
+}
+fn probe() -> Result<(), u64> {
+    up()?;
+    let mut b = [0; MAX];
+    let mut good = 0;
+    for i in 1..=8 {
+        genet::send(&ec::request(MAC, i))?;
+        let end = now() + 80_000_000;
+        while now() < end {
+            let n = genet::receive(&mut b)?;
+            if let Some((wc, al)) = ec::parse(&b[..n], i) {
+                write(b"ec: WKC=");
+                hex(wc);
+                write(b" AL=");
+                hex(al);
+                write(b"\n");
+                good += 1;
+                break;
+            }
+        }
+        delay(5000);
+    }
+    if good != 8 {
+        return Err(6);
+    }
+    write(b"ec: 8/8 read only OK\n");
+    Ok(())
+}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start(args: *const u64) -> ! {
+    if unsafe { args.read_unaligned() } == 0x88a4 {
+        if let Err(e) = probe() {
+            write(b"ec: failed ");
+            hex(e as u16);
+            write(b"\n");
+            exit(e)
+        }
+        exit(0)
+    }
     let e = run(unsafe { args.add(1).read_unaligned() })
         .err()
         .unwrap_or(0);

@@ -211,3 +211,9 @@ and check SDHCI ARG1 before issuing a slow-clock command (error 0x3d).
 Read back all three F1 backplane window bytes before CMD53 (0x3e on
 mismatch). These checks do not retry writes. Compare cold probe and
 three consecutive relaunches, including the control reply on each.
+
+Read-only EtherCAT bench check (Pi devfs, dedicated direct cable):
+use ecprobe instead of start net, once per boot (GENET DMA quarantine).
+genetd sends eight BRD reads of AL Status 0x0130, no state writes,
+PDOs or motor commands. Pi 4: PHY 100 full, 8/8 WKC=1 AL=0001.
+Test parser: rustc --edition 2024 --test userspace/genetd/ec.rs -o target/ec-test && target/ec-test
