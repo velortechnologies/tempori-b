@@ -90,7 +90,7 @@ fn dma_bounds() {
 pub const USB: u64 = 4;
 /// Pages pinned for command/event/transfer rings and device contexts.
 pub const USB_POOL_PAGES: usize = 16;
-/// qemu-xhci on `virt` — BAR/MSI require PCI (not yet mediated).
+/// qemu-xhci on `virt` — BAR0 via minimal PCI ECAM walk (`highmem-ecam=off`).
 pub const USB_BACKEND_XHCI_PCI: u64 = 1;
 /// Synopsys DWC2 fixed window (Zero 2 W / raspi3ap). Not live on qemu_virt.
 pub const USB_BACKEND_DWC2: u64 = 2;
@@ -101,6 +101,31 @@ pub const USB_WIN_DWC2: u64 = 0;
 /// BCM283x DWC2 host MMIO (raspi3 / Zero 2 W). Documented for the DWC2 path.
 pub const USB_DWC2_MMIO: u64 = 0x3f98_0000;
 pub const USB_DWC2_SIZE: u64 = 0x1_0000;
+/// Window info bit40: fixed PA (DWC2). Bit41: mediated MMIO is live.
+pub const USB_WIN_FLAG_FIXED_PA: u64 = 1 << 40;
+pub const USB_WIN_FLAG_MMIO_LIVE: u64 = 1 << 41;
+
+/// Pack `window(i)` return: size, kind, optional live/fixed flags.
+pub fn usb_window_info(size: u32, kind: u8, fixed_pa: bool, mmio_live: bool) -> u64 {
+    let mut w = size as u64 | ((kind as u64) << 32);
+    if fixed_pa {
+        w |= USB_WIN_FLAG_FIXED_PA;
+    }
+    if mmio_live {
+        w |= USB_WIN_FLAG_MMIO_LIVE;
+    }
+    w
+}
+
+/// Size a 64-bit PCI memory BAR from all-ones probe masks (attribute bits cleared).
+pub fn pci_bar64_size(lo_mask: u32, hi_mask: u32) -> u64 {
+    let mut m = ((hi_mask as u64) << 32) | (lo_mask as u64);
+    m &= !0xf;
+    if m == 0 {
+        return 0;
+    }
+    (!m).wrapping_add(1)
+}
 
 /// Offset into the USB DMA pool must be page-aligned and in-range.
 pub fn usb_bus_offset(pages: u64, offset: u64, len: u64) -> Result<usize, u64> {
@@ -128,4 +153,10 @@ fn usb_catalogue() {
         Err(3)
     );
     assert_eq!(usb_bus_offset(8, 0, 4096), Err(3));
+    assert_eq!(
+        usb_window_info(0x4000, 1, false, true),
+        0x4000 | (1 << 32) | USB_WIN_FLAG_MMIO_LIVE
+    );
+    // qemu-xhci BAR0 is typically 16 KiB.
+    assert_eq!(pci_bar64_size(0xffff_c004, 0xffff_ffff), 0x4000);
 }

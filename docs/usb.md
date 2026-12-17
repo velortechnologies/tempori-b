@@ -39,29 +39,33 @@ does not yet prove BOT/SCSI reads.
 
 ## Profile B — Pi 4 / VL805 stand-in (xHCI)
 
-Machine: `virt,gic-version=3` with `-device qemu-xhci`. This is the path that
-matches today’s Tempori `./run` / GICv3 bring-up; VL805 quirks and BCM2711 PCIe
-are Pi 4 lab work (`docs/pi4.md`).
+Machine: `virt,gic-version=3,highmem-ecam=off` with `-device qemu-xhci`.
+`highmem-ecam=off` keeps PCI ECAM at `0x3f00_0000` so the guest can size and
+map BAR0 (default high ECAM is outside the stage-1A identity map). See
+[`docs/usb-leases.md`](usb-leases.md). VL805 quirks and BCM2711 PCIe are Pi 4
+lab work (`docs/pi4.md`).
 
 ```sh
 just usb-image
 just test-usb-virt              # topology probe (paused; info usb → MSD)
 USB_HUB=1 just test-usb-virt    # storage behind usb-hub
+just test-usb-e2e               # virt + DWC2 probes + break-check + BOT markers
 just boot-usb-virt              # interactive monitor (paused)
 USB_XHCI=1 ./run                # guest boot with qemu-xhci + usb-storage
 # or: USB_XHCI=1 python3 scripts/qemu-boot.py
 # or: ./run --usb-xhci
 ```
 
-Helpers: `scripts/qemu-virt-xhci-usb.py`, `virt_xhci_usb_device_args` in
-`scripts/qemu_usb.py`. Default `./run` / `qemu-boot.py` stay unchanged unless
-`USB_XHCI=1` or `--usb-xhci` is set.
+Helpers: `scripts/qemu-virt-xhci-usb.py`, `scripts/qemu-usb-e2e.py`,
+`virt_xhci_usb_device_args` in `scripts/qemu_usb.py`. Default `./run` /
+`qemu-boot.py` stay unchanged unless `USB_XHCI=1` or `--usb-xhci` is set
+(those paths also force `highmem-ecam=off`).
 
 Manual (paused topology):
 
 ```sh
 IMG=target/usb-smoke.img
-qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -m 256 \
+qemu-system-aarch64 -M virt,gic-version=3,highmem-ecam=off -cpu cortex-a72 -m 256 \
   -nographic -serial null -monitor stdio -S \
   -device qemu-xhci,id=xhci \
   -drive if=none,id=usbstick,format=raw,file=$IMG,readonly=on \

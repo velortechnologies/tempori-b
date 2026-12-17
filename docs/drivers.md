@@ -77,8 +77,9 @@ does not accept an EL0-supplied physical address, IOVA or arbitrary IRQ.
 ## USB host lease
 
 `Device::Usb0` reuses the exclusive grant model. Bind pins a private DMA
-pool and publishes catalogue + bus addresses; qemu-xhci MMIO/MSI and DWC2
-activation are staged. Details and gaps: [usb-leases](usb-leases.md).
+pool, programs qemu-xhci BAR0 via PCI ECAM when `highmem-ecam=off`, and
+publishes catalogue + bus addresses; MSI and DWC2 activation are still
+staged. Details and gaps: [usb-leases](usb-leases.md).
 
 ## Before Ethernet (VirtIO)
 

@@ -188,6 +188,10 @@ test-usb-virt:
 boot-usb-virt:
     python3 scripts/qemu-virt-xhci-usb.py run
 
+# Host USB e2e: BOT markers vs bot.rs, virt + raspi3ap topology probes, missing-device break-check.
+test-usb-e2e:
+    python3 scripts/qemu-usb-e2e.py
+
 # Build RTOS_BOARD=rpi-zero2w → target/zero2w-kernel.img and boot on QEMU raspi3ap.
 boot-zero2w:
     python3 scripts/qemu-zero2w-boot.py run

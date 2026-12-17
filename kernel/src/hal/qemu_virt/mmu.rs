@@ -5,7 +5,7 @@
 use core::arch::asm;
 use core::ptr::addr_of;
 
-use super::{DTB_RAM_BASE, GICD_BASE, PL011_BASE, RAM_IDENTITY_SIZE};
+use super::{DTB_RAM_BASE, GICD_BASE, PCI_ECAM_BASE, PCI_MMIO_BASE, PL011_BASE, RAM_IDENTITY_SIZE};
 
 /// [`TCR_EL1`] bit 23 — TTBR1_EL1 disabled so upper VA does not silently hit an empty TTBR1.
 pub const TCR_EL1_EPD1_TTBR1_DISABLED: u64 = 1 << 23;
@@ -226,6 +226,11 @@ pub unsafe fn init_identity_el1() {
     {
         l2_m[0xa000000 >> 21] = pte_l2_block(0xa000000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
     }
+    // PCI MMIO window + low ECAM (bus 0) for qemu-xhci when highmem-ecam=off.
+    l2_m[(PCI_MMIO_BASE >> 21) as usize & 511] =
+        pte_l2_block(PCI_MMIO_BASE, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+    l2_m[(PCI_ECAM_BASE >> 21) as usize & 511] =
+        pte_l2_block(PCI_ECAM_BASE, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
     l2_m[uart_ix] = pte_l2_block(uart_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
     #[cfg(board = "rpi4")]
     {

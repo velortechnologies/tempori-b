@@ -28,7 +28,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-from qemu_common import find_qemu, kernel_elf, qemu_machine, repo_root
+from qemu_common import (
+    find_qemu,
+    kernel_elf,
+    qemu_machine,
+    qemu_machine_usb_xhci,
+    repo_root,
+)
 
 _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
@@ -100,7 +106,7 @@ def main() -> int:
         print(f"qemu-boot: kernel binary missing: {elf}", file=sys.stderr)
         return 1
 
-    machine = qemu_machine()
+    machine = qemu_machine_usb_xhci() if usb_xhci else qemu_machine()
 
     with tempfile.NamedTemporaryFile(prefix="rtos-initrd-", suffix=".tar", delete=False) as it:
         try:
