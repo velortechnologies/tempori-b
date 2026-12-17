@@ -14,7 +14,7 @@ use tempori::{
 };
 mod coe;
 mod cycle;
-mod fixed;
+use tempori_tgz as fixed;
 mod master;
 fn run(arg: u64) -> Result<(), u64> {
     let id = devfs::parse(arg).ok_or(3u64)?;

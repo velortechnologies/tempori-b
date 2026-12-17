@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-// TGZD native input preview. No output, state transition or SDO write.
+// TGZD Native or CSP input preview. No output, state transition or SDO write.
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use tempori::{
     dynamic::*,
@@ -25,12 +25,19 @@ fn run() -> Result<(), u64> {
             return Err(5);
         }
         let v = |i| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+        let (x, y, z) = if b[44] == 40 {
+            let [a, b] = tempori_tgz::feedback(&b[..40]).ok_or(11u64)?;
+            (
+                a.position as i64 as u64,
+                b.position as i64 as u64,
+                a.status as u64 | ((b.status as u64) << 32),
+            )
+        } else {
+            (v(0), v(8), v(20))
+        };
         seq += 2;
         words[0].store(seq - 1, SeqCst);
-        for (i, n) in [now(), v(0), v(8), v(20), b[44] as u64]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, n) in [now(), x, y, z, b[44] as u64].into_iter().enumerate() {
             words[i + 1].store(n, SeqCst)
         }
         words[0].store(seq, SeqCst);

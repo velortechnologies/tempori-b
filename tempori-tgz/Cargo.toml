@@ -1,0 +1,8 @@
+[package]
+name = "tempori-tgz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[target.'cfg(target_os = "none")'.dependencies]
+tempori = { path = "../userspace" }

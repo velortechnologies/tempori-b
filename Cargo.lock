@@ -13,3 +13,10 @@ version = "0.1.0"
 [[package]]
 name = "tempori-bare-sdk"
 version = "0.1.0"
+
+[[package]]
+name = "tempori-tgz"
+version = "0.1.0"
+dependencies = [
+ "tempori",
+]

@@ -179,7 +179,7 @@ impl Master {
             u32::from_le_bytes(self.sii(p, 10)?),
             u32::from_le_bytes(self.sii(p, 12)?),
         ];
-        if id != [0x666, 9, 10] {
+        if id != fixed::ID {
             return Ok(None);
         }
         if self.scalar(p, 0x1c12, 0)? != 1 || self.scalar(p, 0x1c13, 0)? != 1 {
@@ -344,7 +344,7 @@ impl Master {
         match op {
             INPUT_ONLY => {
                 let mut r = Cycle::default();
-                self.prepare_input(&mut r)?;
+                self.prepare_input(&mut r, false)?;
                 b[..44].copy_from_slice(&r.input.0);
                 b[44] = r.size as u8;
             }
@@ -448,14 +448,11 @@ impl Master {
         }
         res.and(zero)
     }
-    fn prepare_input(&mut self, c: &mut Cycle) -> R<()> {
-        if c.active
-            || self.wire(7, 0, 0x130, &mut [0; 2])? != 1
-            || self.word(0, 0x130)? != 4
-            || self.fixed_sizes(0).map_err(|e| 0x20000 | e)? != Some([44, 44])
-        {
+    fn prepare_input(&mut self, c: &mut Cycle, cycle: bool) -> R<()> {
+        if c.active || self.wire(7, 0, 0x130, &mut [0; 2])? != 1 || self.word(0, 0x130)? != 4 {
             return Err(13);
         }
+        let profile = self.fixed_sizes(0).map_err(|e| 0x20000 | e)?;
         let mut sm = [0; 16];
         self.read(0, 0x810, &mut sm)?;
         let rx = u(&sm);
@@ -477,7 +474,7 @@ impl Master {
                 }
             }
         }
-        if !matches!(size, 32 | 44)
+        if !fixed::permits(profile, size, cycle)
             || u(&sm[10..]) as usize != size
             || rx < 4096
             || tx < 4096
@@ -497,13 +494,21 @@ impl Master {
             ..Cycle::default()
         };
         self.read(0, tx, &mut c.input.0[..size])?;
-        if cycle::powered(&c.input.0) {
+        if size == 40 {
+            if fixed::feedback(&c.input.0[..size])
+                .ok_or(11u64)?
+                .iter()
+                .any(|a| a.status & 4 != 0)
+            {
+                return Err(18);
+            }
+        } else if cycle::powered(&c.input.0) {
             return Err(18);
         }
         Ok(())
     }
     fn begin(&mut self, c: &mut Cycle) -> R<()> {
-        self.prepare_input(c)?;
+        self.prepare_input(c, true)?;
         let (rx, tx, size) = (c.rx, c.tx, c.size);
 
         if size == 44 {

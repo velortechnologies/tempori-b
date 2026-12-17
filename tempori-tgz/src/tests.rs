@@ -1,0 +1,141 @@
+use super::*;
+extern crate std;
+use std::collections::BTreeMap;
+struct Mock {
+    regs: BTreeMap<(u16, u8), (u32, usize)>,
+    al: u16,
+    writes: usize,
+    ignore: bool,
+}
+impl Mock {
+    fn new() -> Self {
+        let regs = [
+            ((0x3325, 0), (0xb0, 4)),
+            ((0x3425, 0), (0x90, 4)),
+            ((0x2303, 0), (7, 4)),
+            ((0x6060, 0), (1, 1)),
+            ((0x6061, 0), (1, 1)),
+            ((0x2010, 0), (500, 4)),
+            ((0x60c2, 1), (5, 1)),
+            ((0x60c2, 2), (252, 1)),
+            ((0x1c12, 0), (1, 1)),
+            ((0x1c13, 0), (1, 1)),
+            ((0x1c12, 1), (0x1721, 2)),
+            ((0x1c13, 1), (0x1b21, 2)),
+        ]
+        .into_iter()
+        .collect();
+        Self {
+            regs,
+            al: 2,
+            writes: 0,
+            ignore: false,
+        }
+    }
+}
+impl Bus for Mock {
+    fn identity(&mut self) -> Result<[u32; 3], u64> {
+        Ok(ID)
+    }
+    fn al(&mut self) -> Result<u16, u64> {
+        Ok(self.al)
+    }
+    fn init(&mut self) -> Result<(), u64> {
+        self.al = 1;
+        Ok(())
+    }
+    fn read(&mut self, i: u16, s: u8) -> Result<([u8; 4], usize), u64> {
+        let (v, n) = self.regs[&(i, s)];
+        Ok((v.to_le_bytes(), n))
+    }
+    fn write(&mut self, i: u16, s: u8, b: &[u8]) -> Result<(), u64> {
+        assert_eq!(self.al, 2);
+        assert_eq!(self.regs[&(i, s)].1, b.len());
+        self.writes += 1;
+        if !self.ignore {
+            let mut v = [0; 4];
+            v[..b.len()].copy_from_slice(b);
+            if s == 1 && matches!(i, 0x1c12 | 0x1c13) {
+                assert_eq!(self.regs[&(i, 0)].0, 0)
+            }
+            self.regs.insert((i, s), (u32::from_le_bytes(v), b.len()));
+            if i == 0x6060 {
+                self.regs.insert((0x6061, 0), (8, 1));
+            }
+        }
+        Ok(())
+    }
+}
+#[test]
+fn passes() {
+    for us in [500, 2000] {
+        let mut b = Mock::new();
+        for step in [
+            Stage::Mode,
+            Stage::Csp,
+            Stage::Timing,
+            Stage::Mapping,
+            Stage::Ready,
+        ] {
+            if us == 500 && step == Stage::Timing {
+                continue;
+            }
+            b.al = 2;
+            assert_eq!(configure_pass(&mut b, us), Ok(step));
+            assert_eq!(b.al, if step == Stage::Ready { 2 } else { 1 });
+        }
+        assert_eq!(b.regs[&(0x2010, 0)].0, us);
+        assert_eq!(b.writes, if us == 500 { 8 } else { 11 });
+    }
+}
+#[test]
+fn inhibit() {
+    for i in [0x3325, 0x3425] {
+        for bit in [1, 2, 4] {
+            let mut b = Mock::new();
+            b.regs.insert((i, 0), (0x90 | bit, 4));
+            assert_eq!(configure_pass(&mut b, 500), Err(18));
+            assert_eq!(b.writes, 0)
+        }
+    }
+}
+#[test]
+fn readback() {
+    let mut b = Mock::new();
+    b.ignore = true;
+    assert_eq!(configure_pass(&mut b, 500), Err(11));
+    assert_eq!(b.writes, 1);
+    assert_eq!(b.al, 1)
+}
+#[test]
+fn sizes_checked() {
+    assert_eq!(sizes(ID, NATIVE), Some([44; 2]));
+    assert_eq!(sizes([0x666, 9, 11], CSP), None);
+    for n in 0..=45 {
+        assert_eq!(permits(sizes(ID, CSP), n, false), n == 40);
+        assert!(!permits(sizes(ID, CSP), n, true));
+        assert_eq!(permits(sizes(ID, NATIVE), n, true), matches!(n, 32 | 44));
+    }
+}
+#[test]
+fn signed() {
+    let mut b = [0; 40];
+    b[..4].copy_from_slice(&(-35i32).to_le_bytes());
+    b[12] = 64;
+    b[20] = 9;
+    b[32] = 33;
+    b[34..36].fill(255);
+    let [x, y] = feedback(&b).unwrap();
+    assert_eq!(
+        (x.position, x.status, y.position, y.status, y.torque),
+        (-35, 64, 9, 33, -1)
+    );
+    assert!(feedback(&b[..32]).is_none());
+}
+#[test]
+fn wrap() {
+    let mut t = Tracker::default();
+    assert_eq!(t.update(i32::MAX), 2147483647);
+    assert_eq!(t.update(i32::MIN), 2147483648);
+    assert_eq!(t.update(i32::MAX), 2147483647)
+}
