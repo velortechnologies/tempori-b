@@ -855,3 +855,8 @@ pub fn syscall(regs: &mut [u64; 20], esr: u64) -> u64 {
     }
     if stopping(i) { 4 } else { 0 }
 }
+pub(super) fn contexts() -> u64 {
+    DIR.iter()
+        .filter(|r| r.state.load(Acquire) != EMPTY)
+        .count() as u64
+}

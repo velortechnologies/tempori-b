@@ -13,7 +13,9 @@ impl Backend for Boot {
         raw_read(p, i, o)
     }
 }
-static MOUNTS: &[(&[u8], &dyn Backend)] = &[];
+#[path = "sysfs.rs"]
+mod sysfs;
+static MOUNTS: &[(&[u8], &dyn Backend)] = &[(b"sys", &sysfs::Sys)];
 fn route(p: &[u8]) -> (&'static dyn Backend, &[u8], bool) {
     for &(name, fs) in MOUNTS {
         if let Some(tail) = p[1..].strip_prefix(name) {

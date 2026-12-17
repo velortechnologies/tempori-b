@@ -1190,3 +1190,25 @@ fn verify_pair() {
         uart::puts("smp: CPU2 RX fault contained\n");
     }
 }
+
+// Numeric, read-only view for the synchronous boot shell. No peer handles.
+pub(crate) fn shell_metric(key: u64, cpu: u64) -> u64 {
+    let id = cpu as usize;
+    match key {
+        0 => {
+            1 + REPORTS
+                .iter()
+                .skip(1)
+                .filter(|r| r.role.load(Acquire) != 0)
+                .count() as u64
+        }
+        1 => REPORTS.get(id).map_or(0, |r| r.role.load(Acquire) as u64),
+        2 => crate::ram::free() as u64,
+        3 => kernel::hal::ram_bytes() as u64,
+        4 => stats::query(cpu, Some(kernel::bsp::PPI_ARCH_TIMER as u64))
+            .map_or(u64::MAX, |row| row[2]),
+        5 => dynamic::contexts(),
+        6 => dynamic::driver::leases(),
+        _ => u64::MAX,
+    }
+}

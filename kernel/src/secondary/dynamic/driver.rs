@@ -218,3 +218,6 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64) -> Result<u64, u64> {
         _ => Err(8),
     }
 }
+pub(crate) fn leases() -> u64 {
+    OWNERS.iter().filter(|o| o.load(Acquire) != NONE).count() as u64
+}

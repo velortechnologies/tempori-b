@@ -145,6 +145,8 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
                 Err(e) => e,
             }
         }
+        #[cfg(feature = "smp")]
+        (native::GATE, 14) => crate::secondary::shell_metric(regs[0], regs[1]),
         (native::GATE, 9) => spawn_wait(ctx, regs),
         (native::GATE, 10 | 11) => fs_call(ctx, regs),
         _ => native::ENOSYS,
