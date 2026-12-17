@@ -1,5 +1,8 @@
 # EtherCAT transport v1 (Pi 4 devfs)
 
+> **Before entering OP for the first time**, confirm that an engineer is physically
+> present at the red emergency stop button and ready to press it immediately.
+
 On a dedicated cable, with motion inhibited:
 
     start ethercatd -i 0
