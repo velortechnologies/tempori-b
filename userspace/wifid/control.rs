@@ -74,7 +74,7 @@ impl Bus {
         Err(57)
     }
 }
-pub fn check(sd: u32) -> R<()> {
+pub fn check(sd: u32, pmk: Option<&[u8; 32]>) -> R<()> {
     let mut bus = Bus::new(sd);
     let mut mac = [0; 6];
     if bus.ctl(262, false, b"cur_etheraddr\0", &mut mac)? != 6
@@ -88,6 +88,9 @@ pub fn check(sd: u32) -> R<()> {
     write(b"wifid: SDPCM control, unicast MAC OK\n");
     clm(&mut bus)?;
     write(b"wifid: CLM OK\n");
+    if let Some(key) = pmk {
+        return join(&mut bus, key);
+    }
     Ok(())
 }
 fn clm(bus: &mut Bus) -> R<()> {
@@ -114,4 +117,66 @@ fn clm(bus: &mut Bus) -> R<()> {
         return Err(65);
     }
     Ok(())
+}
+fn join(bus: &mut Bus, key: &[u8; 32]) -> R<()> {
+    let country = *b"CZ\0\0\xff\xff\xff\xffCZ\0\0";
+    let mut c = [0; 20];
+    c[..8].copy_from_slice(b"country\0");
+    c[8..].copy_from_slice(&country);
+    bus.ctl(263, true, &c, &mut []).map_err(|_| 70u64)?;
+    let mut events = [0u8; 32];
+    events[..12].copy_from_slice(b"event_msgs\0\0");
+    for e in [0, 3, 7, 16, 46] {
+        events[11 + e / 8] |= 1 << (e % 8)
+    }
+    bus.ctl(263, true, &events[..27], &mut [])
+        .map_err(|_| 71u64)?;
+    for (cmd, x) in [(2, 0u32), (20, 1), (22, 0), (134, 4), (165, 128)] {
+        bus.ctl(cmd, true, &x.to_le_bytes(), &mut [])
+            .map_err(|_| 100 + cmd as u64)?;
+    }
+    bus.ctl(263, true, b"sup_wpa\0\x01\0\0\0", &mut [])
+        .map_err(|_| 72u64)?;
+    let mut pmk = [0; 68];
+    pmk[0] = 32;
+    pmk[4..36].copy_from_slice(key);
+    let res = bus.ctl(268, true, &pmk, &mut []);
+    for x in &mut pmk {
+        unsafe { core::ptr::write_volatile(x, 0) }
+    }
+    res.map_err(|_| 73u64)?;
+    let mut ssid = [0; 36];
+    ssid[0] = 7;
+    ssid[4..11].copy_from_slice(b"at-lab1");
+    bus.ctl(26, true, &ssid, &mut []).map_err(|_| 74u64)?;
+    write(b"wifid: joining\n");
+    let end = now() + 15_000_000_000;
+    let mut b = [0; 1536];
+    while now() < end {
+        let n = match bus.receive(&mut b) {
+            Ok(n) => n,
+            Err(54) => continue,
+            Err(e) => return Err(e),
+        };
+        if b[5] & 15 != 1 {
+            continue;
+        }
+        let off = b[7] as usize;
+        if off + 4 > n {
+            continue;
+        }
+        let pos = off + 4 + 4 * b[off + 3] as usize;
+        if pos + 38 > n || b[pos + 12..pos + 14] != [0x88, 0x6c] {
+            continue;
+        }
+        let event = u32::from_be_bytes(b[pos + 28..pos + 32].try_into().unwrap());
+        let status = u32::from_be_bytes(b[pos + 32..pos + 36].try_into().unwrap());
+        log(b"wifi event/status ", event << 16 | status);
+        if event == 46 && status == 6 {
+            write(b"wifid: WPA2 keyed\n");
+            pause(1000);
+            return Ok(());
+        }
+    }
+    Err(75)
 }

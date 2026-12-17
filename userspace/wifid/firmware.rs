@@ -106,7 +106,7 @@ fn upload(addr: u32, data: &[u8]) -> R<()> {
     }
     Ok(())
 }
-pub fn start() -> R<()> {
+pub fn start(pmk: Option<&[u8; 32]>) -> R<()> {
     // Switch both ends to four data lines, clock stopped while changing divisor.
     wr(0, 7, (rd(0, 7)? & !3) | 2)?;
     w(0x28, 0xf02)?;
@@ -160,7 +160,7 @@ pub fn start() -> R<()> {
         if let Some(v) = mail(sd, get(sd + 0x20)?)? {
             log(b"wifid: mailbox ", v);
             if v & 2 != 0 {
-                return super::control::check(sd);
+                return super::control::check(sd, pmk);
             }
         }
         if now() >= end {

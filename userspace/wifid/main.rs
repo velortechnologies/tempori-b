@@ -138,7 +138,7 @@ fn backplane(mut addr: u32, mut bytes: &mut [u8], tx: bool) -> R<()> {
     }
     Ok(())
 }
-fn probe() -> R<()> {
+fn probe(_pmk: Option<&[u8; 32]>) -> R<()> {
     w(0x34, 0)?;
     w(0x2c, 1 << 24)?;
     until(0x2c, 1 << 24, 0)?;
@@ -235,12 +235,25 @@ fn probe() -> R<()> {
     }
     write(b"wifid: BCM4345 family SDIO F1 OK\n");
     #[cfg(wifi_fw)]
-    firmware::start()?;
+    firmware::start(_pmk)?;
     Ok(())
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
-    let result = probe();
+pub unsafe extern "C" fn _start(args: *const u64) -> ! {
+    let mut pmk = [0u8; 32];
+    let join = unsafe { args.read_unaligned() } == 1;
+    if join {
+        for b in pmk.chunks_mut(8) {
+            match tempori::dynamic::recv(0, now() + 1_000_000_000) {
+                Ok(v) => b.copy_from_slice(&v.to_be_bytes()),
+                Err(e) => exit(e),
+            }
+        }
+    }
+    let result = probe(if join { Some(&pmk) } else { None });
+    for b in &mut pmk {
+        unsafe { core::ptr::write_volatile(b, 0) }
+    }
     IDENT.store(true, Relaxed);
     let _ = w(0x34, 0);
     let _ = w(0x2c, 1 << 24);

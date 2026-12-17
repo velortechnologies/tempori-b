@@ -224,3 +224,17 @@ FIFO read and two matching ID/EROM pairs precede upload. Handle DEVREADY
 and pending FIFO data even without a new frame indication. Local builds
 also embed CLM (not for distribution). Cold + three warm probes passed
 including readback, MAC and clmload_status=0. No association in wifiprobe.
+
+### Wi-Fi join bench test (private firmware build only)
+
+wifijoin is a transient association test, not a persistent interface.
+The lab profile targets at-lab1 (CZ, WPA2 PSK AES). Wait for PMK ready,
+then supply 64 hexadecimal digits representing the derived PMK and LF
+over trusted physical UART without echo. Never put this credential in
+bootargs, logs, the image, source or a command line. The key passes
+in RAM through bsh, devinit and IPC; this is not secure storage or
+a guarantee of complete memory erasure. The command dispatches
+asynchronously; require wifid: WPA2 keyed, not just a shell prompt.
+Two joins on Pi 4 reported AUTH/ASSOC/LINK status 0 and PSK_SUP 6.
+After one second the probe powers the radio down. No IP, DHCP or data
+path yet. ecprobe on the same image returned 8/8 WKC=1 AL=1.

@@ -186,6 +186,9 @@ impl Registry {
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
     let mut devices = Registry::default();
+    let mut key = [0u64; 4];
+    let mut k = 65usize;
+    let mut wifi = None;
     loop {
         let cmd = bootctl::next().unwrap();
         if cmd >> 63 != 0 {
@@ -208,6 +211,9 @@ pub extern "C" fn _start() -> ! {
                 devices.stop_net();
                 continue;
             }
+            if wifi == Some(p) {
+                wifi = None
+            }
             if devices.gpio == Some(p) {
                 devices.gpio = None;
             }
@@ -223,6 +229,40 @@ pub extern "C" fn _start() -> ! {
                 .and_then(|_| devices.start(0))
                 .err()
                 .unwrap_or(0),
+            46 | 48 => {
+                key.fill(0);
+                k = if cmd == 46 && wifi.is_none() { 0 } else { 65 };
+                u64::from(wifi.is_some())
+            }
+            128..=143 if k < 64 => {
+                key[k / 16] = (key[k / 16] << 4) | (cmd & 15);
+                k += 1;
+                0
+            }
+            47 if k == 64 => {
+                k = 65;
+                let res = (|| -> Result<(), u64> {
+                    let pid = launch(3, b"/sbin/wifid", 1)?;
+                    if let Err(e) = grant(pid, Device::Wifi)
+                        .and_then(|_| resume(pid).map(|_| ()))
+                        .and_then(|_| {
+                            for &v in &key {
+                                send_until(pid, v, deadline())?;
+                            }
+                            Ok(())
+                        })
+                    {
+                        drain(pid);
+                        return Err(e);
+                    }
+                    wifi = Some(pid);
+                    Ok(())
+                })();
+                for v in &mut key {
+                    unsafe { core::ptr::write_volatile(v, 0) }
+                }
+                res.err().unwrap_or(0)
+            }
             44 | 45 => devices.probe(cmd == 45).err().unwrap_or(0),
             43 => devices.start_net().err().unwrap_or(0),
             40 => {
