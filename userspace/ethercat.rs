@@ -1,5 +1,7 @@
 //! Single EtherCAT datagram per exchange; no application profiles.
 pub const MAX_DATA: usize = 1486;
+#[path = "ec_plan.rs"]
+pub mod plan;
 pub const BASE: u64 = 32;
 pub fn instance(path: &str) -> Option<u8> {
     let [n] = path
@@ -28,6 +30,7 @@ mod client {
         page: *mut u8,
         live: bool,
     }
+    include!("ec_methods.rs");
     impl Ethercat {
         /// One trusted scheduled client per process. Do not unmap the grant while in use.
         pub unsafe fn open(path: &str) -> Result<Self, u64> {

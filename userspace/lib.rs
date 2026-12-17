@@ -36,9 +36,7 @@ mod ethercat;
 #[path = "cyw43455/protocol.rs"]
 mod sdio_protocol;
 
-#[cfg(test)]
-#[path = "ethercatd/fixed.rs"]
-mod fixed;
+
 
 #[cfg(test)]
 #[path = "ethercatd/cycle.rs"]
@@ -53,3 +51,11 @@ mod lease;
 #[cfg(test)]
 #[path = "usb/mod.rs"]
 mod usb;
+
+#[cfg(test)]
+#[path="netd/routes.rs"]
+mod routes;
+
+#[cfg(test)]
+#[path = "ethercatd/sim.rs"]
+mod ec_sim;

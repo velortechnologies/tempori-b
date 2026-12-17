@@ -67,8 +67,8 @@ def check_echo(peer):
 
 
 def udp(payload, port, reply=False, *, dst_port=7007, omit=False,
-        length=None, pseudo_src=None, flags=0):
-    src, dst = (LOCAL, ROUTER) if reply else (ROUTER, LOCAL)
+        length=None, pseudo_src=None, flags=0, neighbor=ROUTER, hw=GW):
+    src, dst = (LOCAL, neighbor) if reply else (neighbor, LOCAL)
     sport, dport = (dst_port, port) if reply else (port, dst_port)
     n = 8 + len(payload)
     body = struct.pack("!HHHH", sport, dport, n if length is None else length, 0) + payload
@@ -79,7 +79,7 @@ def udp(payload, port, reply=False, *, dst_port=7007, omit=False,
             body = body[:6] + b"\xff\xff" + payload
     ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20+n, 0 if reply else 123,
                      0x4000 if reply else flags, 64 if reply else 39, 17, 0, src, dst)
-    frame = (GW+NIC if reply else NIC+GW) + b"\x08\x00" + checked(ip, 10) + body
+    frame = (hw+NIC if reply else NIC+hw) + b"\x08\x00" + checked(ip, 10) + body
     return frame.ljust(60, b"\0" if reply else b"\xa5")
 
 
@@ -140,15 +140,21 @@ def boot(opts):
         try:
             peer, _ = server.accept()
             with peer:
-                peer.settimeout(5)
+                peer.settimeout(9)
                 expect(peer, arp(BC, NIC, 1, LOCAL, ZERO, ROUTER))
                 send(peer, arp(NIC, GW, 2, ROUTER, NIC, LOCAL))
                 # No incoming UDP or further RX to kick the driver's TX path.
                 expect(peer, udp(b"pi", 9000, reply=True, dst_port=7026))
+                other, hw = bytes([10,0,2,33]), bytes.fromhex("022233445533")
+                expect(peer, arp(BC, NIC, 1, LOCAL, ZERO, other))
+                send(peer, arp(NIC, hw, 2, other, NIC, LOCAL))
+                expect(peer, udp(b"second",9011,reply=True,dst_port=7026,neighbor=other,hw=hw))
                 for i, size in enumerate([0, 1, 17, 18, 19, 255, 1471, 1472] * 2):
                     payload = bytes((i+j) % 256 for j in range(size))
-                    send(peer, udp(payload, 56000+i, dst_port=7026))
-                    expect(peer, udp(payload, 56000+i, reply=True, dst_port=7026))
+                    dest = dict(neighbor=other, hw=hw) if i % 2 else {}
+                    local_port = [7026,18026,49152][i % 3]
+                    send(peer, udp(payload, 56000+i, dst_port=local_port, **dest))
+                    expect(peer, udp(payload, 56000+i, reply=True, dst_port=local_port, **dest))
                 bad = arp(BC, GW, 1, ROUTER, ZERO, LOCAL)
                 # A following valid request fences every rejected frame.
                 expected=[]
@@ -177,7 +183,7 @@ def boot(opts):
                             raise RuntimeError("early guest exit")
                         log.extend(data)
                 for marker in (b"armed RX crash probe", b"fault EC=60 ISS=9", b"armed fault + reset + reclaim OK",
-                               b"gateway ARP learned", b"SDK timeout + TX OK", b"IRQ48 + three EL0 processes + page balance OK",
+                               b"gateway ARP learned", b"SDK timeout + TX OK", b"DHCP renew/rebind OK", b"dual link DHCP install and withdraw OK", b"IRQ48 + six EL0 processes + page balance OK",
                                b"proc: lifecycle OK", b"] 0: ready"):
                     if marker not in log:
                         raise RuntimeError("missing "+str(marker))

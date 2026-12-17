@@ -1,6 +1,8 @@
 //! PID 0. Owns launch/lease/reap rights; service policy is in procd.
 #![no_std]
 #![no_main]
+#[path = "../netctl.rs"]
+mod netctl;
 use tempori::{
     bootctl,
     driver::{self, Device},
@@ -107,6 +109,7 @@ pub extern "C" fn _start() -> ! {
         cpu,
         p: [0, manager, NO, NO, NO, NO],
     };
+    let mut bridge = netctl::Bridge::default();
     loop {
         let cmd = bootctl::next().unwrap();
         if cmd >> 63 != 0 {
@@ -119,8 +122,10 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         let result = match cmd {
+            92 | 93 | 100..=123 | 144..=159 | 180..=254 => bridge.call(s.p[2], cmd),
             1 => s.manage(10).and_then(|_| s.manage(11)).err().unwrap_or(0),
             2..=7 => s.manage(cmd).err().unwrap_or(0),
+            40 => 0,
             16..=21 => s.p[cmd as usize - 16],
             255 => {
                 s.stop(1).unwrap();

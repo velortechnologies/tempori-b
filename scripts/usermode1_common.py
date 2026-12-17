@@ -32,11 +32,17 @@ def write_initrd_tar(path: str, init: bytes | None = None, bindir: Path | None =
             folder.mode = 0o755
             tf.addfile(folder)
         if bindir is not None:
-            for name in ("bsh", "ls", "env", "cat", "barectl"):
-                if name == "barectl" and not (bindir / name).exists():
+            for name in ("bsh", "ls", "env", "cat", "barectl", "motor-demo"):
+                if name in ("barectl", "motor-demo") and not (bindir / name).exists():
                     continue
                 program = (bindir / name).read_bytes()
                 item = tarfile.TarInfo("bin/" + name)
+                item.mode = 0o755
+                item.size = len(program)
+                tf.addfile(item, io.BytesIO(program))
+            for program_path in sorted((bindir / "bin").glob("*")):
+                program = program_path.read_bytes()
+                item = tarfile.TarInfo("bin/" + program_path.name)
                 item.mode = 0o755
                 item.size = len(program)
                 tf.addfile(item, io.BytesIO(program))
@@ -51,7 +57,7 @@ def write_initrd_tar(path: str, init: bytes | None = None, bindir: Path | None =
         ti.type = tarfile.REGTYPE
         tf.addfile(ti, io.BytesIO(elf))
         if bindir is not None:
-            for name in ("capd", "procd", "captest", "pltest", "bird", "ascheck", "aschild", "dyninit", "dynchild", "barecheck", "barefault", "devinit", "dhcpd", "cyw43455", "broadcom-genet", "ethercatd", "ecprobe", "ecat-ctl", "imuread", "imud", "ioinit", "gpiod", "i2cd", "drvinit", "uartd", "dmad", "usbinit", "usbd", "netinit", "virtio-netd", "netd", "udpd", "vfsd", "beacon", "bareio", "bareignore", "broot", "bclient"):
+            for name in ("capd", "procd", "captest", "pltest", "bird", "ascheck", "aschild", "dyninit", "dynchild", "barecheck", "barefault", "motor-bench", "motor-mode", "encoder", "devinit", "dhcpd", "cyw43455", "broadcom-genet", "ethercatd", "ecprobe", "ecat-ctl", "imuread", "imud", "ioinit", "gpiod", "i2cd", "drvinit", "uartd", "dmad", "usbinit", "usbd", "netinit", "virtio-netd", "netd", "udpd", "vfsd", "beacon", "bareio", "bareignore", "broot", "bclient"):
                 if not (bindir / name).exists():
                     continue
                 program = (bindir / name).read_bytes()

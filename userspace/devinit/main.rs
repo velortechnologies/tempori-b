@@ -1,6 +1,8 @@
 //! Userspace registry behind vfsd and scheduled open. One physical BSC1.
 #![no_std]
 #![no_main]
+#[path = "../netctl.rs"]
+mod netctl;
 use tempori::{
     bootctl, devfs,
     dynamic::*,
@@ -23,6 +25,9 @@ fn launch(cpu: u8, path: &[u8], arg: u64) -> Result<Pid, u64> {
     .spawn(path, arg)
 }
 fn drain(p: Pid) {
+    if p == 0 {
+        return;
+    }
     let _ = kill(p);
     let _ = wait(p, deadline());
 }
@@ -74,7 +79,11 @@ impl Registry {
                 return Err(3);
             };
             connect(p, server)?;
-            send(server, p)?;
+            let tag=if path==b"/sbin/motor-bench" {
+                tempori::ethercat::BENCH_SESSION | if arg==1 {tempori::ethercat::BENCH_STROKE} else {0}
+            }else{0};
+            if p>>62!=0{return Err(3)}
+            send(server,p|tag)?;
             send(p, server)?;
             if wait(p, now() + 4_000_000_000)? != 0 {
                 return Err(5);
@@ -101,11 +110,14 @@ impl Registry {
             }
         }
     }
-    fn start_net(&mut self) -> Result<(), u64> {
+    fn start_net(&mut self, existing: Option<Pid>) -> Result<(), u64> {
         if self.net.is_some() || self.ec.is_some() {
             return Err(2);
         }
-        let stack = launch(1, b"/sbin/netd", 0)?;
+        let stack = match existing {
+            Some(p) => p,
+            None => launch(1, b"/sbin/netd", 0)?,
+        };
         let mut ids = [stack, 0, 0];
         let result = (|| {
             for (j, path, cpu) in [
@@ -122,15 +134,23 @@ impl Registry {
                 .spawn(path, 0)?;
             }
             grant(ids[1], Device::Genet)?;
-            send(stack, ids[1])?;
-            resume(stack)?;
-            send_until(stack, ids[2], deadline())?;
+            if existing.is_some() {
+                netctl::attach(stack, false, ids[1], ids[2], 0)?
+            } else {
+                send(stack, ids[1])?;
+                resume(stack)?;
+                send_until(stack, ids[2], deadline())?;
+            }
             resume(ids[2])?;
             resume(ids[1])?;
             Ok(())
         })();
         if result.is_err() {
-            for p in ids.into_iter().rev().filter(|p| *p != 0) {
+            for p in ids
+                .into_iter()
+                .rev()
+                .filter(|p| *p != 0 && Some(*p) != existing)
+            {
                 drain(p)
             }
         } else {
@@ -234,11 +254,40 @@ pub extern "C" fn _start() -> ! {
     let mut used = 25usize;
     let mut key = [0u64; 4];
     let mut k = 65usize;
-    let mut wifi: Option<(Pid, Pid, Pid)> = None;
+    let mut wifi: Option<(Pid, Pid, Pid, Pid)> = None;
+    let mut reader = None;
+    let mut image = None;
+    let mut subscriber = 0;
+    let mut bridge = netctl::Bridge::default();
     loop {
         let cmd = bootctl::next().unwrap();
         if cmd >> 63 != 0 {
             let p = cmd & !(1 << 63);
+            if reader == Some(p) {
+                reader = None;
+                let _ = wait(p, deadline());
+                continue;
+            }
+            if p == subscriber || devices.ec.is_some_and(|(_, s)| s == p) {
+                if let Some(r) = reader.take() {
+                    drain(r)
+                }
+            }
+
+            let group = devices
+                .net
+                .as_mut()
+                .filter(|g| g[2] == p)
+                .map(|g| (g[0], &mut g[2]))
+                .or_else(|| wifi.as_mut().filter(|w| w.3 == p).map(|w| (w.1, &mut w.3)));
+            if let Some((stack, slot)) = group {
+                let _ = wait(p, deadline());
+                *slot = 0;
+                if netctl::request(stack, 11 << 56, &[p]) != Ok(0) {
+                    write(b"net: client cleanup failed\n")
+                }
+                continue;
+            }
             if devices.net.is_some_and(|group| group.contains(&p)) {
                 let [s, n, _] = devices.net.unwrap();
                 write(if p == s {
@@ -255,21 +304,36 @@ pub extern "C" fn _start() -> ! {
                 }
                 write(&msg);
                 devices.stop_net();
+                if let Some((w, _, d, app)) = wifi.take() {
+                    for q in [w, d, app] {
+                        if q != 0 {
+                            drain(q)
+                        }
+                    }
+                }
                 continue;
             }
-            if let Some((w, s, d)) = wifi
-                && (p == w || p == s)
+            if let Some((w, s, d, app)) = wifi
+                && (p == w || p == s || p == app)
             {
                 wifi = None;
-                drain(if p == s { w } else { s });
+                if let Some([_, n, a]) = devices.net.take() {
+                    drain(n);
+                    drain(a)
+                }
+                for q in [app, s, w] {
+                    if q != p {
+                        drain(q)
+                    }
+                }
                 if d != 0 {
                     drain(d)
                 }
             }
-            if let Some((w, s, d)) = wifi
+            if let Some((w, s, d, app)) = wifi
                 && p == d
             {
-                wifi = Some((w, s, 0));
+                wifi = Some((w, s, 0, app));
                 write(b"dhcpd exited\n");
             }
             if devices.ec.is_some_and(|(_, pid)| pid == p) {
@@ -285,6 +349,68 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         let value = match cmd {
+            94 if reader.is_none() => (|| -> Result<(), u64> {
+                let (_, _, _, app) = wifi.ok_or(3u64)?;
+                let (0, server) = devices.ec.ok_or(3u64)? else {
+                    return Err(3);
+                };
+                if app == 0 {
+                    return Err(3);
+                }
+                if image.is_none() {
+                    image = Some(tempori::shm::create(1)?);
+                }
+                let page = image.unwrap();
+                if subscriber != app {
+                    page.send_to(app, tempori::shm::Access::Read)?;
+                    subscriber = app
+                }
+                let p = launch(1, b"/sbin/encoder", 0)?;
+                let res = (|| -> Result<(), u64> {
+                    page.send_to(p, tempori::shm::Access::ReadWrite)?;
+                    resume(p)?;
+                    if recv(p, deadline())? != devfs::OPEN | tempori::ethercat::BASE {
+                        return Err(3);
+                    }
+                    connect(p, server)?;
+                    send(server, p)?;
+                    send(p, server)?;
+                    if recv(p, now() + 2_000_000_000)? != 1 {
+                        return Err(5);
+                    }
+                    Ok(())
+                })();
+                if res.is_err() {
+                    drain(p)
+                } else {
+                    reader = Some(p)
+                }
+                res
+            })()
+            .err()
+            .unwrap_or(0),
+            95 => {
+                if let Some(r) = reader.take() {
+                    drain(r)
+                }
+                0
+            }
+            96 if reader.is_none() && matches!(devices.ec, Some((0,_))) =>
+                devices.ec_launch(b"/sbin/motor-mode",0,None).err().unwrap_or(0),
+            96 => 2,
+            97 | 98 if reader.is_none() && matches!(devices.ec, Some((0,_))) =>
+                devices.ec_launch(b"/sbin/motor-bench",cmd-97,None).err().unwrap_or(0),
+            97 | 98 => 2,
+            91 if reader.is_some() => 2,
+
+            92 | 93 | 100..=123 | 144..=159 | 180..=254 => bridge.call(
+                devices
+                    .net
+                    .map(|a| a[0])
+                    .or_else(|| wifi.map(|w| w.1))
+                    .unwrap_or(u64::MAX),
+                cmd,
+            ),
             1 => devices
                 .start_gpio()
                 .and_then(|_| devices.start(0))
@@ -303,7 +429,11 @@ pub extern "C" fn _start() -> ! {
             47 if k == 64 => {
                 k = 65;
                 let res = (|| -> Result<(), u64> {
-                    let s = launch(1, b"/sbin/netd", 4)?;
+                    let existing = devices.net.map(|g| g[0]);
+                    let s = match existing {
+                        Some(p) => p,
+                        None => launch(1, b"/sbin/netd", 4)?,
+                    };
                     let pid = match (Launch {
                         cpu: 3,
                         priority: 12,
@@ -315,7 +445,9 @@ pub extern "C" fn _start() -> ! {
                     {
                         Ok(p) => p,
                         Err(e) => {
-                            drain(s);
+                            if existing.is_none() {
+                                drain(s);
+                            }
                             return Err(e);
                         }
                     };
@@ -331,14 +463,44 @@ pub extern "C" fn _start() -> ! {
                         Ok(p) => p,
                         Err(e) => {
                             drain(pid);
-                            drain(s);
+                            if existing.is_none() {
+                                drain(s);
+                            }
+                            return Err(e);
+                        }
+                    };
+                    let app = match (Launch {
+                        cpu: 1,
+                        priority: 12,
+                        policy: Policy::Fifo,
+                        held: true,
+                        peer: Some(s),
+                    })
+                    .spawn(b"/sbin/udpd", 4)
+                    {
+                        Ok(p) => p,
+                        Err(e) => {
+                            drain(pid);
+                            drain(d);
+                            if existing.is_none() {
+                                drain(s);
+                            }
                             return Err(e);
                         }
                     };
                     if let Err(e) = grant(pid, Device::Wifi)
-                        .and_then(|_| send(s, pid))
-                        .and_then(|_| resume(s))
-                        .and_then(|_| send_until(s, d, deadline()))
+                        .and_then(|_| {
+                            if existing.is_some() {
+                                netctl::attach(s, true, pid, app, d)
+                            } else {
+                                send(s, pid)?;
+                                resume(s)?;
+                                send_until(s, d, deadline())?;
+                                send_until(s, app, deadline())?;
+                                Ok(())
+                            }
+                        })
+                        .and_then(|_| resume(app))
                         .and_then(|_| resume(d))
                         .and_then(|_| resume(pid).map(|_| ()))
                         .and_then(|_| {
@@ -348,12 +510,15 @@ pub extern "C" fn _start() -> ! {
                             Ok(())
                         })
                     {
+                        drain(app);
                         drain(pid);
                         drain(d);
-                        drain(s);
+                        if existing.is_none() {
+                            drain(s);
+                        }
                         return Err(e);
                     }
-                    wifi = Some((pid, s, d));
+                    wifi = Some((pid, s, d, app));
                     Ok(())
                 })();
                 for v in &mut key {
@@ -397,7 +562,7 @@ pub extern "C" fn _start() -> ! {
                 .unwrap_or(0)
             }
             44 => devices.probe().err().unwrap_or(0),
-            43 => devices.start_net().err().unwrap_or(0),
+            43 => devices.start_net(wifi.map(|w| w.1)).err().unwrap_or(0),
             40 => {
                 devices.bus.map_or(0, |(id, _)| 256 + id as u64)
                     | devices.ec.map_or(0, |(id, _)| ((id as u64) + 1) << 10)
@@ -410,8 +575,21 @@ pub extern "C" fn _start() -> ! {
                 devices.start((cmd - 60) as u8).err().unwrap_or(0)
             }
             255 => {
+                if let Some(r) = reader.take() {
+                    drain(r)
+                }
                 if let Some((_, p)) = devices.ec.take() {
                     drain(p)
+                }
+                if let Some((w, s, d, a)) = wifi.take() {
+                    for q in [w, d, a] {
+                        if q != 0 {
+                            drain(q)
+                        }
+                    }
+                    if devices.net.is_none() {
+                        drain(s)
+                    }
                 }
                 devices.stop_net();
                 devices.stop();

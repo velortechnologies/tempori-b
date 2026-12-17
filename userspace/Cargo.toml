@@ -6,3 +6,6 @@ publish = false
 
 [lib]
 path = "lib.rs"
+
+[dev-dependencies]
+tempori-cia402 = {path="../tempori-cia402"}

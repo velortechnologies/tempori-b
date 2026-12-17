@@ -1,0 +1,15 @@
+[package]
+name = "motor-demo"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+tempori-tgz = { path = "../../tempori-tgz" }
+
+[[bin]]
+name = "motor-demo"
+path = "main.rs"
+
+[target.'cfg(target_os = "none")'.dependencies]
+tempori = {path=".."}

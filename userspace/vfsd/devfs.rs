@@ -7,6 +7,15 @@ fn node(mut index: u64, only: bool, out: &mut [u8]) -> i64 {
         return 0;
     }
     if !only {
+        let mask = tempori::net::devices();
+        for (bit, name) in [(3, b"net".as_slice()), (1, b"eth0"), (2, b"wlan0")] {
+            if mask & bit != 0 {
+                if index == 0 {
+                    return entry(name, false, out);
+                }
+                index -= 1
+            }
+        }
         if g & 512 != 0 {
             if index == 0 {
                 return entry(b"gpio0", false, out);
@@ -43,7 +52,7 @@ macro_rules! backend {
                     return -21;
                 }
                 let mut buf = [0; 16];
-                for i in 0..3 {
+                for i in 0..6 {
                     let n = node(i, $only, &mut buf);
                     if n <= 0 {
                         break;

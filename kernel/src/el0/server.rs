@@ -35,6 +35,7 @@ impl Server {
             sdk_path: Cell::new([0; 256]),
             server: None,
             identity: 2,
+            console_tool: b"",
             can_manage_bare: false,
             reply: Cell::new(None),
         };

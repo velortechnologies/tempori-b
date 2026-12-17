@@ -420,3 +420,5 @@ pub mod ethercat;
 
 #[path = "usb/mod.rs"]
 pub mod usb;
+#[path="net.rs"]
+pub mod net;

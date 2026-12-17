@@ -56,6 +56,25 @@ def boot(args, fault=False):
                 assert set(a)==set("init procd netd udpd virtio-netd vfsd bsh".split())
                 link()
                 exchange()
+                if args=="smp=3":
+                    import active_peer
+                    active_peer.check(peer,p.stdin,until)
+                shell("ip addr","eth0 10.0.2.15/24")
+                shell("cat /bird/sys/net/addr","eth0 10.0.2.15/24")
+                assert "net" in shell("ls /bird/dev").splitlines()
+                shell("ip route add default via 10.0.2.2 dev eth0","ok")
+                assert "0.0.0.0/0 via 10.0.2.2" in shell("ip route")
+                remote=bytes([172,16,2,5])
+                net.send(peer,net.udp(b"via",56002,dst_port=7026,neighbor=remote))
+                net.expect(peer,net.udp(b"via",56002,reply=True,dst_port=7026,neighbor=remote))
+                shell("ip route del default dev eth0","ok")
+                shell("ip route add default via 172.16.0.1 dev eth0","ip: unavailable or invalid request")
+                shell("ip addr replace 10.0.2.15/23 dev eth0","ok")
+                if args=="smp=3":
+                    import active_peer
+                    active_peer.check(peer,p.stdin,until,cold=True)
+                shell("ip addr","eth0 10.0.2.15/23")
+                shell("ip addr auto dev eth0","ok")
                 shell("start net","ok")
                 shell("enable beacon","ok")
                 assert ps()==a

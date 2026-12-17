@@ -68,35 +68,11 @@ fn search(cmd: &[u8], args: &[u8; 256], env: &[u8; 256]) -> i64 {
     }
     -2
 }
-#[path = "../ec_cli.rs"]
-mod ec_cli;
 fn execute(line: &[u8], env: &mut [u8; 256]) {
     let mut words = line
         .split(|b| b.is_ascii_whitespace())
         .filter(|s| !s.is_empty());
     let Some(cmd) = words.next() else { return };
-    if cmd == b"ecat-ctl" && cfg!(pi_lab) {
-        let tail = &line[(cmd.as_ptr() as usize - line.as_ptr() as usize) + cmd.len()..];
-        let Some(packet) = ec_cli::parse(tail) else {
-            write(ec_cli::HELP);
-            return;
-        };
-        if tempori::bootctl::request(90) != 0 {
-            return;
-        }
-        for v in packet {
-            for n in [v >> 4, v & 15] {
-                if tempori::bootctl::request(160 + n as u64) != 0 {
-                    write(b"ecat-ctl: control failed\n");
-                    return;
-                }
-            }
-        }
-        if tempori::bootctl::request(91) != 0 {
-            write(b"ecat-ctl: failed\n")
-        }
-        return;
-    }
     if cmd == b"cd" {
         let path = words.next().unwrap_or(b"/");
         if words.next().is_some() {
@@ -110,174 +86,6 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         }
         return;
     }
-    if cmd == b"start" && words.clone().eq([b"net".as_slice()]) && cfg!(pi_lab) {
-        write(if tempori::bootctl::request(43) == 0 {
-            b"starting\r\n"
-        } else {
-            b"net: failed\r\n"
-        });
-        return;
-    }
-    if cmd == b"wifijoin" && cfg!(pi_lab) && words.clone().next().is_none() {
-        if tempori::bootctl::request(46) != 0 {
-            return;
-        }
-        write(b"PMK ready\n");
-        let mut ok = true;
-        let mut n = 0;
-        loop {
-            let b = tempori::read_byte();
-            if b == 10 || b == 13 {
-                break;
-            }
-            if n >= 64 || !b.is_ascii_hexdigit() {
-                ok = false;
-                continue;
-            }
-            let x = if b <= b'9' {
-                b - b'0'
-            } else {
-                b.to_ascii_lowercase() - b'a' + 10
-            };
-            if tempori::bootctl::request(128 + x as u64) != 0 {
-                ok = false
-            }
-            n += 1;
-        }
-        let code = tempori::bootctl::request(if ok && n == 64 { 47 } else { 48 });
-        if !ok || n != 64 || code != 0 {
-            write(b"wifi: input rejected\n")
-        }
-        return;
-    }
-    if cfg!(pi_lab)
-        && ((cmd == b"start" && words.clone().next() == Some(b"ethercatd" as &[u8]))
-            || (cmd == b"ecprobe" && words.clone().next().is_some()))
-    {
-        let start = cmd == b"start";
-        if start {
-            words.next();
-        }
-        if let (Some(b"-i"), Some([d]), None) = (words.next(), words.next(), words.next())
-            && d.is_ascii_digit()
-        {
-            let code = if start { 70 } else { 80 };
-            write(
-                if tempori::bootctl::request(code + u64::from(d - b'0')) == 0 {
-                    b"ok\r\n"
-                } else {
-                    b"ethercat: unavailable\r\n"
-                },
-            )
-        } else {
-            write(b"usage: start ethercatd -i N | ecprobe -i N\r\n")
-        }
-        return;
-    }
-    if cmd == b"ecprobe" && cfg!(pi_lab) && words.clone().next().is_none() {
-        if tempori::bootctl::request(45) != 0 {
-            write(b"ec: probe unavailable\r\n")
-        }
-        return;
-    }
-    if cmd == b"wifiprobe" && cfg!(pi_lab) && words.clone().next().is_none() {
-        if tempori::bootctl::request(44) != 0 {
-            write(b"wifi: probe failed\r\n")
-        }
-        return;
-    }
-    if cmd == b"gpiotest" && words.clone().next().is_none() {
-        if tempori::bootctl::request(42) != 0 {
-            write(b"gpio: unavailable\r\n")
-        }
-        return;
-    } else if cmd == b"imu" && words.clone().next().is_none() {
-        if tempori::bootctl::request(41) != 0 {
-            write(b"imu: unavailable\r\n")
-        }
-        return;
-    }
-    if matches!(cmd, b"start" | b"restart") && words.clone().next() == Some(b"i2cd" as &[u8]) {
-        words.next();
-        if let (Some(b"-i"), Some([d]), None) = (words.next(), words.next(), words.next())
-            && d.is_ascii_digit()
-        {
-            let code = if cmd == b"start" { 50 } else { 60 };
-            write(
-                if tempori::bootctl::request(code + u64::from(d - b'0')) == 0 {
-                    b"ok\r\n"
-                } else {
-                    b"service: failed\r\n"
-                },
-            );
-        } else {
-            write(b"usage: start|restart i2cd -i 0..9\r\n")
-        }
-        return;
-    }
-    if cmd == b"ps" {
-        let mut d = [0u8; 20];
-        for (i, name) in [
-            b"init" as &[u8],
-            b"procd",
-            b"netd",
-            b"virtio-netd",
-            b"udpd",
-            b"beacon",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let mut pid = tempori::bootctl::request(16 + i as u64);
-            if pid == -1 {
-                continue;
-            }
-            if pid < 0 {
-                write(b"ps: unavailable\r\n");
-                return;
-            }
-            let mut n = 20;
-            loop {
-                n -= 1;
-                d[n] = b'0' + (pid % 10) as u8;
-                pid /= 10;
-                if pid == 0 {
-                    break;
-                }
-            }
-            write(&d[n..]);
-            write(b" ");
-            write(name);
-            write(b"\r\n");
-        }
-        write(b"boot:1 bsh\r\nboot:2 vfsd\r\n");
-        return;
-    }
-    if matches!(cmd, b"enable" | b"start" | b"restart") {
-        let k = match words.next() {
-            Some(b"net" | b"virtio-netd" | b"netd" | b"udpd") => 0,
-            Some(b"beacon") => 1,
-            _ => {
-                write(b"service: unknown\r\n");
-                return;
-            }
-        };
-        if words.next().is_some() {
-            write(b"service: one name required\r\n");
-            return;
-        }
-        let op = match cmd {
-            b"enable" => 2,
-            b"start" => 4,
-            _ => 6,
-        };
-        write(if tempori::bootctl::request(op + k) == 0 {
-            b"ok\r\n"
-        } else {
-            b"service: failed\r\n"
-        });
-        return;
-    }
     if cmd == b"unset" {
         let key = words.next().unwrap_or(b"");
         if words.next().is_some() {
@@ -287,7 +95,9 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         update(env, key, None);
         return;
     }
-    if let Some(i) = cmd.iter().position(|&b| b == b'=') {
+    if let Some(i) = cmd.iter().position(|&b| b == b'=')
+        && !cmd[..i].contains(&b'/')
+    {
         if words.next().is_some() {
             write(b"usage: NAME=value\r\n");
             return;

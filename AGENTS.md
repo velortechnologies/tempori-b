@@ -53,3 +53,16 @@ Meeting doctrine: **`rtos/meetings/pi-2`** (Tabularium).
 ## Formatting
 
 Run `cargo fmt --all` after Rust edits (`just fmt`).
+
+## Tempori Bird: Velor Atlas is part of the main push checklist
+
+Before pushing commits to `main`, review the whole outgoing range, not just
+the last commit. If architecture changes or a module is added, moved, removed
+or renamed, update the public Velor Atlas section in the same delivery
+(`atlas` repository, `docs/tempori-bird/`, https://atlas.velor.is/tempori-bird/).
+Update affected source maps, interfaces, diagrams and their sources, profiles,
+limitations and verification notes. Check the rendered pages and links.
+Keep the R&D / no release notice until release status explicitly changes.
+Never publish private infrastructure, credentials or board-specific secrets.
+Report the matching Atlas revision and publication status; if Atlas access or
+publishing is blocked, flag it before the main push rather than silently skipping it.

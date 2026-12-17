@@ -47,13 +47,13 @@ impl Interface {
     }
     #[cfg(test)]
     pub fn input(&mut self, f: &[u8], out: &mut [u8]) -> usize {
-        self.dispatch(f, out, |_, _, _| {})
+        self.dispatch(f, out, |_, _, _, _| {})
     }
     pub fn dispatch(
         &mut self,
         f: &[u8],
         out: &mut [u8],
-        deliver: impl FnMut(Ip, u16, &[u8]),
+        deliver: impl FnMut(Ip, u16, u16, &[u8]),
     ) -> usize {
         #[cfg(pi_lab)]
         if f.get(6..12) != Some(LAB_PEER.as_slice()) || f.get(..6) != Some(self.mac.as_slice()) {

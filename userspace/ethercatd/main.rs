@@ -14,8 +14,12 @@ use tempori::{
 };
 mod coe;
 mod cycle;
-mod fixed;
+use tempori_tgz as fixed;
 mod master;
+#[path = "../motor-demo/models.rs"]
+mod models;
+#[path = "../motor-demo/limits.rs"]
+mod limits;
 fn run(arg: u64) -> Result<(), u64> {
     let id = devfs::parse(arg).ok_or(3u64)?;
     phy::up()?;
@@ -26,7 +30,29 @@ fn run(arg: u64) -> Result<(), u64> {
         end: 0,
     };
     loop {
-        let peer = recv(0, u64::MAX)?;
+        let tag = recv(0, u64::MAX)?;
+        let peer = tag & !(BENCH_SESSION | BENCH_STROKE);
+        if tag & BENCH_SESSION != 0 {
+            let Ok(permit) = limits::request(tag & BENCH_STROKE != 0) else {
+                let _ = send(peer, BENCH_REPLY | (32 << 32));
+                continue;
+            };
+            let mut beat =
+                |seq: u64, end: u64| send(peer, seq).is_ok() && recv(peer, end) == Ok(seq);
+            if !beat(0, now() + 250_000_000) {
+                continue;
+            }
+            let result = master.bench(permit, beat);
+            let word = match result {
+                Ok(pos) => pos as u32 as u64,
+                Err(e) => (e & 0x7fffffff) << 32,
+            };
+            let _ = send(peer, BENCH_REPLY | word);
+            continue;
+        }
+        if tag != peer {
+            continue;
+        }
         let h = create(1)?;
         let page = h.map(ReadWrite)?;
         if h.send_to(peer, ReadWrite).is_ok() {

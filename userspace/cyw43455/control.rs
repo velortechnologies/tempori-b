@@ -23,6 +23,9 @@ impl Bus {
                 firmware::put(self.sd + 0x20, 0x40)?;
                 break;
             }
+            if quiet && tempori::process::poll_signal(2).is_ok() {
+                return Err(54);
+            }
             if now() >= end {
                 if quiet {
                     return Err(54);

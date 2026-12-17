@@ -30,7 +30,7 @@ A private socket and an independent Python peer are used by test-net.
   TTL 64, DF set, ID zero. Echo identifier, sequence and 0..1472 data bytes
   are preserved; input padding is ignored. No outbound ping client.
   Use the isolated test peer below, not host ping through user-mode NAT.
-* UDP Echo is built into netd on 10.0.2.15:7007 under the same local-only
+* UDP Echo is built into netd on 10.0.2.15:7007 under the same profile-specific
   IPv4 policy. The UDP length must match the IP payload exactly. RX accepts
   an omitted IPv4 UDP checksum; otherwise it verifies the pseudo-header
   and datagram. TX always checksums (computed zero becomes 0xffff).
@@ -76,39 +76,117 @@ outgoing gateway request, sends the corresponding reply, injects 6 invalid ARP a
 32 ARP, 32 ICMP and 32 UDP replies byte-for-byte, including bursts of
 eight. The 8-CPU case mixes shared, isolated, dedicated and bare roles.
 
-## UDP socket SDK v1
 
-The net profile starts a third EL0 child, /sbin/udpd, on CPU1. Replace
-userspace/udpd/main.rs for another client. netinit selects netd as its
-only non-root IPC peer (second startup word). In the trusted startup code:
+## IPv4 management and UDP SDK v4 (supersedes fixed-peer examples)
 
-```rust
-use tempori::socket::{UdpSocket, HOST, PORT, MAX};
-let mut socket = unsafe { UdpSocket::bind(stack, PORT, u64::MAX) }?;
-socket.send_to(b"pi", (HOST, 9000))?;
-let mut buf = [0; MAX];
-let (n, from) = socket.recv_from(&mut buf, deadline)?;
-```
+One netd waits on two driver PID lanes. eth0 uses VirtIO or the Pi
+GENET lab profile; wlan0 uses cyw43455. The Pi supervisor attaches
+the second driver to the same stack. EtherCAT excludes GENET from IP.
+Do not start IP on a cable connected to industrial equipment.
+No forwarding between interfaces. No DNS, TCP or IPv6.
 
-This is a provisioned endpoint, not POSIX bind: one process, fixed
-10.0.2.15:7026, peer IP 10.0.2.2 only (the learned gateway MAC).
-Remote ports 0, 7007 and 7026 are excluded. No DNS or routing.
-Bind once; stack must keep the mapping alive. netinit stops and reaps
-the app before allowing netd to exit on normal test shutdown.
+The console Network::open("/bird/dev/net") API uses the supervisor
+bridge, not POSIX file writes. Only PID 0 forwards binary configuration
+requests; vfsd has read-only queries. The interface nodes are presence
+indicators. Scheduled UDP clients receive stack PID + SHM from their
+supervisor, not administrative access. Read /bird/sys/net/{addr,link,
+route,neigh}; these are independent live samples, not atomic snapshots.
 
-netd grants one RW page, not the DMA pool. Each half has a single
-datagram slot, atomic bytes and a release/acquire port + length word.
-The stack bounds-checks the untrusted metadata and fixes both IPs and
-the local port. An IPC word wakes the receiver. A full RX slot drops
-new traffic. recv_from takes an absolute monotonic ns deadline (6 timeout);
-short buffer consumes the packet (3). send_to returns the queued length,
-not delivery; 2 busy, 3 bad length/port, 8 disallowed IP. Before gateway
-ARP resolves one TX may remain queued indefinitely. No retry guarantee.
+    ip link
+    ip addr
+    ip route
+    ip neigh
+    ip addr replace 192.168.10.2/24 dev eth0
+    ip route add default via 192.168.10.1 dev eth0
+    ip route del default dev eth0
+    ip addr auto dev eth0
 
-RX uses IRQ48. TX is event-driven: the application sends a word after
-publishing; netd waits on both PID lanes, then signals the driver (bit 2).
-The driver waits for signal or IRQ48 with no periodic deadline. Learning
-the gateway also triggers a TX check to drain pre-ARP data. The demo echoes permitted datagrams;
-only nettest initiates a probe. scripts/net-smoke.py checks timeout,
-unsolicited "pi" then 16 application replies including 0 and 1472 bytes,
-alongside the original 96 responses. Isolated QEMU test network only.
+One IPv4 address per device; add and replace both set it. auto restores
+the wired lab default or restarts wireless DHCP. Prefixes /1 through /30.
+Eight static gateway routes, unique canonical prefixes /0 through /32.
+Longest prefix wins; connected wins same-prefix ties, static default beats
+DHCP default. Gateways must be directly reachable. No persistence.
+Per-interface ARP cache: eight entries, 30 s, one pending query (1 s).
+Separate dhcpd supplies address, contiguous subnet mask, first router and
+lease seconds. Expiry, NAK or reported link loss removes DHCP state;
+static routes stay configured, skipped if their gateway is unreachable.
+DHCP options 58/59 set T1/T2 (defaults 1/2 and 7/8 of the lease;
+invalid ordering falls back to both defaults). At T1 the client unicasts
+DHCPREQUEST to the server using the last ACK's Ethernet source as next hop.
+At T2 it broadcasts and accepts a different server. This assumes a stable
+return path, not general relay discovery. The address stays installed
+until NAK, expiry or reset. Timer checks use wireless link ticks, including
+idle polls. No persistent leases. Driver death may terminate the group.
+
+    let mut a = unsafe { UdpSocket::bind(stack, 8080, deadline)? };
+    let mut b = a.bind_more(0)?;
+    b.bind_addr([10,90,1,103])?;
+    let port = b.local_port();
+    b.send_to(b"pi", ([10,90,1,64], 9000))?;
+    let ready = UdpSocket::poll(&[&a,&b], deadline)?;
+    let (n, from) = if ready==0 { a.try_recv_from(&mut buf)? }
+                    else { b.try_recv_from(&mut buf)? };
+
+Four client slots, supervisor-provisioned (two exercised). One thread per
+client; 64 bindings per process; ports unique stack-wide, 0 ephemeral,
+67/68/7007 reserved. 0.0.0.0 is wildcard. 129 SHM pages per client (516 KiB):
+one shared TX slot and a four-datagram FIFO per binding. Full RX drops the
+newest arrival. Short reads consume one datagram. Upgrade both ends of
+the SHM ABI together. As before, busy returns 2, bad length 3, timeout 6. Max 1472 bytes.
+send_to means queued, not delivered; no route or ARP timeout can drop TX.
+Keep stack alive during socket use. Explicit close releases one port; process teardown releases the rest.
+PID 0 detaches a dead client by full generation PID; the Pi does not
+automatically respawn the demo. Demo ports 7026 wired and 17026 Wi-Fi,
+test-only second client 18026. Avoid exposing echo profiles publicly.
+
+net-smoke.py uses VirtIO and an EL0 test transport for link two, a
+real dhcpd with synthetic /23 replies, silent T1, alternate T2 server and subsequent unicast renewal, client replacement and stale PID
+rejection. unified-smoke.py exercises on-wire next-hop MAC with off-link
+IP, configuration rejection, sysfs, shell and group restart.
+
+UdpSocket::close(&mut self) sends UNBIND | port to netd and waits for
+acknowledgment on the existing control lane. Keep one thread per client
+and the stack alive. The server checks its caller-specific registration.
+A pending TX from this binding returns busy (2); retry after it drains.
+Success drops unread RX and clears the local address. The old handle
+reports port zero and rejects data operations (8), but bind_more works
+even when this was the last binding. Drop alone does not close a port.
+Closing cannot recall a packet already handed to a link.
+
+## Foreground network clients (unified and devfs)
+
+    ping HOST
+    nslookup NAME [SERVER]
+    nc HOST PORT [TEXT]
+    nc -u HOST PORT [TEXT]
+
+These are separate /bin executables. Use a matching kernel and archive.
+The kernel authorizes each command by executable identity. The bridge
+uses 100 to reset its argument buffer, 108..123 for nibbles, 103..106
+for ICMP/DNS/UDP/TCP, 107 for default DNS, 101 for status and 102 for
+seven-byte result chunks. PID 0 forwards bounded operations; no device
+rights or raw packets are exposed to the shell.
+
+netd/tools.rs advances one active transaction alongside the existing
+socket service. The route and local address are pinned; changing them
+invalidates a pending request. Timer-driven TCP polling, receive frames
+and driver output slots advance the same socket. Each operation has a
+five-second limit. UDP and DNS reserve a port while active. ICMP reports
+elapsed time including ARP. DNS is IPv4 A only with bounded in-answer
+CNAME handling; no TCP fallback, cache, authentication or DNSSEC.
+Default server: DHCP option 6 when active, otherwise 10.0.2.3 in QEMU.
+The isolated QEMU fixture supplies its own DNS replies.
+
+nc is a one-shot text client, not a terminal or listener. TCP uses
+smoltcp 0.13.1 (0BSD, no_std, medium-ip) via userspace/transport.
+Only netd uses this endpoint. No general TCP socket ABI or TLS yet.
+No TCP text means a connect check. With text, send one request, close
+the transmit side on first reply and wait for peer close. UDP expects
+one reply. Up to 250 request bytes subject to shell limits; 1024 reply
+bytes, nonprintable output replaced by dots. Do not rely on transaction
+IDs or ports as cryptographic randomness.
+
+The first network build needs Cargo registry access or a populated
+cache (cargo fetch --locked). run links the locked transport rlib and
+reserves a 64 KiB stack for netd. See scripts/active_peer.py, called
+from scripts/unified-smoke.py, for deterministic isolated frame tests.

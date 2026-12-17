@@ -246,15 +246,30 @@ Separate EL0 /sbin/dhcpd (client, not a DHCP server) handles DHCP
 discovery, offers and requests. It has a PID lane to netd, one private
 shared page, no device grant, no driver packet pool or PMK. It sends
 READY after receiving the mapping. netd forwards only DHCP candidates,
-checks the outgoing frame envelope and installs an IPv4 /24 lease.
+checks the outgoing frame envelope and installs the validated IPv4 prefix and optional router.
 It keeps the expiry locally if dhcpd exits; no automatic client respawn.
 The static broadcom-genet profile does not launch dhcpd. Names identify
 driver families, not a runtime device enumeration mechanism.
 
-netd answers local ARP and ICMP
-Echo only. No Wi-Fi UDP sockets, routing or general subnet support yet.
-After five attempts discovery starts again. Reacquisition at 90% rather than T1/T2 renewal.
+netd answers local ARP and ICMP Echo and serves the same UDP SDK as
+wired netd. With a /24 lease the demo udpd echoes on UDP 17026.
+Bench: 56/56 over Wi-Fi from two source ports, 0 to 1472 bytes.
+The same netd can also serve eth0. See network.md for routing and UDP limits.
+After five attempts discovery starts again. T1 unicast renewal and T2 broadcast rebinding are described in network.md.
 A firmware LINK-down indication starts up to three reassociation attempts
 using the firmware supplicant, followed by fresh DHCP. Loss detection
 without a firmware indication and real AP interruption are unverified.
 This is bench support, not a production or RT transport.
+
+### TGZD native read-only preview
+
+With Wi-Fi joined, ethercatd -i 0 running, and the TGZD already in SAFE-OP,
+run encoder. Send enc followed by LF to UDP 17026. encoder stop releases
+the exclusive EtherCAT client; stale samples (>250 ms) yield unavailable.
+The network process has a read-only grant to the snapshot. No UDP drive
+command. The encoder process requests only input (0x8a, 45 bytes);
+checks include identity, mapping, SM, AL status and WKC. No output PDO,
+enable or OP request. Sequence restarts with each reader.
+Raw signed LE words at offsets 0/8 are provisional: observed 32 bytes
+vs 44 in vendor native TPDO description. No calibrated units or verified
+axis assignment. SAFE-OP is not physical energy isolation.

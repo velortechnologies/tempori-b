@@ -10,6 +10,13 @@ fn u(b: &[u8]) -> u16 {
 }
 impl Master {
     fn wire(&mut self, cmd: u8, pos: u8, reg: u16, data: &mut [u8]) -> R<u16> {
+        let addr = ((reg as u32) << 16) | u16::from(pos).wrapping_neg() as u32;
+        self.datagram(cmd, addr, data)
+    }
+    fn datagram(&mut self, cmd: u8, addr: u32, data: &mut [u8]) -> R<u16> {
+        if data.len() > MAX_DATA {
+            return Err(8);
+        }
         if now() >= self.end {
             return Err(6);
         }
@@ -17,7 +24,7 @@ impl Master {
         let n = data.len();
         let mut tx = [0; 1514];
         let mut rx = [0; 1514];
-        let addr = ((reg as u32) << 16) | u16::from(pos).wrapping_neg() as u32;
+
         let len = frame::encode(&mut tx, phy::MAC, self.idx, cmd, addr, n);
         tx[26..26 + n].copy_from_slice(data);
         genet::send(&tx[..len])?;
@@ -25,6 +32,9 @@ impl Master {
         while now() < end {
             let size = genet::receive(&mut rx)?;
             if let Some(wc) = frame::response(&rx[..size], &tx, n) {
+                if now() >= end {
+                    return Err(6);
+                }
                 data.copy_from_slice(&rx[26..26 + n]);
                 return Ok(wc);
             }
@@ -179,7 +189,7 @@ impl Master {
             u32::from_le_bytes(self.sii(p, 10)?),
             u32::from_le_bytes(self.sii(p, 12)?),
         ];
-        if id != [0x666, 9, 10] {
+        if id != fixed::ID {
             return Ok(None);
         }
         if self.scalar(p, 0x1c12, 0)? != 1 || self.scalar(p, 0x1c13, 0)? != 1 {
@@ -258,6 +268,8 @@ impl Master {
             return Err(13);
         }
         if raw == 1 && target == BusState::PreOp {
+            // INIT only, before mailbox setup. Never overwrite live PRE-OP mappings.
+            self.reset_fmmus(p)?;
             self.ctr[p as usize] = [0; 2];
             self.setup(p)?
         }
@@ -326,7 +338,7 @@ impl Master {
         }
         result
     }
-    pub fn call(&mut self, page: *mut u8, word: u64, c: &mut Cycle) -> R<u16> {
+    fn call(&mut self, page: *mut u8, word: u64, c: &mut Cycle, chain: &mut Chain) -> R<u16> {
         let op = word as u8;
         let a = (word >> 8) as u32;
         let p = a as u8;
@@ -335,13 +347,41 @@ impl Master {
             return Err(8);
         }
         self.end = now() + 1_500_000_000;
-        let mut buf = [0; 113];
+        let mut buf = [0; HEADER + IMAGE];
         let b = &mut buf[..n];
         let mut wc = 1;
         if c.active && !matches!(op, SNAPSHOT | PUBLISH | END) {
             return Err(2);
         }
+        if chain.active
+            && !matches!(
+                op,
+                CHAIN_GET | CHAIN_DIAG | CHAIN_PUT | CHAIN_PUT_FOR | CHAIN_STOP
+            )
+        {
+            return Err(2);
+        }
         match op {
+            CHAIN_START | CHAIN_GET | CHAIN_DIAG | CHAIN_PUT | CHAIN_PUT_FOR | CHAIN_STOP => {
+                if matches!(op, CHAIN_START | CHAIN_PUT | CHAIN_PUT_FOR) {
+                    core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+                    unsafe { core::ptr::copy_nonoverlapping(page, b.as_mut_ptr(), n) }
+                }
+                self.chain_call(chain, op, b)?
+            }
+            LONG_READ | LONG_WRITE => {
+                if op == LONG_WRITE {
+                    core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+                    unsafe { core::ptr::copy_nonoverlapping(page, b.as_mut_ptr(), n) }
+                }
+                self.long_sdo(p, a, op == LONG_WRITE, b)?
+            }
+            INPUT_ONLY => {
+                let mut r = Cycle::default();
+                self.prepare_input(&mut r, false)?;
+                b[..44].copy_from_slice(&r.input.0);
+                b[44] = r.size as u8;
+            }
             BEGIN => self.begin(c)?,
             END if c.active => self.stop_cycle(c)?,
             SNAPSHOT if c.active => {
@@ -442,22 +482,13 @@ impl Master {
         }
         res.and(zero)
     }
-    fn begin(&mut self, c: &mut Cycle) -> R<()> {
-        if c.active
-            || self.wire(7, 0, 0x130, &mut [0; 2])? != 1
-            || self.word(0, 0x130)? != 4
-            || self.fixed_sizes(0).map_err(|e| 0x20000 | e)? != Some([44, 44])
-        {
+    fn prepare_input(&mut self, c: &mut Cycle, cycle: bool) -> R<()> {
+        if c.active || self.wire(7, 0, 0x130, &mut [0; 2])? != 1 || self.word(0, 0x130)? != 4 {
             return Err(13);
         }
+        let profile = self.fixed_sizes(0).map_err(|e| 0x20000 | e)?;
         let mut sm = [0; 16];
         self.read(0, 0x810, &mut sm)?;
-        tempori::write(b"SM2/3 ");
-        for &v in &sm {
-            let h = b"0123456789abcdef";
-            tempori::write(&[h[(v >> 4) as usize], h[(v & 15) as usize]])
-        }
-        tempori::write(b"\n");
         let rx = u(&sm);
         let tx = u(&sm[8..]);
         let size = u(&sm[2..]) as usize;
@@ -477,7 +508,7 @@ impl Master {
                 }
             }
         }
-        if !matches!(size, 32 | 44)
+        if !fixed::permits(profile, size, cycle)
             || u(&sm[10..]) as usize != size
             || rx < 4096
             || tx < 4096
@@ -497,9 +528,23 @@ impl Master {
             ..Cycle::default()
         };
         self.read(0, tx, &mut c.input.0[..size])?;
-        if cycle::powered(&c.input.0) {
+        if size == 40 {
+            if fixed::feedback(&c.input.0[..size])
+                .ok_or(11u64)?
+                .iter()
+                .any(|a| a.status & 4 != 0)
+            {
+                return Err(18);
+            }
+        } else if cycle::powered(&c.input.0) {
             return Err(18);
         }
+        Ok(())
+    }
+    fn begin(&mut self, c: &mut Cycle) -> R<()> {
+        self.prepare_input(c, true)?;
+        let (rx, tx, size) = (c.rx, c.tx, c.size);
+
         if size == 44 {
             c.output.0[..8].copy_from_slice(&c.input.0[..8]);
             c.output.0[16..24].copy_from_slice(&c.input.0[8..16]);
@@ -537,7 +582,13 @@ impl Master {
     }
     pub fn session(&mut self, peer: u64, page: *mut u8) {
         let mut c = Cycle::default();
+        let mut chain = Chain::new();
         loop {
+            if chain.active && now() >= chain.next.min(chain.expires) {
+                if let Err(e) = self.chain_tick(&mut chain) {
+                    let _ = self.chain_shutdown(&mut chain, e);
+                }
+            }
             if c.active && now() >= c.next {
                 if let Err(e) = self.tick(&mut c) {
                     tempori::write(if e == 17 {
@@ -548,21 +599,38 @@ impl Master {
                     let _ = self.stop_cycle(&mut c);
                 }
             }
-            let word = match recv(peer, if c.active { c.next } else { u64::MAX }) {
+            let word = match recv(
+                peer,
+                if chain.active {
+                    chain.next.min(chain.expires)
+                } else if c.active {
+                    c.next
+                } else {
+                    u64::MAX
+                },
+            ) {
                 Ok(v) => v,
-                Err(6) if c.active => continue,
+                Err(6) if chain.active || c.active => continue,
                 _ => break,
             };
             let reply = self
-                .call(page, word, &mut c)
+                .call(page, word, &mut c, &mut chain)
                 .map(u64::from)
                 .unwrap_or_else(|e| e << 32);
             if send(peer, reply).is_err() {
                 break;
             }
         }
+        if chain.active {
+            let _ = self.chain_shutdown(&mut chain, 17);
+        }
         if c.active {
             let _ = self.stop_cycle(&mut c);
         }
     }
 }
+
+include!("chain.rs");
+include!("sync.rs");
+include!("long.rs");
+include!("bench.rs");

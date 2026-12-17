@@ -51,7 +51,7 @@ try:
         (b"cd /", b""),
         (b"/sbin/./vfsd", b"bsh: unknown command\r\n"),
         (b"ls", b"bird/\r\nbin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
-        (b"ls /bin", b"bsh\r\nls\r\nenv\r\ncat\r\n"),
+        (b"ls /bin", b"bsh\r\nls\r\nenv\r\ncat\r\nenable\r\ngpiotest\r\nimu\r\nip\r\nnc\r\nnslookup\r\nping\r\nps\r\nrestart\r\nstart\r\n"),
         (b"ls /sbin", b"init\r\ncapd\r\nprocd\r\nvfsd\r\n"),
         (b"ls /etx\x7fc", b"hostname\r\n"),
         (b"ls /dev", b""),
@@ -64,6 +64,9 @@ try:
         (b"env", b"PATH=/bin\r\nBIRD=Kira\r\n"),
         (b"BIRD=Pi", b""),
         (b"unset PATH", b""),
+        *[(name, b"bsh: unknown command\r\n") for name in
+          (b"ping", b"nc", b"nslookup", b"ps", b"ip", b"enable", b"start", b"restart", b"imu", b"gpiotest")],
+        (b"/bin/start bad", b"service: unknown\r\n"),
         (b"ls", b"bsh: unknown command\r\n"),
         (b"/bin/ls /etc", b"hostname\r\n"),
         (b"/bin/env", b"BIRD=Pi\r\n"),

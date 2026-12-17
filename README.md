@@ -58,8 +58,12 @@ errno. Local bindings: userspace/tempori.rs. Run python3 scripts/bsh-smoke.py.
 
 ### Environment and external commands
 
-The default RAMFS includes four independent EL0 binaries: /bin/bsh,
-/bin/ls, /bin/env and /bin/cat. Try NAME=Bird, env, unset NAME, PATH=/missing:/bin,
+Bird Shell handles only cd [path], NAME=value and unset NAME internally.
+Everything else, including ps, ip, start, restart and enable, runs as a
+separate EL0 executable via PATH or an explicit path. Board-specific tools
+are packaged in /bin for the corresponding image. Update the kernel and
+RAMFS together: console requests are authorized per executable.
+Try NAME=Bird, env, unset NAME, PATH=/missing:/bin,
 ls /bin, unset PATH, /bin/ls /etc, PATH=/bin. Assignments are exported
 automatically; no quoting, whitespace in values, or variable expansion yet.
 Explicit paths and nonempty PATH entries can be relative to the working directory.
