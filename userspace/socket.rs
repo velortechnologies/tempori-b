@@ -88,13 +88,44 @@ impl Slot {
     }
 }
 pub const SOCKETS: usize = 64;
-const PAGES: usize = 1 + SOCKETS / 2;
-impl Slot {
-    fn lane(&self, i: usize) -> Slot {
-        assert!(i < SOCKETS);
-        Slot(unsafe { self.0.add(4096 + i * 2048) })
+pub const RX_DEPTH: usize = 4;
+const PAGES: usize = 1 + SOCKETS * RX_DEPTH / 2;
+struct Ring(Slot);
+impl core::ops::Deref for Ring {
+    type Target = Slot;
+    fn deref(&self) -> &Slot {
+        &self.0
     }
-    fn find(&self, p: u16) -> Option<Slot> {
+}
+impl Ring {
+    // Each cursor has one writer. Slot state publishes data and releases capacity.
+    fn at(&self, n: u64) -> Slot {
+        Slot(unsafe { self.0.0.add(n as usize % RX_DEPTH * 2048) })
+    }
+    fn ready(&self) -> bool {
+        self.at(self.config(2).load(Relaxed)).state().load(Acquire) != 0
+    }
+    fn put(&mut self, data: &[u8], src: Endpoint) -> Result<usize, u64> {
+        let n = self.config(3).load(Relaxed);
+        let len = self.at(n).put(data, src)?;
+        self.config(3).store(n.wrapping_add(1), Relaxed);
+        Ok(len)
+    }
+    fn take(&mut self, out: &mut [u8]) -> Result<(usize, Endpoint), u64> {
+        let n = self.config(2).load(Relaxed);
+        let result = self.at(n).take(out);
+        if result != Err(2) {
+            self.config(2).store(n.wrapping_add(1), Relaxed);
+        }
+        result
+    }
+}
+impl Slot {
+    fn lane(&self, i: usize) -> Ring {
+        assert!(i < SOCKETS);
+        Ring(Slot(unsafe { self.0.add(4096 + i * RX_DEPTH * 2048) }))
+    }
+    fn find(&self, p: u16) -> Option<Ring> {
         (0..SOCKETS).map(|i| self.lane(i)).find(|x| x.port() == p)
     }
     // Called only by the stack after checking the caller's port table.
@@ -105,12 +136,16 @@ impl Slot {
         let Some(rx) = self.find(port) else {
             return false;
         };
-        rx.state().store(0, Release);
+        for n in 0..RX_DEPTH {
+            rx.at(n as u64).state().store(0, Release);
+        }
+        rx.config(2).store(0, Relaxed);
+        rx.config(3).store(0, Relaxed);
         rx.config(0).store(0, Release);
         rx.config(1).store(0, Release);
         true
     }
-    fn reserve(&self, mut port: u16) -> Result<Slot, u64> {
+    fn reserve(&self, mut port: u16) -> Result<Ring, u64> {
         if port == 0 {
             port = (49152..=49216)
                 .find(|&p| self.find(p).is_none())
@@ -131,12 +166,12 @@ impl Slot {
 pub struct UdpSocket {
     stack: Pid,
     tx: Slot,
-    rx: Slot,
+    rx: Ring,
     port: u16,
 }
 #[cfg(not(test))]
 impl UdpSocket {
-    fn claim(stack: Pid, tx: &Slot, p: u16, deadline: u64) -> Result<Slot, u64> {
+    fn claim(stack: Pid, tx: &Slot, p: u16, deadline: u64) -> Result<Ring, u64> {
         if p != 0 && !allowed(p) {
             return Err(8);
         }
@@ -236,7 +271,7 @@ impl UdpSocket {
             return Err(3);
         }
         loop {
-            if let Some(i) = set.iter().position(|s| s.rx.state().load(Acquire) != 0) {
+            if let Some(i) = set.iter().position(|s| s.rx.ready()) {
                 return Ok(i);
             }
             if recv(first.stack, deadline)? != 1 {
@@ -369,6 +404,34 @@ mod tests {
         assert_eq!(b.take(&mut [0; 8]), Ok((5, (HOST, 23))));
         assert_eq!(table.take(&mut [0; 8]), Ok((7, (HOST, 24))));
         assert!(table.release(7027));
+    }
+    #[test]
+    fn bursts() {
+        let mut p = [0u64; PAGES * 512];
+        let table = Slot(p.as_mut_ptr().cast());
+        let mut q = table.reserve(7026).unwrap();
+        for _ in 0..10 {
+            for i in 0..RX_DEPTH {
+                q.put(&[i as u8; MAX], (HOST, 90 + i as u16)).unwrap();
+            }
+            assert_eq!(q.put(b"full", (HOST, 88)), Err(2));
+            assert!(q.ready());
+            assert_eq!(q.take(&mut []), Err(3));
+            for i in 1..RX_DEPTH {
+                let mut out = [0; MAX];
+                assert_eq!(q.take(&mut out), Ok((MAX, (HOST, 90 + i as u16))));
+                assert_eq!(out, [i as u8; MAX]);
+            }
+            assert!(!q.ready());
+        }
+        for _ in 0..RX_DEPTH {
+            q.put(&[], (HOST, 10)).unwrap();
+        }
+        assert!(table.release(7026));
+        let q = table.reserve(7026).unwrap();
+        for i in 0..RX_DEPTH {
+            assert_eq!(q.at(i as u64).state().load(Acquire), 0);
+        }
     }
     #[test]
     fn bindings() {
