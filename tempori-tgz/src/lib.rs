@@ -203,3 +203,19 @@ pub fn permits(profile: Option<[u16; 2]>, actual: usize, cycle: bool) -> bool {
 }
 #[cfg(test)]
 mod tests;
+
+/// Encode the axis-1 target for the fixed 0x1701 layout only.
+/// No drive enable or transport. Zero control words are not a safety interlock.
+pub fn csp_position_image(
+    id: [u32; 3],
+    maps: [u32; 2],
+    sm: [u16; 2],
+    target: i32,
+) -> Option<[u8; 40]> {
+    if id != ID || maps != CSP || sm != [40, 40] {
+        return None;
+    }
+    let mut image = [0; 40];
+    image[..4].copy_from_slice(&target.to_le_bytes());
+    Some(image)
+}

@@ -20,5 +20,7 @@ Do not infer a 2 ms period from the previous native exchange test.
 Only axis 1 is configured for CSP; the two 20-byte feedback records
 are decoded separately, with signed position and torque. Inputs require
 1701/1b01 and 40/40. The existing Native OP path refuses CSP. There is
-no drive enable, CSP output generation, or flash save in this library.
+no drive enable, cyclic transmission, or flash save in this library.
 The separate encoder app uses the decoder only. No live CSP validation yet.
+
+`csp_position_image` serializes the first position field for verified 40/40 CSP metadata. The other 36 bytes stay zero. It never submits a datagram.

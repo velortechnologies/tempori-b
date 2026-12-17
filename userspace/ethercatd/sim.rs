@@ -554,8 +554,7 @@ impl CspPreview {
                 last.checked_add(delta as i32)?
             }
         };
-        let mut out = [0; 40];
-        out[..4].copy_from_slice(&target.to_le_bytes());
+        let out = fixed::csp_position_image(fixed::ID, fixed::CSP, [40; 2], target)?;
         self.next = seq.checked_add(1)?;
         self.last = Some(target);
         self.failed = false;

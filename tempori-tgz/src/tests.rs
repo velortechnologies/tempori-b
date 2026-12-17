@@ -139,3 +139,27 @@ fn wrap() {
     assert_eq!(t.update(i32::MIN), 2147483648);
     assert_eq!(t.update(i32::MAX), 2147483647)
 }
+
+#[test]
+fn csp_position_wire() {
+    for v in [772832, 772712, -1, 0, i32::MAX, i32::MIN] {
+        let image = csp_position_image(ID, CSP, [40; 2], v).unwrap();
+        assert_eq!(&image[..4], &v.to_le_bytes());
+        assert_eq!(&image[4..], &[0; 36]);
+    }
+    assert_eq!(
+        &csp_position_image(ID, CSP, [40; 2], 772832).unwrap()[..4],
+        &[0xe0, 0xca, 0x0b, 0]
+    );
+}
+#[test]
+fn csp_position_profile() {
+    for (id, maps, sm) in [
+        (ID, NATIVE, [40; 2]),
+        ([0x666, 9, 11], CSP, [40; 2]),
+        (ID, CSP, [40, 32]),
+        (ID, CSP, [44, 40]),
+    ] {
+        assert!(csp_position_image(id, maps, sm, 0).is_none());
+    }
+}
