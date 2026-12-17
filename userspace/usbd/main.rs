@@ -21,6 +21,7 @@
 #![no_main]
 
 mod dwc2;
+mod xhci;
 
 use dwc2::{Dwc2, MMIO_BASE};
 use tempori::driver::{UsbBackend, UsbHost, USB_POOL_PAGES};
@@ -28,6 +29,7 @@ use tempori::shm::create;
 use tempori::usb::bot::{sector0_matches, Cbw, SECTOR0_MARK, SECTOR_SIZE};
 use tempori::usb::hc::{HostController, PortId};
 use tempori::{exit, write};
+use xhci::Xhci;
 
 /// Attempt the granted lease path: private pool → [`UsbHost::bind`].
 fn try_bind_host() -> Result<UsbHost, u64> {
@@ -74,6 +76,18 @@ fn run_dwc2_hc_stub() -> Result<(), u64> {
     Ok(())
 }
 
+/// xHCI HC trait stub when `UsbBackend::XhciPci` is bound (or selected without
+/// a live BAR). Rings / doorbell remain TODO in `xhci.rs`.
+fn run_xhci_hc_stub() -> Result<(), u64> {
+    let mut hc = Xhci::new();
+    match hc.port_reset(PortId(1)) {
+        Err(8) => write(b"usbd: xHCI port_reset stub (no rings) OK\n"),
+        Ok(()) => write(b"usbd: unexpected xHCI port_reset success\n"),
+        Err(_) => return Err(5),
+    }
+    Ok(())
+}
+
 fn bot_self_check() -> Result<(), u64> {
     let cbw = Cbw::read10(1, 0, 1);
     if cbw.d_cbw_data_transfer_length != SECTOR_SIZE as u32 {
@@ -98,6 +112,7 @@ fn run() -> Result<(), u64> {
                 UsbBackend::XhciPci => {
                     // Rings/pool are pinned; TRB/doorbell need a live BAR + MSI.
                     write(b"usbd: XhciPci — awaiting PCI BAR/MSI for rings\n");
+                    run_xhci_hc_stub()?;
                 }
                 UsbBackend::Dwc2 => {
                     // Fixed MMIO catalogue exists; host channels still stubbed.

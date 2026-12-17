@@ -7,12 +7,15 @@ when bind fails. No live MMIO, IRQ, or enumeration yet.
 ## Layout
 
 ```
-userspace/usb/          Host Controller API + BOT/SCSI types (library)
+userspace/usb/          Host Controller API + class types (library)
   hc.rs                 port reset, EP0 control, bulk IN/OUT, completion
   bot.rs                CBW/CSW + SCSI READ(10); markers TEMPORI-USB-SECTOR*
+  hub.rs                Hub descriptor / port status bits (no live traffic)
+  vfs_names.rs          /bird/dev + /bird/sys path constants (see usb-vfs.md)
 userspace/usbd/         EL0 binary that will own the controller
   main.rs               grant → UsbHost::bind; XhciPci vs Dwc2; stub fallback
   dwc2.rs               DWC2 HC trait stub (MMIO base 0x3f980000)
+  xhci.rs               xHCI HC trait stub (rings/doorbell TODO)
 ```
 
 Class drivers (`usb-storage`, …) sit above `usbd` later. For v1, Mass Storage
@@ -36,11 +39,14 @@ let host = UsbHost::bind(pool)?; // backend = XhciPci | Dwc2
 ```
 
 - **XhciPci** — qemu-virt / Pi 4 path: pool + identity `bus_addr` work; mediated
-  MMIO returns device error until PCI BAR0 / MSI land.
+  MMIO returns device error until PCI BAR0 / MSI land. `usbd` runs the local
+  `Xhci` HC stub (`port_reset` / transfers → denied) until rings exist.
 - **Dwc2** — Zero / `raspi3ap` catalogue: fixed core window; host channels not
-  programmed yet.
+  programmed yet; local `Dwc2` HC stub.
 - **No grant** — `bind` returns 8; `usbd` keeps the local `Dwc2` HC stub
   (`port_reset` / transfers → denied).
+
+VFS path sketch (not registered in vfsd yet): [`docs/usb-vfs.md`](usb-vfs.md).
 
 `usbd` builds and packs into RAMFS when launched with `./run … user=usb`.
 

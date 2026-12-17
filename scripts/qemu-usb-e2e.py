@@ -6,13 +6,15 @@ profiles and keeps ``scripts/qemu_usb.py`` markers aligned with
 ``userspace/usb/bot.rs``.
 
 Subcommands:
-  all (default) — marker check + virt probe + raspi3ap probe + break-check
+  all (default) — markers + probes + hub topology + break-check
   markers       — BOT / sector marker packing only
-  probes        — virt + Zero topology probes
+  probes        — virt + Zero topology probes (direct attach)
+  hub           — same probes with USB_HUB=1 (storage behind usb-hub)
   break         — missing-device probe must fail
 
 Env: same as ``qemu-virt-xhci-usb.py`` / ``qemu-zero2w-usb.py`` (QEMU_AARCH64,
 USB_HUB, USB_IMAGE, USB_RW, STRICT_QEMU=1 to fail if QEMU is missing).
+``hub`` forces USB_HUB=1 regardless of the ambient env.
 """
 
 from __future__ import annotations
@@ -78,9 +80,13 @@ def check_markers() -> int:
     return 0
 
 
-def _run_probe(script: str) -> int:
+def _run_probe(script: str, *, hub: bool | None = None) -> int:
     root = repo_root()
     env = os.environ.copy()
+    if hub is True:
+        env["USB_HUB"] = "1"
+    elif hub is False:
+        env.pop("USB_HUB", None)
     return subprocess.run(
         [sys.executable, str(root / "scripts" / script), "probe"],
         cwd=root,
@@ -88,18 +94,26 @@ def _run_probe(script: str) -> int:
     ).returncode
 
 
-def run_probes() -> int:
+def run_probes(*, hub: bool = False) -> int:
     if find_qemu() is None:
         msg = "qemu-usb-e2e: QEMU missing; set QEMU_AARCH64 or install qemu-system-aarch64"
         if _strict_qemu():
             raise SystemExit(msg)
-        print(msg + " (skip probes)", file=sys.stderr)
+        label = "hub probes" if hub else "probes"
+        print(msg + f" (skip {label})", file=sys.stderr)
         return 0
     for script in ("qemu-virt-xhci-usb.py", "qemu-zero2w-usb.py"):
-        rc = _run_probe(script)
+        rc = _run_probe(script, hub=hub)
         if rc != 0:
             return rc
+    if hub:
+        print("usb hub topology OK: virt + raspi3ap with USB_HUB=1")
     return 0
+
+
+def run_hub_probes() -> int:
+    """Force hub-in-path topology on both QEMU USB profiles."""
+    return run_probes(hub=True)
 
 
 def run_break_check() -> int:
@@ -213,16 +227,21 @@ def main() -> int:
     if action == "markers":
         return check_markers()
     if action == "probes":
-        return run_probes()
+        return run_probes(hub=False)
+    if action == "hub":
+        return run_hub_probes()
     if action == "break":
         return run_break_check()
     if action == "all":
         check_markers()
-        rc = run_probes()
+        rc = run_probes(hub=False)
+        if rc != 0:
+            return rc
+        rc = run_hub_probes()
         if rc != 0:
             return rc
         return run_break_check()
-    raise SystemExit(f"unknown action {action!r}; use all|markers|probes|break")
+    raise SystemExit(f"unknown action {action!r}; use all|markers|probes|hub|break")
 
 
 if __name__ == "__main__":
