@@ -36,7 +36,7 @@ case " $* " in *" user=net "*|*" user=nettest "*) apps="$apps netinit virtio-net
 case " $* " in *" user=drivers "*|*" drivers=virt "*) apps="$apps drvinit uartd dmad";; esac
 case " $* " in *" bare="*) apps="$apps barecheck barefault bareio"; case " $* " in *" user=bsh "*) apps="$apps barectl bareignore";; *"dynroot=/sbin/broot "*) apps="$apps broot bclient";; esac;; esac
 if [ "${TEMPORI_MOTOR_SIM:-0}" = 1 ] && [ -z "$opts" ]; then apps="$apps motor-demo"; fi
-commands="readlink ping nslookup nc ps ip start restart enable imu gpiotest"
+commands="netstat readlink ping nslookup nc ps ip start restart enable imu gpiotest"
 if [ -n "$opts" ]; then commands="$commands wifiprobe wifijoin ecprobe ecat-ctl encoder"; fi
 for cmd in $commands; do
     rustc $opts --edition 2024 --target aarch64-unknown-none-softfloat -C panic=abort -C opt-level=z -C lto=fat \
@@ -45,6 +45,7 @@ for cmd in $commands; do
 done
 for app in $apps; do
     extra=""
+    if [ "$app" = udpd ] && [ "${TEMPORI_TCP_TEST:-0}" = 1 ]; then extra="--cfg tcp_test"; fi
     if [ "$app" = netd ]; then
         target=aarch64-unknown-none-softfloat
         CARGO_PROFILE_RELEASE_LTO=fat cargo build --quiet --locked --release --target "$target" -p bird-transport

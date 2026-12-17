@@ -22,13 +22,12 @@ A private socket and an independent Python peer are used by test-net.
 * netd has no device rights. It emits a gateway ARP request, learns the
   gateway from a matching Ethernet/IPv4 ARP reply and answers broadcast
   or locally addressed requests for the guest identity. Frames are padded
-  to 60 bytes without FCS. No TCP, DHCP, routing, VLAN,
-  cache expiration or authentication. ARP is not an identity guarantee.
+  to 60 bytes without FCS. No VLAN or authentication. ARP is not an identity guarantee.
 * netd answers unicast IPv4 ICMP Echo Requests from other hosts on
   10.0.2.0/24 only. It checks both checksums, lengths, nonzero TTL and
   type/code; no options or fragments. Echo replies go to the sending MAC,
   TTL 64, DF set, ID zero. Echo identifier, sequence and 0..1472 data bytes
-  are preserved; input padding is ignored. No outbound ping client.
+  are preserved; input padding is ignored.
   Use the isolated test peer below, not host ping through user-mode NAT.
 * UDP Echo is built into netd on 10.0.2.15:7007 under the same profile-specific
   IPv4 policy. The UDP length must match the IP payload exactly. RX accepts
@@ -83,7 +82,7 @@ One netd waits on two driver PID lanes. eth0 uses VirtIO or the Pi
 GENET lab profile; wlan0 uses cyw43455. The Pi supervisor attaches
 the second driver to the same stack. EtherCAT excludes GENET from IP.
 Do not start IP on a cable connected to industrial equipment.
-No forwarding between interfaces. No DNS, TCP or IPv6.
+No forwarding between interfaces. No IPv6.
 
 The console Network::open("/bird/dev/net") API uses the supervisor
 bridge, not POSIX file writes. Only PID 0 forwards binary configuration
@@ -177,9 +176,9 @@ CNAME handling; no TCP fallback, cache, authentication or DNSSEC.
 Default server: DHCP option 6 when active, otherwise 10.0.2.3 in QEMU.
 The isolated QEMU fixture supplies its own DNS replies.
 
-nc is a one-shot text client, not a terminal or listener. TCP uses
+nc is a one-shot text client, not a terminal. TCP uses
 smoltcp 0.13.1 (0BSD, no_std, medium-ip) via userspace/transport.
-Only netd uses this endpoint. No general TCP socket ABI or TLS yet.
+Outgoing nc uses a private endpoint. No TLS.
 No TCP text means a connect check. With text, send one request, close
 the transmit side on first reply and wait for peer close. UDP expects
 one reply. Up to 250 request bytes subject to shell limits; 1024 reply
@@ -188,5 +187,28 @@ IDs or ports as cryptographic randomness.
 
 The first network build needs Cargo registry access or a populated
 cache (cargo fetch --locked). run links the locked transport rlib and
-reserves a 64 KiB stack for netd. See scripts/active_peer.py, called
+reserves a 256 KiB stack for netd. See scripts/active_peer.py, called
 from scripts/unified-smoke.py, for deterministic isolated frame tests.
+
+## TCP stream sockets
+
+Use TcpClient::attach or UdpSocket::tcp on a trusted serialized client
+mapping. Reserve signal 32 for replies; each RPC waits at most one second.
+After a timeout the lane must not be reused. Streams are owned by PID;
+netd reclaims exited clients. Use TcpSocket::close to release both the
+adapter FD and its endpoint. The FD alone is a readiness adapter.
+
+Bind first, then connect and wait for WRITABLE, or listen and wait for
+READABLE before accept. Check ERROR and HANGUP. A short transfer is
+normal; Err(2) on send/recv means would block. Retry via bpoll with
+an absolute deadline. Shutdown sends FIN but permits further reads.
+A nonempty recv buffer with Ok(0) indicates EOF.
+
+The shared pool has eight slots including listeners and draining sockets.
+One pending handshake per listener; accept needs a spare slot. RX/TX
+capacities are 2048/1024 bytes with 1024-byte RPC chunks. Handshake and
+drain deadlines are five seconds. nc -l PORT [TEXT] serves one request
+with a 30-second limit. netstat reports TCP/UDP state and ownership.
+
+Run python3 scripts/tcp-smoke.py for the isolated Ethernet peer fixture.
+The test-only service in udpd is excluded from normal builds.

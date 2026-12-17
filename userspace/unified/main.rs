@@ -132,7 +132,7 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         let result = match cmd {
-            92 | 93 | 100..=123 | 144..=159 | 180..=254 => bridge.call(s.p[2], cmd),
+            92 | 93 | 100..=126 | 144..=159 | 180..=254 => bridge.call(s.p[2], cmd),
             1 => s.manage(10).and_then(|_| s.manage(11)).err().unwrap_or(0),
             2..=7 => s.manage(cmd).err().unwrap_or(0),
             40 => 0,

@@ -4,6 +4,7 @@ mod clients;
 mod ether;
 mod neighbor;
 mod routes;
+mod tcp;
 mod tools;
 mod wireless;
 use routes::*;
@@ -52,6 +53,7 @@ impl Nic {
         t: &Table,
         c: &mut clients::Clients,
         job: &mut tools::Job,
+        tcp: &mut tcp::Pool,
         f: &[u8],
         out: &mut [u8],
     ) -> usize {
@@ -69,7 +71,7 @@ impl Nic {
             return 0;
         }
         self.rx += 1;
-        if job.input(i, self.mac, f) {
+        if job.input(i, self.mac, f) || tcp.input(i, self.mac, f, t) {
             return 0;
         }
         if f[12..14] == [8, 0] {
@@ -159,6 +161,8 @@ impl Nic {
 }
 #[derive(Default)]
 struct Stack<'a> {
+    tcp: Option<tcp::Pool<'a>>,
+    stats: control::Stats,
     job: Option<tools::Job<'a>>,
     n: [Nic; 2],
     c: clients::Clients,
@@ -219,13 +223,16 @@ impl Stack<'_> {
             let peers = core::array::from_fn(|i| (self.n[i].pid != 0).then_some(self.n[i].pid));
             let job = self.job.as_mut().unwrap();
             job.tick(&self.t, &self.n);
+            let tcp = self.tcp.as_mut().unwrap();
+            tcp.tick(&self.t, &self.n, &mut self.c);
             let until = self
                 .n
                 .iter()
                 .map(|n| n.arp.deadline())
                 .min()
                 .unwrap()
-                .min(job.deadline());
+                .min(job.deadline())
+                .min(tcp.deadline());
             let bits = match wait_any(peers, 28, Interrupt::None, until) {
                 Err(6) => 0,
                 b => b?,
@@ -236,7 +243,7 @@ impl Stack<'_> {
             if bits & SIGNAL != 0 {
                 let sig = poll_signal(28)?;
                 if sig & 8 != 0 {
-                    self.c.register(self.job.as_ref().unwrap().reserved())
+                    self.c.register(job.reserved(), tcp, &self.t, job.active())
                 }
                 if sig & 16 != 0
                     && let Ok(cmd) = recv(0, 0)
@@ -316,12 +323,16 @@ impl Stack<'_> {
                         &self.t,
                         &mut self.c,
                         self.job.as_mut().unwrap(),
+                        self.tcp.as_mut().unwrap(),
                         &packet[..len],
                         out,
                     )
                 }
                 if size == 0 {
                     size = self.job.as_mut().unwrap().output(i, n, out);
+                }
+                if size == 0 {
+                    size = self.tcp.as_mut().unwrap().output(i, n, &self.t, out)
                 }
                 if size == 0 && (i == 1 || event == 3 && !initial) {
                     size = n.output(i, &self.t, &mut self.c, out)
@@ -344,10 +355,13 @@ impl Stack<'_> {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start(args: *const u64) -> ! {
+    let mut banks = core::array::from_fn(|_| bird_transport::Storage::default());
+    let pool = tcp::Pool::new(&mut banks);
     let mut storage = bird_transport::Storage::default();
     let tcp = bird_transport::Tcp::new(&mut storage, now());
     exit(
         Stack {
+            tcp: Some(pool),
             job: Some(tools::Job::new(tcp)),
             ..Stack::default()
         }

@@ -393,6 +393,8 @@ pub mod link;
 #[path = "virtio.rs"]
 pub mod virtio;
 
+#[path = "tcp.rs"]
+pub mod tcp;
 #[path = "socket.rs"]
 pub mod socket;
 

@@ -51,6 +51,17 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     } else {
         None
     };
+    #[cfg(tcp_test)]
+    let demo = if mode == 3 {
+        Some(tcp_test::Demo::new(socket.tcp()))
+    } else {
+        None
+    };
+    // A replacement client must be able to claim the dead client's port.
+    if mode == 5 {
+        let abandoned = socket.tcp().bind(([0; 4], 18802)).unwrap();
+        abandoned.listen().unwrap();
+    }
     let mut image = None;
     let mut buf = [0; MAX];
     if mode == 3 || mode == 5 {
@@ -77,6 +88,10 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     if let Some(other) = &extra {
         poll.register(other.fd().unwrap(), Token(1), READABLE)
             .unwrap();
+    }
+    #[cfg(tcp_test)]
+    if let Some(mut demo) = demo {
+        demo.run();
     }
     let mut batch = [Event::default(); 2];
     let mut left = 0;
@@ -146,3 +161,6 @@ fn sample(image: Option<*mut u8>, buf: &mut [u8]) -> usize {
     let _ = writeln!(w, "unavailable");
     w.1
 }
+
+#[cfg(tcp_test)]
+mod tcp_test;

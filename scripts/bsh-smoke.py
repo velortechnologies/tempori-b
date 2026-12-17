@@ -51,7 +51,7 @@ try:
         (b"cd /", b""),
         (b"/sbin/./vfsd", b"bsh: unknown command\r\n"),
         (b"ls", b"bird/\r\nbin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
-        (b"ls /bin", b"bsh\r\nls\r\nenv\r\ncat\r\nenable\r\ngpiotest\r\nimu\r\nip\r\nnc\r\nnslookup\r\nping\r\nps\r\nreadlink\r\nrestart\r\nstart\r\n"),
+        (b"ls /bin", b"bsh\r\nls\r\nenv\r\ncat\r\nenable\r\ngpiotest\r\nimu\r\nip\r\nnc\r\nnetstat\r\nnslookup\r\nping\r\nps\r\nreadlink\r\nrestart\r\nstart\r\n"),
         (b"ls /sbin", b"init\r\ncapd\r\nprocd\r\nvfsd\r\n"),
         (b"ls /etx\x7fc", b"hostname\r\n"),
         (b"ls /dev", b""),

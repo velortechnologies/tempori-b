@@ -173,6 +173,13 @@ pub struct UdpSocket {
 }
 #[cfg(not(test))]
 impl UdpSocket {
+    pub fn tcp(&self) -> super::tcp::TcpClient {
+        super::tcp::TcpClient {
+            stack: self.stack,
+            h: self.handle,
+            lane: super::tcp::Lane(self.tx.0),
+        }
+    }
     pub fn fd(&self) -> Result<super::bpoll::Fd, u64> {
         if self.port == 0 {
             return Err(8);
@@ -329,6 +336,12 @@ pub struct Server {
 }
 #[cfg(not(test))]
 impl Server {
+    pub fn tcp_lane(&self) -> super::tcp::Lane {
+        super::tcp::Lane(self.tx.0)
+    }
+    pub fn alive(&self) -> bool {
+        super::caps::invoke(145, self.app, 0, 0).is_ok()
+    }
     pub fn close(self) -> Result<(), u64> {
         self.page.close()
     }

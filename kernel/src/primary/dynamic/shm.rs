@@ -271,7 +271,7 @@ pub(super) fn dma_owner(
 
 // Called only by bpoll with transaction held. Fixed offsets, no user pointers.
 // Match the grant generation and the binding generation, not just the port.
-pub(super) fn udp_level(i: usize, h: u64, lane: u64) -> Option<u64> {
+fn network_page(i: usize, h: u64) -> Option<usize> {
     let o = unsafe { &(*ptr::addr_of!(TABLE))[h as usize & (COUNT - 1)] };
     let g = o.grants[i];
     if g.pid != DIR[i].pid.load(Acquire)
@@ -283,7 +283,16 @@ pub(super) fn udp_level(i: usize, h: u64, lane: u64) -> Option<u64> {
     {
         return None;
     }
-    let word = |k: usize| unsafe { (&*(o.pa as *const A).add(k)).load(Acquire) };
+    Some(o.pa)
+}
+pub(super) fn tcp_level(i: usize, h: u64, id: u64) -> Option<u64> {
+    let pa = network_page(i, h)?;
+    let v = unsafe { (&*(pa as *const A).add(264 + (id as usize & 7))).load(Acquire) };
+    (id != 0 && v >> 4 == id).then_some(v & 15)
+}
+pub(super) fn udp_level(i: usize, h: u64, lane: u64) -> Option<u64> {
+    let pa = network_page(i, h)?;
+    let word = |k: usize| unsafe { (&*(pa as *const A).add(k)).load(Acquire) };
     let base = 512 + (lane as usize & 63) * 1024;
     if word(base + 193) == 0 || word(base + 196) != lane >> 6 {
         return None;

@@ -858,6 +858,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         124 | 125 => console::service(i, op, a),
         116 | 117 if console::ENABLE.load(Acquire) != 0 => Err(8),
         116 | 117 => bare_client::call(i, op, a, b),
+        145 => {let _guard=transaction();channel(i,a).map(|_|0)}
         144 => {
             let _guard = transaction();
             let peer = channel(i, a)?;

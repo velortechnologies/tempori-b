@@ -45,13 +45,28 @@ impl Clients {
     pub fn owns(&self, k: usize, p: u16) -> bool {
         p != 0 && self.a[k].as_ref().is_some_and(|c| c.ports.contains(&p))
     }
-    pub fn register(&mut self, reserved: u16) {
+    pub fn pair(&self, k: usize) -> Option<(Pid, &Server)> {
+        self.a[k].as_ref().map(|c| (c.pid, &c.s))
+    }
+    pub fn datagram(&self, k: usize) -> Option<(Pid, Ip, u16)> {
+        let c = self.a.get(k / 64)?.as_ref()?;
+        let p = c.ports[k % 64];
+        if p == 0 {
+            return None;
+        }
+        Some((c.pid, c.s.owner(p)?, p))
+    }
+    pub fn register(&mut self, reserved: u16, tcp: &mut tcp::Pool, t: &Table, active: u16) {
         for i in 0..4 {
             let Some(c) = self.a[i].as_ref() else {
                 continue;
             };
             let pid = c.pid;
             let Ok(req) = recv(pid, 0) else { continue };
+            if req & tempori::tcp::TAG != 0 {
+                tcp.request(pid, c.s.tcp_lane(), req, t, active);
+                continue;
+            }
             if req & !0xffff == UNBIND {
                 let port = req as u16;
                 let c = self.a[i].as_mut().unwrap();

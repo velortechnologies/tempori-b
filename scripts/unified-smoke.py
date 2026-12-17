@@ -64,6 +64,13 @@ def boot(args, fault=False):
                     return
                 assert set(a)==set("init procd netd udpd virtio-netd vfsd bsh".split())
                 link()
+                if os.getenv("TEMPORI_TCP_TEST")=="1":
+                    import tcp_peer
+                    tcp_peer.check(peer,shell,p.stdin,until)
+                    exchange()
+                    p.stdin.write(b"\x04");p.stdin.flush()
+                    assert b"init exit 0" in until(b"] 0: ready")
+                    return
                 exchange()
                 if args=="smp=3":
                     import active_peer

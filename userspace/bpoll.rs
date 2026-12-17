@@ -43,6 +43,9 @@ impl Fd {
     pub fn bare(cpu: u64) -> Result<Self> {
         invoke(132, 8, cpu, 0).map(Self)
     }
+    pub(super) fn tcp(h: u64, id: u64) -> Result<Self> {
+        invoke(132, 10, h, id).map(Self)
+    }
     pub(super) fn udp(h: u64, lane: u64) -> Result<Self> {
         invoke(132, 9, h, lane).map(Self)
     }

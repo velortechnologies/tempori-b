@@ -21,6 +21,7 @@ enum Kind {
     File(&'static [u8]),
     Directory(kernel::ramfs::Dir),
     Bare(usize),
+    Tcp(u64, u64),
     Udp(u64, u64),
 }
 #[derive(Clone, Copy)]
@@ -183,6 +184,7 @@ impl Table {
                 }
             }
             Kind::Bare(cpu) => bare_client::level(i, cpu).unwrap_or(ERR | HUP),
+            Kind::Tcp(h, id) => shm::tcp_level(i, h, id).unwrap_or(ERR | HUP),
             Kind::Udp(h, lane) => shm::udp_level(i, h, lane).unwrap_or(ERR | HUP),
         }
     }
@@ -325,6 +327,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Res {
                     return Ok(reader);
                 }
                 8 if bare_client::level(i, b as usize).is_some() => (Kind::Bare(b as usize), tid),
+                10 if shm::tcp_level(i, b, c).is_some() => (Kind::Tcp(b, c), tid),
                 9 if shm::udp_level(i, b, c).is_some() => (Kind::Udp(b, c), tid),
                 _ => return Err(8),
             };
@@ -476,6 +479,7 @@ pub(crate) fn inspect(op: u64, p: u64, key: u64, out: &mut [u8; 256]) -> Result<
                 Kind::Ipc(_) => b"ipc",
                 Kind::Irq(_) => b"irq",
                 Kind::Bare(_) => b"bare",
+                Kind::Tcp(..) => b"socket:tcp",
                 Kind::Udp(..) => b"socket:udp",
                 Kind::Empty => return Err(-2),
             };

@@ -1,6 +1,7 @@
 #![no_std]
 //! A fixed-storage active TCP endpoint. Bird owns Ethernet, ARP and routing.
 pub mod dns;
+pub use smoltcp::socket::tcp::State as TcpState;
 use smoltcp::{
     iface::{Config, Interface, SocketHandle, SocketSet, SocketStorage},
     phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken},
@@ -99,6 +100,14 @@ impl<'a> Tcp<'a> {
         socket.set_ack_delay(None);
         let handle = set.add(socket);
         Self { iface, set, handle }
+    }
+    pub fn listen(&mut self, local: Ip, port: u16) -> Result<(), u64> {
+        self.iface.update_ip_addrs(|ips| {
+            ips.clear();
+            let _ = ips.push(IpCidr::new(addr(local), 0));
+        });
+        self.socket().abort();
+        self.socket().listen((addr(local), port)).map_err(|_| 3u64)
     }
     pub fn connect(&mut self, local: Ip, src: u16, peer: Ip, port: u16) -> Result<(), u64> {
         self.iface.update_ip_addrs(|ips| {
