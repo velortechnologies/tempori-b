@@ -12,6 +12,7 @@ use kernel::{
     mail::{Packet, Slot},
     runqueue::{EDF, IDLE, N, RR, Ready, inherit},
 };
+mod inspect;
 mod shm;
 mod threads;
 pub(crate) use threads::drain;
@@ -708,6 +709,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         }
         82 => Ok(sched::cpu_id() as u64),
         83..=89 => shm::call(i, op, a, b, c),
+        90..=95 => inspect::call(i, op, a, b, c),
         68 => Ok(TICK[sched::cpu_id()].load(Relaxed)),
         69 if i == 0 && j != 0 => {
             let _g = transaction();

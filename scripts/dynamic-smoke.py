@@ -13,6 +13,7 @@ for n in range(int(sys.argv[1]) if len(sys.argv)>1 else 1):
         if faults!=[(36,79,shm_base),(36,6,shm_base),(36,6,shm_base),(32,15,shm_base)]:
             raise SystemExit(f"unexpected SHM faults: {faults}")
         for marker in (
+            "inspect: system + process + VM + access OK",
             "shm: 1024 shared rounds + remap OK",
             "shm: RO + revoke + unmap + NX + stale grant OK",
             "shm: owner kill + capacity OK",

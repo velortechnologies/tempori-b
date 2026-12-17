@@ -361,6 +361,22 @@ mod jobs {
         let loaded = Space::load(image, args, &[0; 256], minimum).ok();
         unsafe { ptr::addr_of_mut!(PENDING[i]).write(loaded) }
     }
+    // Dynamic transaction held; caller checked SHM cleanup has not started.
+    pub unsafe fn inspect_root(i: usize) -> Option<u64> {
+        if HEAPS[i].load(Acquire) == 0 {
+            return None;
+        }
+        Some(ROOTS[i].load(Acquire))
+    }
+    // Same transaction as inspect_root, after successful publication check.
+    pub unsafe fn inspect_heap(i: usize) -> (u64, u64) {
+        let map = unsafe { &*ptr::addr_of!(MAPS[i]) };
+        let runs = unsafe { &*ptr::addr_of!(RUNS[i]) };
+        (
+            map.free_bytes() as u64,
+            runs.iter().map(|r| r.bytes.div_ceil(PAGE) as u64).sum(),
+        )
+    }
     fn job_slot(i: usize) -> Slot {
         Slot {
             root: ROOTS[i].load(Acquire),

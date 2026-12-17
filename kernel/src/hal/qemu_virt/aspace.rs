@@ -350,3 +350,28 @@ pub unsafe fn shared_remove(root: u64, slot: usize, asid: usize) {
         core::arch::asm!("dsb ishst","tlbi aside1is, {}","dsb ish","isb",in(reg)(asid as u64)<<48,options(nostack));
     }
 }
+
+/// Inspect at most one L3. Return (first page, exclusive end, ELF flags).
+/// # Safety
+/// Caller pins the live root and serializes leaf updates including SHM.
+pub unsafe fn inspect_range(root: u64, bank: usize, start: usize) -> Option<(usize, usize, u64)> {
+    if !matches!(bank,0..=17|32..=47) || start >= 512 {
+        return None;
+    }
+    let d = unsafe { ((root + 4096) as *const u64).add(bank).read_volatile() };
+    if d & 3 != 3 {
+        return None;
+    }
+    let flags = |k: usize| {
+        let p = unsafe { ((d & 0xffff_f000) as *const u64).add(k).read_volatile() };
+        if p & 0x43 != 0x43 {
+            0
+        } else {
+            4 | (u64::from(p & 128 == 0) << 1) | u64::from(p & (1 << 54) == 0)
+        }
+    };
+    let first = (start..512).find(|&k| flags(k) != 0)?;
+    let f = flags(first);
+    let end = (first + 1..512).find(|&k| flags(k) != f).unwrap_or(512);
+    Some((first, end, f))
+}

@@ -12,6 +12,20 @@ unsafe extern "C" fn _start(args: *const u64) -> ! {
         exit(91)
     }
     match arg {
+        26 => {
+            use tempori::inspect::*;
+            if process(me).unwrap().pid != me
+                || space(me).is_err()
+                || !matches!(memory(), Err(8))
+                || !matches!(process(0), Err(8))
+                || !matches!(mappings(0).next(), Some(Err(8)))
+            {
+                exit(190)
+            }
+            send(0, 26).unwrap();
+            recv(0, now() + 2_000_000_000).unwrap();
+            exit(26)
+        }
         20..=25 => shared::run(arg),
         1 => exit(1),
         2 => {

@@ -347,3 +347,6 @@ pub mod thread;
 
 #[path = "shm.rs"]
 pub mod shm;
+
+#[path = "inspect.rs"]
+pub mod inspect;

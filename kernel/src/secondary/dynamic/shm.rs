@@ -77,6 +77,9 @@ impl Object {
     }
 }
 static mut TABLE: [Object; COUNT] = [const { Object::new() }; COUNT];
+pub(super) fn closed(pid: u64) -> bool {
+    CLOSED[index(pid)].load(Acquire) == pid
+}
 // SAFETY: the unique transaction guard serializes access for this borrow.
 fn objects(_lock: &mut Guard) -> &mut [Object; COUNT] {
     unsafe { &mut *ptr::addr_of_mut!(TABLE) }
@@ -185,4 +188,26 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
         89 => Ok(o.pages as u64),
         _ => Err(8),
     }
+}
+
+pub(super) fn usage(lock: &mut Guard) -> (u64, u64) {
+    objects(lock)
+        .iter()
+        .filter(|o| o.owner != NONE)
+        .fold((0, 0), |(n, p), o| (n + 1, p + o.pages as u64))
+}
+pub(super) fn process_usage(lock: &mut Guard, pid: u64) -> (u64, u64) {
+    objects(lock)
+        .iter()
+        .filter(|o| o.grants[index(pid)].pid == pid)
+        .fold((0, 0), |(n, p), o| {
+            (
+                n + 1,
+                p + if o.grants[index(pid)].l3 != 0 {
+                    o.pages as u64
+                } else {
+                    0
+                },
+            )
+        })
 }

@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+mod inspect;
 mod shared;
 mod threads;
 use tempori::{dynamic::*, exit, process::*, write};
@@ -38,6 +39,7 @@ unsafe extern "C" fn _start() -> ! {
         }
         _ => exit(31),
     };
+    inspect::test(remote);
     threads::test(remote);
     threads::more(remote);
     shared::test(remote);
@@ -54,7 +56,10 @@ unsafe extern "C" fn _start() -> ! {
             *id = cfg.spawn(CHILD, 1).unwrap();
             if round > 0 {
                 check(
-                    kill(old) == Err(3) && send(old, 0) == Err(3) && wait(old, 0) == Err(3),
+                    matches!(tempori::inspect::process(old), Err(3))
+                        && kill(old) == Err(3)
+                        && send(old, 0) == Err(3)
+                        && wait(old, 0) == Err(3),
                     20,
                 )
             }

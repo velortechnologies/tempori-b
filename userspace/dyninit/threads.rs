@@ -18,6 +18,13 @@ pub fn test(remote: u8) {
         })
         .unwrap();
     let tid = first.id();
+    use tempori::inspect as view;
+    check(
+        view::thread(0, tid).unwrap().held
+            && view::process(0).unwrap().threads == 2
+            && view::mappings(0).any(|r| r.unwrap().kind == view::Kind::WorkerStack),
+        191,
+    );
     check(wait(tid, now()) == Err(3) && kill(tid) == Err(3), 142);
     check(first.join_until(now()) == Err(6), 104);
     signal(tid, 1).unwrap();
@@ -29,6 +36,7 @@ pub fn test(remote: u8) {
         );
     }
     check(first.join_until(limit()) == Ok(42), 106);
+    check(matches!(view::thread(0, tid), Err(3)), 192);
     write(b"threads: join + futex OK\n");
     let worker = cfg
         .spawn(|| {

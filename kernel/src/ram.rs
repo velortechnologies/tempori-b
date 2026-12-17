@@ -11,6 +11,10 @@ unsafe impl Sync for Shared {}
 static MAP: Shared = Shared(UnsafeCell::new(Pages::new()));
 static LOCK: AtomicBool = AtomicBool::new(false);
 static LOW: AtomicUsize = AtomicUsize::new(0);
+static BOOT_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub fn uptime_ns() -> u64 {
+    crate::time::monotonic_ns().saturating_sub(BOOT_NS.load(Acquire))
+}
 static INITIAL: AtomicUsize = AtomicUsize::new(0);
 fn with<T>(f: impl FnOnce(&mut Pages) -> T) -> T {
     let saved: u64;
@@ -31,6 +35,7 @@ fn with<T>(f: impl FnOnce(&mut Pages) -> T) -> T {
     result
 }
 pub unsafe fn init(dtb: *const u8) {
+    BOOT_NS.store(crate::time::monotonic_ns(), Release);
     unsafe extern "C" {
         static __stack_top: u8;
     }

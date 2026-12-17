@@ -6,6 +6,18 @@ pub fn test(remote: u8) {
     check(create(0) == Err(3) && create(513) == Err(3), 150);
     let obj = create(2).unwrap();
     let base = obj.map(ReadWrite).unwrap();
+    use tempori::inspect as view;
+    let shared = || {
+        view::mappings(0)
+            .map(Result::unwrap)
+            .find(|r| r.kind == view::Kind::Shared)
+    };
+    check(
+        shared().is_some_and(|r| r.flags == 6 && r.base == base as u64 && r.bytes == 8192)
+            && view::memory().unwrap().shm_pages == 2
+            && view::space(0).unwrap().shared_pages == 2,
+        193,
+    );
     check(obj.map(Read) == Err(2), 151);
     let peer = cfg.spawn(CHILD, 20).unwrap();
     let grant = obj.grant(peer, ReadWrite).unwrap();
@@ -30,7 +42,12 @@ pub fn test(remote: u8) {
     }
     join(peer, 20);
     obj.unmap().unwrap();
+    check(
+        shared().is_none() && view::space(0).unwrap().grants == 1,
+        194,
+    );
     let p = obj.map(Read).unwrap();
+    check(shared().unwrap().flags == 4, 195);
     check(
         unsafe { p.add(8184).cast::<u64>().read_volatile() } == 7168,
         155,
