@@ -219,9 +219,11 @@ is NOT proof of physical presence. Keep unattended deployment unarmed.
   PRE-OP and verified CSP metadata. Programs SM/FMMU and DC, exchanges
   disabled hold images in SAFE-OP and checks the ESC watchdog. It is
   not a passive diagnostic. Never requests OP.
-* stroke: a separate explicit local request, rejected (32) by default.
+* stroke: a separate explicit local request.
   Demo policy (userspace/motor-demo/limits.rs) uses the shared 2 ms period
-  in timing.rs; no default current allowance is supplied. No serial list
+  in timing.rs and allows axis 1 up to 10% of M-Ipeak (100 permille,
+  current_limit_1 = 29491, rounded toward less current). Axis 2 stays
+  inhibited. This is not a safety-rated current limit. No serial list
   or per-unit configuration is committed. The SII serial read at runtime
   is used for the chain identity check, not authorization. A replacement
   unit of the same model cannot be ruled out by this check.

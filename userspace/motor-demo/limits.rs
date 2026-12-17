@@ -1,15 +1,14 @@
-// Demo policy only. No unit identifiers or assumed current allowance.
+// Demo policy only. Axis 1 current allowance in thousandths of M-Ipeak.
 use super::fixed::bench::Profile;
 
 #[path = "timing.rs"]
 mod timing;
 pub const PERIOD_US: u32 = timing::PERIOD_US;
-const CURRENT_PERMILLE: Option<u32> = None;
+const CURRENT_PERMILLE: u32 = 100; // 10%
 
 pub fn request(stroke: bool) -> Result<Option<Profile>, ()> {
     if stroke {
-        CURRENT_PERMILLE
-            .and_then(|current| Profile::new(PERIOD_US * 1000, current))
+        Profile::demo_2ms(PERIOD_US * 1000, CURRENT_PERMILLE)
             .map(Some)
             .ok_or(())
     } else {

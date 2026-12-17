@@ -797,7 +797,7 @@ fn bench_no_op() {
 #[test]
 fn bench_one_stroke() {
     let mut m = bench_bus(true);
-    let p = fixed::bench::Profile::new(2000000, 1).unwrap();
+    let p = limits::request(true).unwrap().unwrap();
     let mut n = 0;
     assert_eq!(
         m.bench(Some(p), |seq, _| {
@@ -811,7 +811,7 @@ fn bench_one_stroke() {
         let r = &s.nodes[0];
         assert_eq!(r[0x130], 1);
         assert_eq!(u(&r[0x120c..]), 0);
-        assert_eq!(u(&r[0x1210..]), 32735);
+        assert_eq!(u(&r[0x1210..]), 29491);
         assert_eq!(u(&r[0x1224..]), 32767);
         assert_eq!(r[0x130c], 64);
     });
@@ -866,9 +866,14 @@ mod models;
 mod limits;
 
 #[test]
-fn bench_demo_requires_explicit_limits() {
+fn bench_demo_ten_percent_only_at_2ms() {
     assert_eq!(limits::request(false), Ok(None));
-    assert_eq!(limits::request(true), Err(()));
+    use fixed::bench::Profile;
+    assert_eq!(limits::request(true).unwrap().unwrap(), Profile::demo_2ms(2_000_000, 100).unwrap());
+    assert!(Profile::demo_2ms(2_000_000, 101).is_none());
+    assert!(Profile::demo_2ms(2_000_000, 0).is_none());
+    assert!(Profile::demo_2ms(500_000, 100).is_none());
+    assert!(Profile::new(2_000_000, 100).is_none());
 }
 
 #[test]

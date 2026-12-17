@@ -15,7 +15,19 @@ impl Profile {
     // No implicit current allowance. Ceiling in permille of independently
     // verified M-Ipeak; never round the allowance upward.
     pub const fn new(period: u32, permille: u32) -> Option<Self> {
-        if permille == 0 || permille > 10
+        Self::bounded(period, permille, 10)
+    }
+
+    /// Explicit 2 ms demo only; do not raise the generic commissioning ceiling.
+    pub const fn demo_2ms(period: u32, permille: u32) -> Option<Self> {
+        if period != 2_000_000 {
+            return None;
+        }
+        Self::bounded(period, permille, 100)
+    }
+
+    const fn bounded(period: u32, permille: u32, ceiling: u32) -> Option<Self> {
+        if permille == 0 || permille > ceiling
             || !matches!(period, 500000 | 1000000 | 2000000)
         {
             return None;
