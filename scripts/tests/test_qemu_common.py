@@ -68,3 +68,16 @@ class CargoTargetDirTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MachineTest(unittest.TestCase):
+    def test_usb_machine_has_no_ecam_override(self):
+        scripts = Path(__file__).resolve().parents[1]
+        hits = [
+            f.name
+            for f in scripts.glob("*.py")
+            if "highmem-ecam" in f.read_text()
+        ]
+
+        self.assertEqual(hits, [])
+        self.assertFalse(hasattr(__import__("qemu_common"), "qemu_machine_usb_xhci"))

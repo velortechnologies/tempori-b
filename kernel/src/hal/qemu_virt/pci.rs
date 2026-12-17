@@ -1,13 +1,94 @@
 //! Minimal PCI ECAM walk for QEMU `virt` + `qemu-xhci` (Red Hat 1b36:000d).
 //!
-//! Requires machine property `highmem-ecam=off` so ECAM sits at [`ECAM_BASE`]
-//! (default virt places ECAM at 0x4010_0000_0000, outside the stage-1A map).
-//! BAR0 is programmed into the low PCI MMIO window at [`PCI_MMIO_BASE`].
-//! MSI / ITS routing is out of scope — CAPLENGTH-class MMIO only.
+//! The ECAM window, the 32-bit MMIO window and the INTx map come from the DTB
+//! `pci-host-ecam-generic` node ([`init_from_dtb`]). Both ECAM placements of `virt` work.
+//! BAR0 is programmed at the start of the DTB 32-bit MMIO window.
+//! MSI / ITS routing is out of scope. INTx reaches the GIC as a level SPI (`intx_intid`).
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::Release};
 
-use super::{PCI_ECAM_BASE as ECAM_BASE, PCI_MMIO_BASE};
+use super::mmu::map_device_block_2m;
+use super::uart;
+use crate::driver_policy::ecam_bus0_block;
+use crate::{IntxMap, PciHost};
+
+static ECAM_BASE: AtomicU64 = AtomicU64::new(0);
+static MMIO_CPU: AtomicU64 = AtomicU64::new(0);
+static MMIO_SIZE: AtomicU64 = AtomicU64::new(0);
+static INTX_MASK_HI: AtomicU64 = AtomicU64::new(0);
+static INTX_MASK_PIN: AtomicU64 = AtomicU64::new(0);
+static INTX_LEN: AtomicU64 = AtomicU64::new(0);
+/// Packed `unit_hi << 32 | pin << 16 | intid` per interrupt-map row.
+static INTX_ROWS: [AtomicU64; IntxMap::MAX] = [const { AtomicU64::new(0) }; IntxMap::MAX];
+
+fn put_hex16(v: u64) {
+    uart::puts("0x");
+    for shift in (0..16).rev() {
+        uart::hex_nibble(((v >> (shift * 4)) & 0xf) as u8);
+    }
+}
+
+/// Read the PCIe host from the DTB, map bus-0 ECAM and the MMIO window, store the INTx map.
+///
+/// # Safety
+/// CPU0 only, once, after `ram::init` and before any address-space root is cloned.
+pub unsafe fn init_from_dtb(blob: &[u8]) -> bool {
+    let Some(h): Option<PciHost> = crate::pci_host(blob) else {
+        uart::puts("pci: no pci-host-ecam-generic node in DTB\n");
+        return false;
+    };
+    let mapped = ecam_bus0_block(h.ecam_base)
+        .ok()
+        .zip(Some(h.mmio32_cpu & !((2 << 20) - 1)))
+        .is_some_and(|(ecam, mmio)| unsafe {
+            map_device_block_2m(ecam).is_ok() && map_device_block_2m(mmio).is_ok()
+        });
+    if !mapped {
+        uart::puts("pci: cannot map ECAM or MMIO window\n");
+        return false;
+    }
+    if let Some(map) = crate::pci_intx_map(blob) {
+        INTX_MASK_HI.store(u64::from(map.mask_hi), Relaxed);
+        INTX_MASK_PIN.store(u64::from(map.mask_pin), Relaxed);
+        for (slot, r) in INTX_ROWS.iter().zip(&map.rows[..map.len]) {
+            slot.store(
+                u64::from(r.unit_hi) << 32 | u64::from(r.pin) << 16 | u64::from(r.intid),
+                Relaxed,
+            );
+        }
+        INTX_LEN.store(map.len as u64, Relaxed);
+    }
+    MMIO_CPU.store(h.mmio32_cpu, Relaxed);
+    MMIO_SIZE.store(h.mmio32_size, Relaxed);
+    ECAM_BASE.store(h.ecam_base, Release);
+    uart::puts("pci: ecam=");
+    put_hex16(h.ecam_base);
+    uart::puts(" mmio32=");
+    put_hex16(h.mmio32_cpu);
+    uart::puts(" (dtb)\n");
+    true
+}
+
+/// GIC INTID for INTx `pin` (1..=4) of `devfn`, from the parsed DTB `interrupt-map`.
+pub fn intx_intid(devfn: u8, pin: u8) -> Option<u32> {
+    let len = INTX_LEN.load(Relaxed) as usize;
+    let mut map = IntxMap {
+        mask_hi: INTX_MASK_HI.load(Relaxed) as u32,
+        mask_pin: INTX_MASK_PIN.load(Relaxed) as u32,
+        len,
+        ..IntxMap::default()
+    };
+    for (row, slot) in map.rows.iter_mut().zip(&INTX_ROWS).take(len) {
+        let v = slot.load(Relaxed);
+        *row = crate::fdt::IntxEntry {
+            unit_hi: (v >> 32) as u32,
+            pin: (v >> 16) as u16 as u32,
+            intid: v as u16 as u32,
+        };
+    }
+    map.lookup(devfn, pin)
+}
 
 /// Red Hat / QEMU xHCI (`qemu-xhci`).
 pub const XHCI_VENDOR: u16 = 0x1b36;
@@ -17,6 +98,8 @@ const CFG_VENDOR: u16 = 0x00;
 const CFG_COMMAND: u16 = 0x04;
 const CFG_BAR0: u16 = 0x10;
 const CFG_BAR1: u16 = 0x14;
+/// Dword with Interrupt Line (byte 0) and Interrupt Pin (byte 1).
+const CFG_INTERRUPT: u16 = 0x3c;
 const CMD_MEM: u16 = 1 << 1;
 const CMD_BUS_MASTER: u16 = 1 << 2;
 
@@ -25,12 +108,16 @@ const CMD_BUS_MASTER: u16 = 1 << 2;
 pub struct XhciBar0 {
     pub base: u64,
     pub size: u64,
+    /// Config-space device/function (`dev << 3 | fn`) on bus 0.
+    pub devfn: u8,
+    /// Interrupt Pin register (1 = INTA .. 4 = INTD).
+    pub pin: u8,
 }
 
 #[inline]
 fn ecam_addr(bus: u8, dev: u8, func: u8, offset: u16) -> usize {
     debug_assert!(dev < 32 && func < 8 && offset < 4096);
-    (ECAM_BASE
+    (ECAM_BASE.load(Relaxed)
         + ((bus as u64) << 20)
         + ((dev as u64) << 15)
         + ((func as u64) << 12)
@@ -73,12 +160,14 @@ fn bar64_size(lo_mask: u32, hi_mask: u32) -> u64 {
     (!m).wrapping_add(1)
 }
 
-/// Scan bus 0 for qemu-xhci, size BAR0, place it at [`PCI_MMIO_BASE`], enable MEM+BM.
+/// Scan bus 0 for qemu-xhci, size BAR0, place it at the DTB MMIO window start, enable MEM+BM.
 ///
 /// # Safety
-/// Identity map must already cover [`ECAM_BASE`] and [`PCI_MMIO_BASE`]. Call only
-/// when the guest machine uses low ECAM (`highmem-ecam=off`).
+/// [`init_from_dtb`] must have returned `true` (it maps the ECAM and MMIO blocks).
 pub unsafe fn probe_xhci_bar0() -> Option<XhciBar0> {
+    if ECAM_BASE.load(Relaxed) == 0 {
+        return None;
+    }
     for dev in 0u8..32 {
         for func in 0u8..8 {
             let id = unsafe { cfg_read32(0, dev, func, CFG_VENDOR) };
@@ -111,10 +200,10 @@ unsafe fn program_bar0(bus: u8, dev: u8, func: u8) -> Option<XhciBar0> {
     let lo_mask = unsafe { cfg_read32(bus, dev, func, CFG_BAR0) };
     let hi_mask = unsafe { cfg_read32(bus, dev, func, CFG_BAR1) };
     let size = bar64_size(lo_mask, hi_mask);
-    if size == 0 || size > 0x10_0000 || (PCI_MMIO_BASE & (size - 1)) != 0 {
+    let base = MMIO_CPU.load(Relaxed);
+    if size == 0 || size > 0x10_0000 || size > MMIO_SIZE.load(Relaxed) || (base & (size - 1)) != 0 {
         return None;
     }
-    let base = PCI_MMIO_BASE;
     unsafe {
         cfg_write32(bus, dev, func, CFG_BAR0, base as u32);
         cfg_write32(bus, dev, func, CFG_BAR1, (base >> 32) as u32);
@@ -127,5 +216,11 @@ unsafe fn program_bar0(bus: u8, dev: u8, func: u8) -> Option<XhciBar0> {
             (cmd | CMD_MEM | CMD_BUS_MASTER) as u32,
         );
     }
-    Some(XhciBar0 { base, size })
+    let pin = (unsafe { cfg_read32(bus, dev, func, CFG_INTERRUPT) } >> 8) as u8;
+    Some(XhciBar0 {
+        base,
+        size,
+        devfn: dev << 3 | func,
+        pin,
+    })
 }

@@ -127,7 +127,7 @@ def run_break_check() -> int:
     root = repo_root()
     # Point USB_IMAGE at a path that exists but omit attaching by overriding
     # the probe script via a one-shot QEMU without usb-storage.
-    from qemu_common import qemu_machine_usb_xhci
+    from qemu_common import qemu_machine
     from qemu_usb import virt_xhci_usb_device_args
 
     qemu = find_qemu()
@@ -136,7 +136,7 @@ def run_break_check() -> int:
     cmd = [
         qemu,
         "-M",
-        qemu_machine_usb_xhci(),
+        qemu_machine(),
         "-cpu",
         "cortex-a72",
         "-m",
@@ -179,7 +179,7 @@ def run_break_check() -> int:
     full = [
         qemu,
         "-M",
-        qemu_machine_usb_xhci(),
+        qemu_machine(),
         "-cpu",
         "cortex-a72",
         "-m",

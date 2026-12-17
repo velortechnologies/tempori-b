@@ -10,8 +10,6 @@ use super::LOCAL_BASE;
 use super::{DTB_RAM_BASE, RAM_IDENTITY_SIZE};
 #[cfg(not(board = "rpi_zero2w"))]
 use super::{GICD_BASE, PL011_BASE};
-#[cfg(board = "qemu_virt")]
-use super::{PCI_ECAM_BASE, PCI_MMIO_BASE};
 
 /// [`TCR_EL1`] bit 23 — TTBR1_EL1 disabled so upper VA does not silently hit an empty TTBR1.
 pub const TCR_EL1_EPD1_TTBR1_DISABLED: u64 = 1 << 23;
@@ -247,14 +245,6 @@ pub unsafe fn init_identity_el1() {
         {
             l2_m[0xa000000 >> 21] = pte_l2_block(0xa000000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
         }
-        #[cfg(board = "qemu_virt")]
-        {
-            // PCI MMIO window + low ECAM (bus 0) for qemu-xhci when highmem-ecam=off.
-            l2_m[(PCI_MMIO_BASE >> 21) as usize & 511] =
-                pte_l2_block(PCI_MMIO_BASE, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
-            l2_m[(PCI_ECAM_BASE >> 21) as usize & 511] =
-                pte_l2_block(PCI_ECAM_BASE, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
-        }
         l2_m[uart_ix] = pte_l2_block(uart_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
         #[cfg(board = "rpi4")]
         {
@@ -409,6 +399,57 @@ pub(super) fn user_leaf(pa: u64, code: bool) -> u64 {
     // AP=11: user RO. AP=01: user RW. Never execute via EL1.
     let ap = if code { 3 << 6 } else { 1 << 6 };
     pte_l3_page(pa, ATTR_NORMAL, ap, 1, u64::from(!code)) | (1 << 11) // nG: ASID-local
+}
+
+/// Why [`map_device_block_2m`] refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MapError {
+    /// `pa` is not 2 MiB aligned.
+    Unaligned,
+    /// The L1 slot is a user bank, a 1 GiB block, or the L2 slot holds another mapping.
+    Occupied,
+    /// The page-table pool is empty.
+    NoPage,
+}
+
+/// Map one 2 MiB Device block (EL1 RW, never executable) into the kernel identity map.
+/// Idempotent for the same `pa`.
+/// # Safety
+/// CPU0 only, at boot before roots are cloned (same rule as [`configure_ram`]).
+pub unsafe fn map_device_block_2m(pa: u64) -> Result<(), MapError> {
+    const BLOCK: u64 = 2 << 20;
+    if pa % BLOCK != 0 {
+        return Err(MapError::Unaligned);
+    }
+    let l1_ix = (pa >> 30) as usize;
+    if l1_ix >= 512 || pa >> 30 == super::aspace::USER_GIB4_BASE >> 30 {
+        return Err(MapError::Occupied);
+    }
+    let desc = pte_l2_block(pa, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+    unsafe {
+        let root = default_kernel_ttbr0() as *mut u64;
+        let l1e = root.add(l1_ix).read_volatile();
+        let l2 = match l1e & 3 {
+            0 => {
+                let t = alloc_pt_page().ok_or(MapError::NoPage)? as *mut u64;
+                t.write_bytes(0, 512);
+                dsb_ishst();
+                root.add(l1_ix).write_volatile(pte_l1_table(t as u64));
+                t
+            }
+            3 => (l1e & 0x0000_ffff_ffff_f000) as *mut u64,
+            _ => return Err(MapError::Occupied),
+        };
+        let slot = l2.add(((pa >> 21) & 511) as usize);
+        match slot.read_volatile() {
+            0 => slot.write_volatile(desc),
+            d if d == desc => {}
+            _ => return Err(MapError::Occupied),
+        }
+        dsb_ishst();
+        tlb_invalidate_local_el1();
+    }
+    Ok(())
 }
 
 /// Extend the low bootstrap map exactly to the end of the DT bank.

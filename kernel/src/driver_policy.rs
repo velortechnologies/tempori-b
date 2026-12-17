@@ -31,6 +31,13 @@ pub fn span(pages: u64, offset: u64, len: u64) -> Result<usize, u64> {
     }
     Ok(offset as usize)
 }
+/// 2 MiB stage-1 block that holds ECAM bus 0 (1 MiB). `Err(3)` unless `ecam_base` is 1 MiB aligned.
+pub fn ecam_bus0_block(ecam_base: u64) -> Result<u64, u64> {
+    if ecam_base % (1 << 20) != 0 {
+        return Err(3);
+    }
+    Ok(ecam_base & !((2 << 20) - 1))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,6 +55,13 @@ mod tests {
         }
         assert_eq!(span(2, 4094, 4), Ok(4094));
         assert_eq!(span(64, 64 * 4096 - 4, 4), Ok(64 * 4096 - 4));
+    }
+    #[test]
+    fn ecam_bus0_block_alignment() {
+        assert_eq!(ecam_bus0_block(0x40_1000_0000), Ok(0x40_1000_0000));
+        assert_eq!(ecam_bus0_block(0x3f00_0000), Ok(0x3f00_0000));
+        assert_eq!(ecam_bus0_block(0x3f10_0000), Ok(0x3f00_0000));
+        assert_eq!(ecam_bus0_block(0x3f00_1000), Err(3));
     }
     #[test]
     fn closed_catalogue() {
@@ -90,7 +104,7 @@ fn dma_bounds() {
 pub const USB: u64 = 4;
 /// Pages pinned for command/event/transfer rings and device contexts.
 pub const USB_POOL_PAGES: usize = 16;
-/// qemu-xhci on `virt` — BAR0 via minimal PCI ECAM walk (`highmem-ecam=off`).
+/// qemu-xhci on `virt` — BAR0 via minimal PCI ECAM walk (ECAM window from the DTB).
 pub const USB_BACKEND_XHCI_PCI: u64 = 1;
 /// Synopsys DWC2 fixed window (Zero 2 W / raspi3ap). Shared with [`crate::usb_dwc2`].
 pub const USB_BACKEND_DWC2: u64 = crate::usb_dwc2::BACKEND_DWC2;

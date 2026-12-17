@@ -28,7 +28,7 @@ import sys
 import time
 from pathlib import Path
 
-from qemu_common import find_qemu, qemu_machine_usb_xhci, repo_root
+from qemu_common import find_qemu, qemu_machine, repo_root
 from qemu_usb import (
     ensure_smoke_image,
     smoke_image_path,
@@ -59,7 +59,7 @@ def build_cmd(*, paused: bool) -> list[str]:
     cmd = [
         qemu,
         "-M",
-        qemu_machine_usb_xhci(),
+        qemu_machine(),
         "-cpu",
         "cortex-a72",
         "-m",

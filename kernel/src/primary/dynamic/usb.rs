@@ -1,6 +1,6 @@
 //! USB host-controller lease for the Driver SDK. One exclusive Usb0 owner.
 //!
-//! On QEMU `virt` with `highmem-ecam=off`, bind walks PCI ECAM for qemu-xhci
+//! On QEMU `virt`, bind walks PCI ECAM for qemu-xhci
 //! (1b36:000d), programs BAR0 into the low PCI MMIO window, and enables
 //! mediated CAPLENGTH-class read/write. MSI/ITS remain out of scope.
 //!

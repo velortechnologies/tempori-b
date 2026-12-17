@@ -87,18 +87,6 @@ def qemu_machine() -> str:
     return os.environ.get("QEMU_MACHINE", "virt,gic-version=3")
 
 
-def qemu_machine_usb_xhci() -> str:
-    """virt + GICv3 + low PCI ECAM so the guest can program qemu-xhci BAR0.
-
-    Default ``virt`` places ECAM at ``0x4010_0000_0000`` (outside stage-1A).
-    ``highmem-ecam=off`` keeps ECAM at ``0x3f00_0000`` (see docs/usb-leases.md).
-    """
-    machine = qemu_machine()
-    if "highmem-ecam=off" in machine or "highmem=off" in machine:
-        return machine
-    return f"{machine},highmem-ecam=off"
-
-
 def stop_session(proc, *, quit_serial: bool = False) -> None:
     """Stop a child started with ``start_new_session=True`` and its whole group.
 

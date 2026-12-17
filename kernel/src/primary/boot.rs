@@ -20,6 +20,11 @@ pub(super) fn run(dtb: *const u8) -> ! {
             ram::init(dtb);
             ram::report();
         }
+        #[cfg(all(board = "qemu_virt", feature = "smp"))]
+        if let Some(blob) = unsafe { kernel::dtb_as_slice(dtb) } {
+            // CPU0, after `ram::init`, before any address-space root is cloned.
+            unsafe { kernel::hal::qemu_virt::pci::init_from_dtb(blob) };
+        }
         #[cfg(board = "rpi_zero2w")]
         unsafe {
             ram::init_fixed(kernel::bsp::GUEST_RAM_BYTES);

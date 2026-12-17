@@ -1043,6 +1043,256 @@ fn copy_chosen_prop_slice(blob: &[u8], buf: &mut [u8], prop_name: &[u8]) -> Opti
     Some(0)
 }
 
+/// PCIe host bridge window from a `pci-host-ecam-generic` node.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PciHost {
+    pub ecam_base: u64,
+    pub ecam_size: u64,
+    pub bus_start: u8,
+    pub bus_end: u8,
+    /// First 32-bit MMIO `ranges` entry: CPU base, PCI base and size.
+    pub mmio32_cpu: u64,
+    pub mmio32_pci: u64,
+    pub mmio32_size: u64,
+}
+
+/// One flattened `interrupt-map` row resolved to a GIC INTID (`32 + SPI`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct IntxEntry {
+    pub unit_hi: u32,
+    pub pin: u32,
+    pub intid: u32,
+}
+
+/// PCI INTx routing: `interrupt-map-mask` (hi cell, pin) plus up to [`IntxMap::MAX`] rows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct IntxMap {
+    pub mask_hi: u32,
+    pub mask_pin: u32,
+    pub len: usize,
+    pub rows: [IntxEntry; IntxMap::MAX],
+}
+
+impl IntxMap {
+    pub const MAX: usize = 16;
+
+    /// INTID for `devfn` (`dev << 3 | fn`) and pin `1..=4`, after masking.
+    pub fn lookup(&self, devfn: u8, pin: u8) -> Option<u32> {
+        let hi = (u32::from(devfn) << 8) & self.mask_hi;
+        let pin = u32::from(pin) & self.mask_pin;
+        self.rows[..self.len]
+            .iter()
+            .find(|r| r.unit_hi == hi && r.pin == pin)
+            .map(|r| r.intid)
+    }
+}
+
+/// `(offset, len)` of a property body inside the blob.
+type Span = (usize, usize);
+
+#[derive(Default)]
+struct PciScan {
+    root_ac: u32,
+    root_sc: u32,
+    /// `(phandle, #address-cells, #interrupt-cells)` of root children.
+    parents: [(u32, u32, u32); 16],
+    parents_len: usize,
+    found: bool,
+    ac: u32,
+    sc: u32,
+    ic: u32,
+    reg: Option<Span>,
+    bus_range: Option<Span>,
+    ranges: Option<Span>,
+    mask: Option<Span>,
+    map: Option<Span>,
+}
+
+fn cells_at(blob: &[u8], off: usize, n: u32) -> Option<u64> {
+    let mut v = 0u64;
+    for i in 0..n as usize {
+        v = (v << 32) | u64::from(be_u32(blob, off + 4 * i)?);
+    }
+    Some(v)
+}
+
+fn prop_u32(blob: &[u8], data: usize, len: usize) -> Option<u32> {
+    if len == 4 { be_u32(blob, data) } else { None }
+}
+
+fn scan_pci(blob: &[u8]) -> Option<PciScan> {
+    if be_u32(blob, 0)? != FDT_MAGIC {
+        return None;
+    }
+    let l = fdt_layout(blob)?;
+    let mut s = PciScan {
+        root_ac: 2,
+        root_sc: 1,
+        sc: 2,
+        ..PciScan::default()
+    };
+    let (mut cur, mut depth) = (l.struct_off, 0usize);
+    // Properties of the current root child.
+    let (mut phandle, mut ac, mut ic, mut pci) = (0u32, 0u32, 0u32, false);
+    let mut cand = PciScan::default();
+    while cur + 4 <= l.struct_end {
+        let token = be_u32(blob, cur)?;
+        cur += 4;
+        match token {
+            FDT_BEGIN_NODE => {
+                let (_, next) = read_cstr(blob, cur, l.struct_end)?;
+                cur = next;
+                depth += 1;
+                if depth == 2 {
+                    (phandle, ac, ic, pci) = (0, 0, 0, false);
+                    cand = PciScan {
+                        ac: 3,
+                        sc: 2,
+                        ic: 1,
+                        ..PciScan::default()
+                    };
+                }
+            }
+            FDT_END_NODE => {
+                if depth == 2 {
+                    if pci && !s.found {
+                        s.found = true;
+                        (s.ac, s.sc, s.ic) = (cand.ac, cand.sc, cand.ic);
+                        (s.reg, s.bus_range, s.ranges) = (cand.reg, cand.bus_range, cand.ranges);
+                        (s.mask, s.map) = (cand.mask, cand.map);
+                    } else if phandle != 0 && s.parents_len < s.parents.len() {
+                        s.parents[s.parents_len] = (phandle, ac, ic);
+                        s.parents_len += 1;
+                    }
+                }
+                depth = depth.checked_sub(1)?;
+            }
+            FDT_PROP => {
+                let len = be_u32(blob, cur)? as usize;
+                let nameoff = be_u32(blob, cur + 4)? as usize;
+                let data = cur + 8;
+                let end = data.checked_add(len)?;
+                if end > l.struct_end {
+                    return None;
+                }
+                let key = cstr_name_in_strings(blob, l.strings_off, l.strings_end, nameoff)?;
+                let span = Some((data, len));
+                match (depth, key) {
+                    (1, b"#address-cells") => s.root_ac = prop_u32(blob, data, len)?,
+                    (1, b"#size-cells") => s.root_sc = prop_u32(blob, data, len)?,
+                    (2, b"phandle") => phandle = prop_u32(blob, data, len)?,
+                    (2, b"#address-cells") => {
+                        ac = prop_u32(blob, data, len)?;
+                        cand.ac = ac;
+                    }
+                    (2, b"#interrupt-cells") => {
+                        ic = prop_u32(blob, data, len)?;
+                        cand.ic = ic;
+                    }
+                    (2, b"#size-cells") => cand.sc = prop_u32(blob, data, len)?,
+                    (2, b"compatible") => {
+                        pci |= blob[data..end]
+                            .split(|b| *b == 0)
+                            .any(|c| c == b"pci-host-ecam-generic");
+                    }
+                    (2, b"reg") => cand.reg = span,
+                    (2, b"bus-range") => cand.bus_range = span,
+                    (2, b"ranges") => cand.ranges = span,
+                    (2, b"interrupt-map-mask") => cand.mask = span,
+                    (2, b"interrupt-map") => cand.map = span,
+                    _ => {}
+                }
+                cur = align4(end);
+            }
+            FDT_NOP => {}
+            FDT_END => break,
+            _ => return None,
+        }
+    }
+    s.found.then_some(s)
+}
+
+/// PCIe ECAM window and first 32-bit MMIO range of the `pci-host-ecam-generic` node.
+pub fn pci_host(blob: &[u8]) -> Option<PciHost> {
+    let s = scan_pci(blob)?;
+    let (reg, reg_len) = s.reg?;
+    if reg_len < 4 * (s.root_ac + s.root_sc) as usize || s.ac != 3 {
+        return None;
+    }
+    let ecam_base = cells_at(blob, reg, s.root_ac)?;
+    let ecam_size = cells_at(blob, reg + 4 * s.root_ac as usize, s.root_sc)?;
+    let (bus_start, bus_end) = match s.bus_range {
+        Some((o, 8)) => (be_u32(blob, o)? as u8, be_u32(blob, o + 4)? as u8),
+        _ => (0, 0xff),
+    };
+    let (ranges, ranges_len) = s.ranges?;
+    let stride = 4 * (3 + s.root_ac + s.sc) as usize;
+    let mut mmio = None;
+    let mut off = ranges;
+    while off + stride <= ranges + ranges_len {
+        // phys.hi bits 25:24 = address space (2 = 32-bit memory).
+        if (be_u32(blob, off)? >> 24) & 3 == 2 {
+            mmio = Some(off);
+            break;
+        }
+        off += stride;
+    }
+    let off = mmio?;
+    Some(PciHost {
+        ecam_base,
+        ecam_size,
+        bus_start,
+        bus_end,
+        mmio32_pci: cells_at(blob, off + 4, 2)?,
+        mmio32_cpu: cells_at(blob, off + 12, s.root_ac)?,
+        mmio32_size: cells_at(blob, off + 12 + 4 * s.root_ac as usize, s.sc)?,
+    })
+}
+
+/// Parse `interrupt-map` of the PCIe host into SPI-only rows (`INTID = 32 + SPI`).
+pub fn pci_intx_map(blob: &[u8]) -> Option<IntxMap> {
+    let s = scan_pci(blob)?;
+    let (mask, mask_len) = s.mask?;
+    let (map, map_len) = s.map?;
+    if mask_len != 16 || s.ac != 3 || s.ic != 1 {
+        return None;
+    }
+    let mut out = IntxMap {
+        mask_hi: be_u32(blob, mask)?,
+        mask_pin: be_u32(blob, mask + 12)?,
+        ..IntxMap::default()
+    };
+    let (mut off, end) = (map, map + map_len);
+    while off + 20 <= end {
+        let (hi, pin, ph) = (
+            be_u32(blob, off)?,
+            be_u32(blob, off + 12)?,
+            be_u32(blob, off + 16)?,
+        );
+        let &(_, pac, pic) = s.parents[..s.parents_len].iter().find(|p| p.0 == ph)?;
+        let spec = off + 20 + 4 * pac as usize;
+        off = spec + 4 * pic as usize;
+        if off > end || pic < 2 {
+            return None;
+        }
+        // GIC specifier: <type number flags>; type 0 = SPI.
+        if be_u32(blob, spec)? == 0 && out.len < IntxMap::MAX {
+            out.rows[out.len] = IntxEntry {
+                unit_hi: hi & out.mask_hi,
+                pin: pin & out.mask_pin,
+                intid: 32 + be_u32(blob, spec + 4)?,
+            };
+            out.len += 1;
+        }
+    }
+    Some(out)
+}
+
+/// GIC INTID (SPI + 32) for `devfn` (`dev << 3 | fn`) and pin `1..=4` through `interrupt-map`.
+pub fn pci_intx_spi(blob: &[u8], devfn: u8, pin: u8) -> Option<u32> {
+    pci_intx_map(blob)?.lookup(devfn, pin)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1506,6 +1756,149 @@ mod tests {
         blob[off_strings..off_strings + strings_len].copy_from_slice(&strings);
 
         blob
+    }
+
+    fn assemble(st: &[u8], strings: &[u8]) -> Vec<u8> {
+        let off_rsv = 40usize;
+        let off_struct = align4(off_rsv + 16);
+        let off_strings = off_struct + st.len();
+        let totalsize = off_strings + strings.len();
+
+        let mut blob = vec![0u8; totalsize];
+        blob[0..4].copy_from_slice(&be_u32_w(FDT_MAGIC));
+        blob[4..8].copy_from_slice(&(totalsize as u32).to_be_bytes());
+        blob[8..12].copy_from_slice(&(off_struct as u32).to_be_bytes());
+        blob[12..16].copy_from_slice(&(off_strings as u32).to_be_bytes());
+        blob[16..20].copy_from_slice(&(off_rsv as u32).to_be_bytes());
+        blob[20..24].copy_from_slice(&be_u32_w(17));
+        blob[24..28].copy_from_slice(&be_u32_w(16));
+        blob[32..36].copy_from_slice(&(strings.len() as u32).to_be_bytes());
+        blob[36..40].copy_from_slice(&(st.len() as u32).to_be_bytes());
+        blob[off_struct..off_struct + st.len()].copy_from_slice(st);
+        blob[off_strings..].copy_from_slice(strings);
+        blob
+    }
+
+    fn cells(v: &[u32]) -> Vec<u8> {
+        v.iter().flat_map(|c| c.to_be_bytes()).collect()
+    }
+
+    /// QEMU `virt` DTB subset (values from `-machine dumpdtb`, QEMU 10.1): GICv3 + `pcie@10000000`.
+    fn virt_pcie_dtb(ecam_base: u64, ecam_size: u64) -> Vec<u8> {
+        let keys = [
+            "#address-cells",
+            "#size-cells",
+            "#interrupt-cells",
+            "phandle",
+            "compatible",
+            "reg",
+            "bus-range",
+            "ranges",
+            "interrupt-map-mask",
+            "interrupt-map",
+        ];
+        let (strings, o) = strings_block(&keys);
+        let mut map = Vec::new();
+        for slot in 0..4u32 {
+            for pin in 1..=4u32 {
+                let spi = 3 + (slot + pin - 1) % 4;
+                map.extend(cells(&[slot << 11, 0, 0, pin, 0x8002, 0, 0, 0, spi, 4]));
+            }
+        }
+        let mut st = Vec::new();
+        push_begin(&mut st, "");
+        push_prop(&mut st, o[0], &cells(&[2]));
+        push_prop(&mut st, o[1], &cells(&[2]));
+        push_begin(&mut st, "intc@8000000");
+        push_prop(&mut st, o[3], &cells(&[0x8002]));
+        push_prop(&mut st, o[0], &cells(&[2]));
+        push_prop(&mut st, o[2], &cells(&[3]));
+        push_end(&mut st);
+        push_begin(&mut st, "pcie@10000000");
+        push_prop(&mut st, o[4], b"pci-host-ecam-generic\0");
+        push_prop(&mut st, o[0], &cells(&[3]));
+        push_prop(&mut st, o[1], &cells(&[2]));
+        push_prop(&mut st, o[2], &cells(&[1]));
+        push_prop(
+            &mut st,
+            o[5],
+            &cells(&[
+                (ecam_base >> 32) as u32,
+                ecam_base as u32,
+                (ecam_size >> 32) as u32,
+                ecam_size as u32,
+            ]),
+        );
+        push_prop(&mut st, o[6], &cells(&[0, 0xff]));
+        push_prop(
+            &mut st,
+            o[7],
+            &cells(&[
+                0x100_0000,
+                0,
+                0,
+                0,
+                0x3eff_0000,
+                0,
+                0x1_0000,
+                0x200_0000,
+                0,
+                0x1000_0000,
+                0,
+                0x1000_0000,
+                0,
+                0x2eff_0000,
+                0x300_0000,
+                0x80,
+                0,
+                0x80,
+                0,
+                0x80,
+                0,
+            ]),
+        );
+        push_prop(&mut st, o[8], &cells(&[0x1800, 0, 0, 7]));
+        push_prop(&mut st, o[9], &map);
+        push_end(&mut st);
+        push_end(&mut st);
+        st.extend_from_slice(&be_u32_w(FDT_END));
+        assemble(&st, &strings)
+    }
+
+    #[test]
+    fn pci_host_reads_high_ecam_and_mmio32() {
+        let dtb = virt_pcie_dtb(0x40_1000_0000, 0x1000_0000);
+
+        let h = pci_host(&dtb).unwrap();
+
+        assert_eq!(h.ecam_base, 0x40_1000_0000);
+        assert_eq!(h.ecam_size, 0x1000_0000);
+        assert_eq!((h.bus_start, h.bus_end), (0, 0xff));
+        assert_eq!(h.mmio32_cpu, 0x1000_0000);
+        assert_eq!(h.mmio32_size, 0x2eff_0000);
+    }
+
+    #[test]
+    fn pci_host_reads_low_ecam() {
+        let dtb = virt_pcie_dtb(0x3f00_0000, 0x100_0000);
+
+        assert_eq!(pci_host(&dtb).unwrap().ecam_base, 0x3f00_0000);
+    }
+
+    #[test]
+    fn pci_intx_follows_interrupt_map_swizzle() {
+        let dtb = virt_pcie_dtb(0x40_1000_0000, 0x1000_0000);
+
+        // virt: slot s, pin p (1..=4) -> SPI 3 + (s + p - 1) % 4 -> INTID 32 + SPI.
+        assert_eq!(pci_intx_spi(&dtb, 0 << 3, 1), Some(32 + 3));
+        assert_eq!(pci_intx_spi(&dtb, 1 << 3, 1), Some(32 + 4));
+        assert_eq!(pci_intx_spi(&dtb, 2 << 3, 2), Some(32 + 6));
+        assert_eq!(pci_intx_spi(&dtb, 1 << 3, 0), None);
+    }
+
+    #[test]
+    fn pci_host_absent_returns_none() {
+        assert_eq!(pci_host(&minimal_dtb_bootargs(b"x")), None);
     }
 
     #[test]
