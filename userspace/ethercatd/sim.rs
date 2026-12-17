@@ -504,3 +504,97 @@ fn no_watchdog_no_op() {
     assert_eq!(m.chain_call(&mut c, CHAIN_START, &mut cfg), Err(28));
     assert!(!c.active && c.safe && !c.operational);
 }
+
+// Offline TGZD 1701/1b01 fixture. No control word, no device backend.
+// Latch a bad sample until a new simulated session is constructed.
+#[derive(Default)]
+struct CspPreview {
+    last: Option<i32>,
+    next: u64,
+    failed: bool,
+}
+
+impl CspPreview {
+    fn sample(&mut self, seq: u64, wkc: u16, input: &[u8], goal: i32) -> Option<[u8; 40]> {
+        if self.failed || seq != self.next || wkc != 1 {
+            self.failed = true;
+            return None;
+        }
+        self.failed = true;
+        let actual = fixed::feedback(input)?[0].position;
+        let target = match self.last {
+            None => actual,
+            Some(last) => {
+                if last.abs_diff(actual) > 32 {
+                    return None;
+                }
+                let delta = (i64::from(goal) - i64::from(last)).clamp(-8, 8);
+                last.checked_add(delta as i32)?
+            }
+        };
+        let mut out = [0; 40];
+        out[..4].copy_from_slice(&target.to_le_bytes());
+        self.next = seq.checked_add(1)?;
+        self.last = Some(target);
+        self.failed = false;
+        Some(out)
+    }
+}
+
+#[test]
+fn tgzd_csp_simulated_round_trip() {
+    // Synthetic feedback: one sample delay, ideal tracking, not a drive model.
+    let mut input = [0; 40];
+    input[..4].copy_from_slice(&[0xe0, 0xca, 0x0b, 0]);
+    input[20..].fill(0xff);
+    let mut preview = CspPreview::default();
+    let mut expected = 772832_i32;
+    for seq in 0..=32 {
+        let goal = if seq <= 16 { 772712 } else { 772832 };
+        let image = preview.sample(seq, 1, &input, goal).unwrap();
+        if seq != 0 {
+            expected += (goal - expected).signum() * 8;
+        }
+        assert_eq!(&image[..4], &expected.to_le_bytes());
+        assert_eq!(&image[4..], &[0; 36]);
+        let mut frame_buf = [0; 1514];
+        let n = frame::encode(&mut frame_buf, [2; 6], seq as u8, 2, 0x12000000, 40);
+        frame_buf[26..66].copy_from_slice(&image);
+        let mut reply = frame_buf;
+        reply[66] = 1;
+        assert_eq!(frame::response(&reply[..n], &frame_buf, 40), Some(1));
+        input[..4].copy_from_slice(&reply[26..30]);
+    }
+    assert_eq!(expected, 772832);
+}
+
+#[test]
+fn tgzd_csp_rejects_bad_samples() {
+    for (seq, wc, len, pos) in [
+        (0, 1, 40, 0_i32),
+        (2, 1, 40, 0),
+        (1, 0, 40, 0),
+        (1, 2, 40, 0),
+        (1, 1, 32, 0),
+        (1, 1, 44, 0),
+        (1, 1, 40, 33),
+    ] {
+        let mut s = CspPreview::default();
+        let mut buf = [0; 44];
+        s.sample(0, 1, &buf[..40], 1).unwrap();
+        buf[..4].copy_from_slice(&pos.to_le_bytes());
+        assert!(s.sample(seq, wc, &buf[..len], 1).is_none());
+        assert!(s.sample(1, 1, &[0; 40], 1).is_none());
+    }
+}
+
+#[test]
+fn tgzd_csp_short_final_step() {
+    let mut s = CspPreview::default();
+    let mut input = [0; 40];
+    for (seq, expected) in [0_i32, -8, -11, -11].into_iter().enumerate() {
+        let out = s.sample(seq as u64, 1, &input, -11).unwrap();
+        assert_eq!(&out[..4], &expected.to_le_bytes());
+        input[..4].copy_from_slice(&out[..4]);
+    }
+}
