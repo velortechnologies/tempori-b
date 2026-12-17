@@ -20,7 +20,12 @@ pub(super) fn run(dtb: *const u8) -> ! {
             ram::init(dtb);
             ram::report();
         }
-        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
+        #[cfg(board = "rpi_zero2w")]
+        unsafe {
+            ram::init_fixed(kernel::bsp::GUEST_RAM_BYTES);
+            ram::report();
+        }
+        #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
         kernel::bsp::uart::puts("temporis stage0: mmu-a: EL1 stage-1 MMU on (identity PA==VA)\n");
 
         let mut boot_buf = [0u8; 512];
@@ -121,6 +126,11 @@ pub(super) fn run(dtb: *const u8) -> ! {
             kernel::bsp::uart::puts(NUCLEUS_PARATUS_ASCII);
             unsafe {
                 kernel::usermode1::probe_usermode1_from_dtb(dtb, |_image, _fs| {
+                    #[cfg(board = "rpi_zero2w")]
+                    {
+                        // No FDT `-append` on raspi3ap: any valid fixed initrd runs `/sbin/init`.
+                        el0::run(_image, _fs, b"init");
+                    }
                     #[cfg(any(board = "qemu_virt", board = "rpi4"))]
                     for token in bootargs.split(|b| b.is_ascii_whitespace() || *b == 0) {
                         let program = match token {

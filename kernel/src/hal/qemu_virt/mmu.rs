@@ -5,7 +5,13 @@
 use core::arch::asm;
 use core::ptr::addr_of;
 
-use super::{DTB_RAM_BASE, GICD_BASE, PCI_ECAM_BASE, PCI_MMIO_BASE, PL011_BASE, RAM_IDENTITY_SIZE};
+#[cfg(board = "rpi_zero2w")]
+use super::LOCAL_BASE;
+use super::{DTB_RAM_BASE, RAM_IDENTITY_SIZE};
+#[cfg(not(board = "rpi_zero2w"))]
+use super::{GICD_BASE, PL011_BASE};
+#[cfg(board = "qemu_virt")]
+use super::{PCI_ECAM_BASE, PCI_MMIO_BASE};
 
 /// [`TCR_EL1`] bit 23 — TTBR1_EL1 disabled so upper VA does not silently hit an empty TTBR1.
 pub const TCR_EL1_EPD1_TTBR1_DISABLED: u64 = 1 << 23;
@@ -158,7 +164,7 @@ fn classify_l3_page(
     if pages_overlap(page, dstart, stack_top) {
         return pte_l3_page(page, ATTR_NORMAL, AP_RW_EL1, 1, uxn);
     }
-    #[cfg(board = "rpi4")]
+    #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
     if page == 0 {
         return pte_l3_page(0, ATTR_NORMAL, AP_RW_EL1, 1, 1);
     }
@@ -210,42 +216,61 @@ pub unsafe fn init_identity_el1() {
     l2_r.fill(0);
     l3.fill(0);
 
-    l1_tbl[(GICD_BASE >> 30) as usize] = pte_l1_table(l2_mmio as u64);
-    l1_tbl[(DTB_RAM_BASE >> 30) as usize] = pte_l1_table(l2_ram as u64);
-
-    let gic_block = (GICD_BASE >> 21) << 21;
-    let uart_block = (PL011_BASE >> 21) << 21;
-    let gic_ix = (gic_block >> 21) as usize & 511;
-    let uart_ix = (uart_block >> 21) as usize & 511;
-    /*
-     * Device memory still needs a writable AP encoding on some EL1 stage-1 paths (QEMU `virt`
-     * PL011/GIC stores faulted with `AP_RO` in bring-up — the Throne cares about working MMIO).
-     */
-    l2_m[gic_ix] = pte_l2_block(gic_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
-    #[cfg(all(feature = "smp", board = "qemu_virt"))]
+    #[cfg(board = "rpi_zero2w")]
     {
-        l2_m[0xa000000 >> 21] = pte_l2_block(0xa000000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        // RAM (0..512 MiB) and BCM283x low peripherals (0x3f00_0000) share GiB 0 —
+        // one L2; never map virt PCI windows (they punch holes in guest RAM).
+        l1_tbl[0] = pte_l1_table(l2_ram as u64);
+        l1_tbl[1] = pte_l1_table(l2_mmio as u64);
+        l2_m[0] = pte_l2_block(LOCAL_BASE, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        // 0x3f00_0000..0x4000_0000 — UART, ARMCTRL, DWC2, …
+        for i in (0x3f00_0000u64 >> 21)..(0x4000_0000u64 >> 21) {
+            let pa = i << 21;
+            l2_r[(i as usize) & 511] = pte_l2_block(pa, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        }
     }
-    // PCI MMIO window + low ECAM (bus 0) for qemu-xhci when highmem-ecam=off.
-    l2_m[(PCI_MMIO_BASE >> 21) as usize & 511] =
-        pte_l2_block(PCI_MMIO_BASE, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
-    l2_m[(PCI_ECAM_BASE >> 21) as usize & 511] =
-        pte_l2_block(PCI_ECAM_BASE, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
-    l2_m[uart_ix] = pte_l2_block(uart_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
-    #[cfg(board = "rpi4")]
+    #[cfg(not(board = "rpi_zero2w"))]
     {
-        #[cfg(feature = "smp")]
+        l1_tbl[(GICD_BASE >> 30) as usize] = pte_l1_table(l2_mmio as u64);
+        l1_tbl[(DTB_RAM_BASE >> 30) as usize] = pte_l1_table(l2_ram as u64);
+
+        let gic_block = (GICD_BASE >> 21) << 21;
+        let uart_block = (PL011_BASE >> 21) << 21;
+        let gic_ix = (gic_block >> 21) as usize & 511;
+        let uart_ix = (uart_block >> 21) as usize & 511;
+        /*
+         * Device memory still needs a writable AP encoding on some EL1 stage-1 paths (QEMU `virt`
+         * PL011/GIC stores faulted with `AP_RO` in bring-up — the Throne cares about working MMIO).
+         */
+        l2_m[gic_ix] = pte_l2_block(gic_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        #[cfg(all(feature = "smp", board = "qemu_virt"))]
         {
-            l2_m[(0xfd40_0000u64 >> 21) as usize & 511] =
-                pte_l2_block(0xfd40_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+            l2_m[0xa000000 >> 21] = pte_l2_block(0xa000000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
         }
-        #[cfg(feature = "smp")]
+        #[cfg(board = "qemu_virt")]
         {
-            l2_m[(0xfe00_0000u64 >> 21) as usize & 511] =
-                pte_l2_block(0xfe00_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+            // PCI MMIO window + low ECAM (bus 0) for qemu-xhci when highmem-ecam=off.
+            l2_m[(PCI_MMIO_BASE >> 21) as usize & 511] =
+                pte_l2_block(PCI_MMIO_BASE, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+            l2_m[(PCI_ECAM_BASE >> 21) as usize & 511] =
+                pte_l2_block(PCI_ECAM_BASE, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
         }
-        l2_m[(0xfe80_0000u64 >> 21) as usize & 511] =
-            pte_l2_block(0xfe80_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        l2_m[uart_ix] = pte_l2_block(uart_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        #[cfg(board = "rpi4")]
+        {
+            #[cfg(feature = "smp")]
+            {
+                l2_m[(0xfd40_0000u64 >> 21) as usize & 511] =
+                    pte_l2_block(0xfd40_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+            }
+            #[cfg(feature = "smp")]
+            {
+                l2_m[(0xfe00_0000u64 >> 21) as usize & 511] =
+                    pte_l2_block(0xfe00_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+            }
+            l2_m[(0xfe80_0000u64 >> 21) as usize & 511] =
+                pte_l2_block(0xfe80_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        }
     }
 
     l2_r[0] = pte_l2_table(l3_ram as u64);
@@ -254,6 +279,14 @@ pub unsafe fn init_identity_el1() {
     for i in 1..ram_2mb_slots {
         let base = DTB_RAM_BASE + (i as u64) * 2 * 1024 * 1024;
         l2_r[i] = pte_l2_block(base, ATTR_NORMAL, AP_RW_EL1, 1, 1, 3);
+    }
+    #[cfg(board = "rpi_zero2w")]
+    {
+        // Re-assert device slots after RAM fill (indices 1..8 only above).
+        for i in (0x3f00_0000u64 >> 21)..(0x4000_0000u64 >> 21) {
+            let pa = i << 21;
+            l2_r[(i as usize) & 511] = pte_l2_block(pa, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        }
     }
 
     let ram_low = DTB_RAM_BASE;
@@ -271,7 +304,7 @@ pub unsafe fn init_identity_el1() {
     }
     unsafe {
         DEFAULT_KERNEL_TTBR0 = ttbr;
-        #[cfg(board = "rpi4")]
+        #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
         asm!("dc cvac, {}", "dsb sy", in(reg)addr_of!(DEFAULT_KERNEL_TTBR0),options(nostack));
     }
 }

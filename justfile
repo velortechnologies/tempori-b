@@ -246,6 +246,10 @@ boot-zero2w:
 test-zero2w:
     python3 scripts/qemu-zero2w-boot.py probe
 
+# Zero 2 W EL0 + fixed initrd on raspi3ap: greps `zero-el0: hello` (see docs/zero2w-el0.md).
+test-zero2w-el0:
+    python3 scripts/qemu-zero2w-el0.py
+
 test-net:
     cargo test --locked -p kernel --lib
     cargo test --locked -p tempori --lib

@@ -8,7 +8,7 @@ core::arch::global_asm!(include_str!("boot.s"));
 core::arch::global_asm!(include_str!("vectors.s"));
 core::arch::global_asm!(include_str!("switch.s"));
 
-#[cfg(any(board = "qemu_virt", board = "rpi4"))]
+#[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
 core::arch::global_asm!(include_str!("el0.s"));
-#[cfg(not(any(board = "qemu_virt", board = "rpi4")))]
+#[cfg(not(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w")))]
 core::arch::global_asm!(".section .text", "el0_sync_vector: b el0_sync_vector");

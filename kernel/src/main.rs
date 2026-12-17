@@ -13,7 +13,7 @@ mod asm;
 mod board_smp;
 #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
 mod bootstrap;
-#[cfg(any(board = "qemu_virt", board = "rpi4"))]
+#[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
 mod el0;
 #[cfg(feature = "rt-bench")]
 mod hard_realtime;
@@ -24,14 +24,14 @@ mod logging;
 mod native;
 #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
 mod primary;
-#[cfg(any(board = "qemu_virt", board = "rpi4"))]
+#[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
 mod ram;
 mod sched;
 #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
 mod secondary;
 #[cfg(board = "qemu_virt")]
 mod smp;
-#[cfg(any(board = "qemu_virt", board = "rpi4"))]
+#[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
 mod space;
 mod time;
 

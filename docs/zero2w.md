@@ -47,10 +47,12 @@ on `usb-bus.0` so HPRT0 ConnSts can show `usb: dwc2 port connected`.
 
 **Catalogue / mediated MMIO:** proven at EL1 on raspi3ap (`just test-zero2w`).
 
-**EL0 `usbinit`/`usbd`:** not available yet. `primary`/`dynamic`/`el0`/`ram` are
-not compiled for this board; no FDT/initrd on `-kernel` raspi3ap — see
-[`docs/usb-leases.md`](usb-leases.md) “Board cfg gap”. Host channels + BOT are
-still TODO after EL0 bind lands.
+**EL0 hello / initrd:** `el0` / `ram` / `space` + unified GiB-0 MMU are compiled
+for this board; fixed initrd at `0x1f00_0000` — see [`docs/zero2w-el0.md`](zero2w-el0.md)
+(`just test-zero2w-el0` → `zero-el0: hello`).
+
+**EL0 `usbinit`/`usbd` / Usb0:** still blocked (`primary`/`dynamic` + DWC2 BOT) —
+see [`docs/usb-leases.md`](usb-leases.md) “Board cfg gap”.
 
 ## QEMU USB topology (DWC2)
 

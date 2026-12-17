@@ -106,13 +106,13 @@ mediated GSNPSID smoke on raspi3ap boot (`just test-zero2w`).
 
 | Missing on Zero HAL | Where |
 |---|---|
-| Entire `primary` / `dynamic` / `el0` / `ram` / `space` not in Zero binary | `main.rs` (`cfg` qemu_virt\|rpi4 + `smp`) |
+| `primary` / `dynamic` (smp jobs, Driver SDK) | `main.rs` still `cfg` qemu_virt\|rpi4 + `smp` |
 | `primary/dynamic/{driver,usb}.rs` (grant + SVC 132–139) | `primary/dynamic.rs` — usb stays qemu_virt |
 | `shm::dma_owner` + aspace map for DMA pool | `primary/dynamic/shm.rs` |
-| EL1 identity MMU + aspace | `hal/mod.rs` (`init_mmu_el1_identity` no-op) |
-| SMP topology + `prepare_jobs` / ENABLE=1 for `user=usb` | `primary.rs` / `boot.rs` |
-| FDT in `x0` + initrd → `/sbin/usbinit` | `usermode1.rs` (skipped on raspi3ap) |
+| Pack `usbinit`/`usbd` + `user=usb` supervisor | initrd + `prepare_jobs` (EL0 hello only today) |
 | DWC2 host channels + BOT READ(10) | `userspace/usbd/dwc2.rs` |
+
+EL0 + fixed initrd hello on raspi3ap: [`docs/zero2w-el0.md`](zero2w-el0.md) (`just test-zero2w-el0`).
 
 Until those land, GSNPSID is readable from **EL1 mediated smoke**, not from
 EL0 `usbd`. The DWC2 HC trait stub still runs without panic when bind fails on
