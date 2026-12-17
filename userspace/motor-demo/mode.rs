@@ -2,8 +2,14 @@
 #![no_main]
 // Privileged subcommand only; the ordinary demo never receives device access.
 use tempori::{ethercat::Ethercat, exit, write};
+mod models;
 fn run() -> Result<bool, u64> {
     let mut bus = unsafe { Ethercat::open("/dev/ethercat0")? };
+    let mut name = [0; 128];
+    let n = bus.sdo_upload(0, models::INDEX, 0, &mut name)?;
+    if !models::supported(&name[..n]) {
+        return Err(33);
+    }
     tempori_tgz::set_axis1_csp(&mut bus)
 }
 #[unsafe(no_mangle)]
@@ -19,6 +25,7 @@ pub extern "C" fn _start() -> ! {
         }
         Err(e) => {
             write(match e {
+                33 => b"motor-demo: unsupported model\n",
                 18 => b"motor-demo: inhibited axes and PRE-OP required\n",
                 11 => b"motor-demo: mode readback failed; inspect before retry\n",
                 3 => b"motor-demo: check station, D-Mode and CSP mapping\n",

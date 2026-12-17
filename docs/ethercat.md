@@ -186,6 +186,15 @@ Before live commissioning: independent motion inhibit, verify actual
 drive state and watchdog behavior, qualify timing and fault response on
 the target, then local supervised commissioning. No automatic OP on boot.
 
+### Demo model policy
+
+The hardware demo (set-csp, check-csp, stroke) accepts only
+`TGZD-48-15-30-ETH` (userspace/motor-demo/models.rs). It requires an
+exact CoE 0x1008:00 string, optionally NUL terminated. A different or
+generic name fails with 33; read errors also block the request. This
+source is simulator-tested only: verify the actual firmware reports
+the full name before commissioning. No serial allowlist.
+
 ### Explicit mode selection, Pi devfs shell only
 The exact shell command `motor-demo set-csp` is a commissioning operation,
 not part of the offline simulation. devinit runs /sbin/motor-mode via

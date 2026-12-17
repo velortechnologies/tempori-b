@@ -111,7 +111,7 @@ impl Bus {
                 b[8] = 0x80;
                 b[12..16].copy_from_slice(&0x06020000u32.to_le_bytes())
             }
-            0x40 if idx == 0x3000 => {
+            0x40 if idx == 0x3000 || (self.tgzd && idx == 0x1008 && sub == 0) => {
                 b[8] = 0x41;
                 b[12..16].copy_from_slice(&(self.objects.len() as u32).to_le_bytes());
                 self.offset = self.objects.len().min(16);
@@ -778,6 +778,7 @@ fn bench_bus(hw: bool) -> Master {
     with(|s| {
         s.tgzd = true;
         s.hw = hw;
+        s.objects = b"TGZD-48-15-30-ETH".to_vec();
         s.bench_first = true;
         s.nodes[0][0x1300..0x1304].copy_from_slice(&772832i32.to_le_bytes());
         s.nodes[0][0x130c] = 64;
@@ -859,6 +860,8 @@ fn bench_profile_rejects_missing_limits() {
         assert!(fixed::bench::Profile::new(period, limit).is_none());
     }
 }
+#[path = "../motor-demo/models.rs"]
+mod models;
 #[path = "../motor-demo/limits.rs"]
 mod limits;
 
@@ -866,4 +869,17 @@ mod limits;
 fn bench_demo_requires_explicit_limits() {
     assert_eq!(limits::request(false), Ok(None));
     assert_eq!(limits::request(true), Err(()));
+}
+
+#[test]
+fn bench_exact_model_only() {
+    assert!(models::supported(b"TGZD-48-15-30-ETH\0"));
+    for name in [b"".as_slice(), b"TGZD", b"TGZD-48-15-30-ETH2", b"TGZD-48-15-30-ETH\0X", b"TGZD-48-15-31-ETH"] {
+        for permit in [None, fixed::bench::Profile::new(500000, 1)] {
+            let mut m = bench_bus(permit.is_some());
+            with(|s| s.objects = name.to_vec());
+            assert_eq!(m.bench(permit, |_, _| true), Err(33));
+            with(|s| assert!(!s.op_seen));
+        }
+    }
 }

@@ -16,6 +16,8 @@ mod coe;
 mod cycle;
 use tempori_tgz as fixed;
 mod master;
+#[path = "../motor-demo/models.rs"]
+mod models;
 #[path = "../motor-demo/limits.rs"]
 mod limits;
 fn run(arg: u64) -> Result<(), u64> {

@@ -32,6 +32,11 @@ impl Master {
         if self.wire(7, 0, 0x130, &mut [0; 2])? != 1 || self.word(0, 0x130)? != 2 {
             return Err(13);
         }
+        let mut name = [0; SDO_LIMIT + 2];
+        self.long_sdo(0, (models::INDEX as u32) << 8, false, &mut name)?;
+        if !models::supported(&name[2..2 + u(&name) as usize]) {
+            return Err(33);
+        }
         let serial = u32::from_le_bytes(self.sii(0, 14)?);
         if self.fixed_sizes(0)? != Some([40, 40])
             || self.scalar(0, 0x2303, 0)? != 3
