@@ -22,6 +22,7 @@ process may hold at most one of UART1 / FwCfg / Virtio0 / Usb0.
 let pool = shm::create(USB_POOL_PAGES)?;
 let host = UsbHost::bind(pool)?; // backend = XhciPci on qemu_virt today
 let bus = host.bus_addr(0, 4096)?; // identity PA on QEMU virt (no IOMMU)
+let cap = host.read(0, 0)?;        // CAPLENGTH dword at BAR0+0 when live
 ```
 
 The kernel pins a **private** 16-page SHM object for command/event/transfer
@@ -33,31 +34,46 @@ identity-mapped — not a general IOMMU API.
 
 | Backend | Window | Size | MMIO live on qemu_virt |
 |---|---|---|---|
-| `XhciPci` (1) | BAR0 composite (CAP/OP/RT/doorbell offsets) | 0 until PCI | no |
+| `XhciPci` (1) | BAR0 composite (CAP/OP/RT/doorbell offsets) | from PCI size | **yes** after bind (see PCI below) |
 | `Dwc2` (2) | core @ `0x3f98_0000` / 64 KiB | fixed | not selected here |
 
-`window_count` / `window(i)` publish the closed catalogue. Mediated
-`read`/`write` return **5** (device error) until a BAR or fixed window is
-programmed by the kernel.
+`window_count` / `window(i)` publish the closed catalogue. Bit41 of the window
+word is `mmio_live`. Mediated `read`/`write` succeed for 4-byte aligned offsets
+inside the programmed BAR once bind has completed PCI setup.
+
+## PCI for qemu-xhci (QEMU-only)
+
+VirtIO on this tree uses a **fixed** virtio-mmio base. qemu-xhci is a **PCI**
+device (`1b36:000d`); with `-kernel` there is no firmware to assign BARs.
+
+| Piece | Value / rule |
+|---|---|
+| Machine | `virt,gic-version=3,highmem-ecam=off` (USB scripts / `USB_XHCI=1`) |
+| ECAM | `0x3f00_0000` (default high ECAM at `0x4010_0000_0000` is **not** mapped) |
+| PCI MMIO window | `0x1000_0000` |
+| BAR0 assignment | sized via all-ones probe, placed at `0x1000_0000`, MEM+BusMaster |
+| Identity map | 2 MiB device blocks for ECAM + PCI MMIO (`hal/qemu_virt/mmu.rs`) |
+| Code | `hal/qemu_virt/pci.rs` → Usb0 bind in `primary/dynamic/usb.rs` |
+
+Without `highmem-ecam=off`, bind returns **5** (ECAM walk sees empty config).
 
 ## IRQ and reset
 
-- `wait` uses the same absolute-ns sleep path as VirtIO. **No GIC SPI/MSI is
-  wired for qemu-xhci yet**; the event latch stays clear until a PCI/MSI path
-  lands.
+- `wait` uses the same absolute-ns sleep path as VirtIO. **No GIC ITS / MSI is
+  wired for qemu-xhci yet**; the event latch stays clear until an MSI path lands.
 - `reset` / process teardown soft-quiesce the lease (clear event, unpin). They
-  **cannot** halt HC DMA without a live MMIO window. A failed hard reset would
-  quarantine the pool (VirtIO pattern); that path is reserved, not exercised.
+  **do not** halt the HC DMA engine via USBCMD.Run/Stop yet. A failed hard reset
+  would quarantine the pool (VirtIO pattern); that path is reserved, not exercised.
 
 ## SVC 26 ops (Usb0 owner)
 
 | Op | Role |
 |---|---|
 | 100 | `grant(pid, Usb0=4)` |
-| 132 | `bind(pool_token)` → backend id |
+| 132 | `bind(pool_token)` → backend id (probes PCI BAR0) |
 | 133 | window count |
 | 134 | window info (size, kind, flags) |
-| 135/136 | mediated MMIO read/write |
+| 135/136 | mediated MMIO read/write (live after bind) |
 | 137 | `bus_addr(offset, len)` |
 | 138 | wait (absolute ns) → event |
 | 139 | reset / unbind |
@@ -65,15 +81,19 @@ programmed by the kernel.
 Errors match the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
 8 denied, 12 no frames.
 
-## Gaps (honest)
+## Gaps (honest) — guest BOT still blocked
 
-1. **PCI for qemu-xhci** — BAR0 size/base and MSI → GIC are not mediated; MMIO
-   stays stubbed on `virt`.
-2. **Async rings** — the pool and bus addresses exist; TRB/event ring scheduling
-   and doorbell kicks belong in EL0 `usbd` once MMIO is live.
-3. **DWC2 activation** — constants and backend id exist for Zero / `raspi3ap`;
+1. **xHCI operational model** — CAPLENGTH is readable; OP/RT/doorbell rings,
+   DCBAAP, CRCR, ERST, Run/Stop, and port reset are not driven from EL0 yet.
+2. **MSI → GIC ITS** — no interrupt completion path; polling-only would still
+   need the rings above.
+3. **usbd xHCI backend** — HC API + DWC2 stub exist; no qemu-xhci `HostController`
+   impl that programs TRBs and BOT bulk endpoints.
+4. **DWC2 activation** — constants and backend id exist for Zero / `raspi3ap`;
    this board profile still selects `XhciPci` only.
-4. **Noncoherent sync / IOMMU** — out of scope; QEMU virt is coherent identity.
-5. **Multiple IRQs / windows** — catalogue can grow; today one logical BAR0.
+5. **Noncoherent sync / IOMMU** — out of scope; QEMU virt is coherent identity.
+6. **Default `just test` machine** — unchanged (`highmem-ecam` stays on unless
+   USB scripts / `USB_XHCI=1` add `highmem-ecam=off`).
 
-Default `just test` / qemu-virt boot is unchanged: Usb0 is opt-in via grant.
+Default `just test` / qemu-virt boot is unchanged: Usb0 is opt-in via grant;
+PCI devices appear only when `USB_XHCI=1` / Profile B scripts attach qemu-xhci.

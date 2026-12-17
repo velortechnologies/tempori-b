@@ -83,7 +83,7 @@ pub const USB_POOL_PAGES: usize = 16;
 #[repr(u64)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum UsbBackend {
-    /// qemu-xhci / VL805 path — BAR0 + MSI once PCI lands.
+    /// qemu-xhci / VL805 path — BAR0 via PCI ECAM; MSI still pending.
     XhciPci = 1,
     /// Synopsys DWC2 fixed MMIO (Zero 2 W / raspi3ap).
     Dwc2 = 2,
@@ -101,7 +101,7 @@ pub struct UsbWindow {
     pub mmio_live: bool,
 }
 
-/// Bound USB host-controller lease. MMIO may stay mediated/stubbed until PCI.
+/// Bound USB host-controller lease. On qemu_virt, bind programs qemu-xhci BAR0.
 pub struct UsbHost {
     backend: UsbBackend,
 }
@@ -132,11 +132,11 @@ impl UsbHost {
             mmio_live: (w >> 41) & 1 != 0,
         })
     }
-    /// Mediated register read. Returns 5 until a live BAR/window exists.
+    /// Mediated register read (CAPLENGTH at window 0 / offset 0 after bind).
     pub fn read(&self, window: u64, offset: u64) -> Result<u32, u64> {
         invoke(135, window, offset, 0).map(|v| v as u32)
     }
-    /// Mediated register write. Returns 5 until a live BAR/window exists.
+    /// Mediated register write into the programmed BAR window.
     pub fn write(&self, window: u64, offset: u64, value: u32) -> Result<(), u64> {
         invoke(136, window, offset, value as u64).map(|_| ())
     }

@@ -18,6 +18,10 @@ pub const PL011_SIZE: u64 = 4096;
 pub const GIC_MMIO_SIZE: u64 = 2 * 1024 * 1024;
 /// UART 2 MiB slot (aligned block used by the stage-1 mapper).
 pub const UART_SLOT_SIZE: u64 = 2 * 1024 * 1024;
+/// Low PCI ECAM (`highmem-ecam=off`) — bus 0 fits in the first 2 MiB slot.
+pub const PCI_ECAM_BASE: u64 = 0x3f00_0000;
+/// PCI MMIO window start (qemu-xhci BAR0 assignment target).
+pub const PCI_MMIO_BASE: u64 = 0x1000_0000;
 /// Flat RAM carve-out from [`DTB_RAM_BASE`] for DTB, image, `.bss`, stacks, and the page-table pool.
 pub const RAM_IDENTITY_SIZE: u64 = 16 * 1024 * 1024;
 static RAM_BYTES: core::sync::atomic::AtomicU64 =
@@ -35,4 +39,6 @@ pub mod aspace;
 pub mod gic;
 #[cfg(all(target_os = "none", not(test)))]
 pub mod mmu;
+#[cfg(all(target_os = "none", not(test), feature = "smp"))]
+pub mod pci;
 pub mod uart;
