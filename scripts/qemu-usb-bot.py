@@ -69,6 +69,7 @@ def main() -> int:
 
     needles = (
         b"usbd: msd if=0 in=0x81 out=0x02",
+        b"usbd: msc ready blocks=16384 block=512",
         b"usbd: bot sector0 OK",
         b"usbd: vfs published",
     )

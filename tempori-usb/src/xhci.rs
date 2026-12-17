@@ -84,6 +84,8 @@ pub mod trb_type {
     pub const ADDRESS_DEVICE: u32 = 11;
     pub const CONFIGURE_ENDPOINT: u32 = 12;
     pub const EVALUATE_CONTEXT: u32 = 13;
+    pub const RESET_ENDPOINT: u32 = 14;
+    pub const SET_TR_DEQUEUE: u32 = 16;
     pub const NO_OP_CMD: u32 = 23;
     pub const TRANSFER_EVENT: u32 = 32;
     pub const COMMAND_COMPLETION: u32 = 33;
@@ -93,6 +95,7 @@ pub mod trb_type {
 /// Command / transfer completion codes (xHCI §6.4.5).
 pub mod trb_cc {
     pub const SUCCESS: u32 = 1;
+    pub const STALL_ERROR: u32 = 6;
     pub const SHORT_PACKET: u32 = 13;
 }
 
@@ -201,6 +204,36 @@ impl Trb {
         t
     }
 
+    /// Reset Endpoint for endpoint `dci` of `slot_id`; clears a Halted state (xHCI §4.6.8).
+    pub fn reset_endpoint(slot_id: u8, dci: u8, cycle: bool) -> Self {
+        let mut t = Self::zero();
+        let mut ctrl = trb_type::RESET_ENDPOINT << 10;
+        if cycle {
+            ctrl |= 1;
+        }
+        ctrl |= (u32::from(dci) & 0x1f) << 16;
+        ctrl |= u32::from(slot_id) << 24;
+        t.d3 = ctrl;
+        t
+    }
+
+    /// Set TR Dequeue Pointer for endpoint `dci`; `ring_bus` is the new dequeue position and
+    /// `dcs` its dequeue cycle state (xHCI §4.6.10).
+    pub fn set_tr_dequeue(ring_bus: u64, dcs: bool, slot_id: u8, dci: u8, cycle: bool) -> Self {
+        let mut t = Self::zero();
+        let ptr = (ring_bus & !0xf) | u64::from(dcs);
+        t.d0 = ptr as u32;
+        t.d1 = (ptr >> 32) as u32;
+        let mut ctrl = trb_type::SET_TR_DEQUEUE << 10;
+        if cycle {
+            ctrl |= 1;
+        }
+        ctrl |= (u32::from(dci) & 0x1f) << 16;
+        ctrl |= u32::from(slot_id) << 24;
+        t.d3 = ctrl;
+        t
+    }
+
     /// Setup Stage with Immediate Data (`setup` is the 8-byte USB packet).
     /// `trt`: 0=no data, 2=OUT data, 3=IN data.
     pub fn setup_stage(setup: [u8; 8], trt: u32, cycle: bool) -> Self {
@@ -282,6 +315,11 @@ impl Trb {
 
     pub fn completion_code(&self) -> u32 {
         (self.d2 >> 24) & 0xff
+    }
+
+    /// TRB Transfer Length of a Transfer Event: bytes not transferred.
+    pub fn residual(&self) -> u32 {
+        self.d2 & 0xff_ffff
     }
 
     pub fn slot_id(&self) -> u8 {
@@ -376,10 +414,16 @@ pub mod pool {
 
 /// Intra-page offsets inside [`pool::XFER_BUF_OFF`].
 pub mod xfer_off {
+    /// Command Block Wrapper bounce area.
     pub const CBW: usize = 0;
+    /// Command Status Wrapper bounce area.
     pub const CSW: usize = 64;
-    pub const SECTOR: usize = 128;
-    pub const CTRL: usize = 128 + 512;
+    /// Control transfer data (up to [`CTRL_LEN`] bytes).
+    pub const CTRL: usize = 128;
+    pub const CTRL_LEN: usize = 512;
+    /// Bulk data bounce area (up to [`DATA_LEN`] bytes).
+    pub const DATA: usize = 1024;
+    pub const DATA_LEN: usize = 3072;
 }
 
 /// Interrupter 0 register offsets relative to Runtime base (xHCI §5.5.2).
@@ -439,7 +483,9 @@ pub fn dci(ep_num: u8, dir_in: bool) -> u8 {
 
 #[cfg(test)]
 mod test {
-    use super::{ErstEntry, Trb, cap_length, context_size_64, dci, max_ports, max_slots, trb_type};
+    use super::{
+        ErstEntry, Trb, cap_length, context_size_64, dci, max_ports, max_slots, trb_cc, trb_type,
+    };
 
     #[test]
     fn trb_link_layout() {
@@ -484,6 +530,37 @@ mod test {
         assert_eq!((t.d0, t.d1), (0x2345_6780, 1));
         assert_eq!(t.slot_id(), 3);
         assert!(t.cycle());
+    }
+
+    #[test]
+    fn reset_endpoint_trb() {
+        let t = Trb::reset_endpoint(2, 3, true);
+
+        assert_eq!(t.trb_type(), trb_type::RESET_ENDPOINT);
+        assert_eq!(t.slot_id(), 2);
+        assert_eq!((t.d3 >> 16) & 0x1f, 3);
+        assert_eq!(t.d3 & (1 << 9), 0);
+        assert!(t.cycle());
+    }
+
+    #[test]
+    fn set_tr_dequeue_trb() {
+        let t = Trb::set_tr_dequeue(0x1_0000_2000, true, 2, 4, false);
+
+        assert_eq!(t.trb_type(), trb_type::SET_TR_DEQUEUE);
+        assert_eq!((t.d0, t.d1), (0x0000_2001, 1));
+        assert_eq!(t.slot_id(), 2);
+        assert_eq!((t.d3 >> 16) & 0x1f, 4);
+        assert!(!t.cycle());
+    }
+
+    #[test]
+    fn transfer_event_residual_and_cc() {
+        let mut t = Trb::zero();
+        t.d2 = (13 << 24) | 480;
+
+        assert_eq!(t.completion_code(), trb_cc::SHORT_PACKET);
+        assert_eq!(t.residual(), 480);
     }
 
     #[test]

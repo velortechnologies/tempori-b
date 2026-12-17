@@ -10,11 +10,11 @@
 
 use crate::enumerate::{self, CONFIG_BUF_LEN};
 use crate::log::{write_dec, write_hex8, write_msd};
+use crate::transport::{self, XhciBulk};
 use tempori::driver::UsbHost;
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
 use tempori::write;
-use tempori_usb::bot::{Cbw, Csw, SECTOR_SIZE, sector0_matches};
 use tempori_usb::descriptor::{self, MsdInterface};
 use tempori_usb::hc::{
     Completion, DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE, DeviceAddress, Endpoint, HostController,
@@ -24,6 +24,7 @@ use tempori_usb::hub::{
     CLASS_HUB, DESCRIPTOR_TYPE_HUB, HubDescriptor, HubRequest, PortFeature, PortStatus,
     route_string,
 };
+use tempori_usb::msc::{DataDir, XferError};
 use tempori_usb::xhci::{
     ErstEntry, RING_TRBS, Trb, cap, context_size_64, crcr, dci, doorbell_offset, ep_type,
     max_ports, max_scratchpads, max_slots, op, pool, portsc, portsc_offset, rt, trb_cc, trb_type,
@@ -33,6 +34,14 @@ use tempori_usb::xhci::{
 const QEMU_ROOT_PORT: u8 = 1;
 const QEMU_HUB_PORT: u8 = 1;
 const REQ_SET_CONFIGURATION: u8 = 9;
+const REQ_CLEAR_FEATURE: u8 = 1;
+const REQ_BOT_RESET: u8 = 0xff;
+const REQ_TYPE_CLASS: u8 = 0x20;
+const REQ_RECIPIENT_INTERFACE: u8 = 0x01;
+const REQ_RECIPIENT_ENDPOINT: u8 = 0x02;
+const FEATURE_ENDPOINT_HALT: u16 = 0;
+/// Endpoint Context state Halted (xHCI §6.2.3.2).
+const EP_STATE_HALTED: u32 = 2;
 /// Class | Device | Device-to-host for hub GET_DESCRIPTOR / GET_STATUS.
 const RT_HUB_IN: u8 = DIR_DEVICE_TO_HOST | 0x20;
 /// Class | Other | Host-to-device for hub SET/CLEAR_FEATURE(port).
@@ -701,125 +710,7 @@ impl Xhci {
         if !self.configured {
             return Err(8);
         }
-        // Clear unit attention / not-ready after first attach (QEMU SCSI).
-        let _ = self.bot_command(&Cbw::test_unit_ready(1), None);
-        let mut sense = [0u8; 18];
-        let _ = self.bot_command(&Cbw::request_sense(2, 18), Some((&mut sense, true)));
-        let _ = self.bot_command(&Cbw::test_unit_ready(3), None);
-
-        let mut sector = [0u8; SECTOR_SIZE];
-        let mut ok = false;
-        for attempt in 0..3u32 {
-            let tag = 10 + attempt;
-            match self.bot_command(&Cbw::read10(tag, 0, 1), Some((&mut sector, true))) {
-                Ok(csw) if csw.passed(tag) && sector0_matches(&sector) => {
-                    ok = true;
-                    break;
-                }
-                Ok(csw) => {
-                    write(b"usbd: xhci CSW status=");
-                    write_dec(csw.b_csw_status as u32);
-                    write(b" attempt=");
-                    write_dec(attempt);
-                    write(b"\n");
-                    let mut sense = [0u8; 18];
-                    let _ = self.bot_command(
-                        &Cbw::request_sense(20 + attempt, 18),
-                        Some((&mut sense, true)),
-                    );
-                }
-                Err(e) => {
-                    write(b"usbd: xhci BOT xfer err=");
-                    write_dec(e as u32);
-                    write(b"\n");
-                    return Err(e);
-                }
-            }
-        }
-        if !ok {
-            write(b"usbd: xhci sector0 mismatch or CSW fail\n");
-            return Err(6);
-        }
-        write(b"usbd: bot sector0 OK\n");
-        crate::publish_vfs_stub();
-        Ok(())
-    }
-
-    /// BOT transaction: CBW OUT → optional data → CSW IN.
-    fn bot_command(&mut self, cbw: &Cbw, data: Option<(&mut [u8], bool)>) -> Result<Csw, u64> {
-        let msd = self.msd.ok_or(8u64)?;
-        let cbw_bytes = cbw.encode();
-        let xfer_page = self.host.bus_addr(pool::XFER_BUF_OFF, 4096)?;
-        let cbw_bus = xfer_page + xfer_off::CBW as u64;
-        let csw_bus = xfer_page + xfer_off::CSW as u64;
-        let data_bus = xfer_page + xfer_off::SECTOR as u64;
-
-        unsafe {
-            let base = self.pool_va.add(pool::XFER_BUF_OFF);
-            core::ptr::write_bytes(base, 0, 4096);
-            core::ptr::copy_nonoverlapping(cbw_bytes.as_ptr(), base.add(xfer_off::CBW), Cbw::LEN);
-        }
-
-        self.enqueue_ep_out(Trb::normal(
-            cbw_bus,
-            Cbw::LEN as u32,
-            self.ep_out_cycle,
-            true,
-        ))?;
-        self.doorbell(self.slot_id, dci(msd.bulk_out.number, false))?;
-        self.wait_transfer_ok()?;
-
-        if let Some((buf, dir_in)) = data {
-            let len = buf.len();
-            if len == 0 || len > 1024 {
-                return Err(3);
-            }
-            if !dir_in {
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        buf.as_ptr(),
-                        self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::SECTOR),
-                        len,
-                    );
-                }
-            }
-            if dir_in {
-                self.enqueue_ep_in(Trb::normal(data_bus, len as u32, self.ep_in_cycle, true))?;
-                self.doorbell(self.slot_id, dci(msd.bulk_in.number, true))?;
-            } else {
-                self.enqueue_ep_out(Trb::normal(data_bus, len as u32, self.ep_out_cycle, true))?;
-                self.doorbell(self.slot_id, dci(msd.bulk_out.number, false))?;
-            }
-            self.wait_transfer_ok()?;
-            if dir_in {
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::SECTOR),
-                        buf.as_mut_ptr(),
-                        len,
-                    );
-                }
-            }
-        }
-
-        self.enqueue_ep_in(Trb::normal(
-            csw_bus,
-            Csw::LEN as u32,
-            self.ep_in_cycle,
-            true,
-        ))?;
-        self.doorbell(self.slot_id, dci(msd.bulk_in.number, true))?;
-        self.wait_transfer_ok()?;
-
-        let mut csw_buf = [0u8; Csw::LEN];
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::CSW),
-                csw_buf.as_mut_ptr(),
-                Csw::LEN,
-            );
-        }
-        Csw::decode(&csw_buf)
+        transport::read_sector0(XhciBulk::new(self))
     }
 
     fn ctx_stride(&self) -> usize {
@@ -947,20 +838,12 @@ impl Xhci {
         Err(6)
     }
 
-    fn wait_transfer_ok(&mut self) -> Result<(), u64> {
+    /// Waits for the next Transfer Event and returns `(completion code, residual bytes)`.
+    fn wait_transfer_event(&mut self) -> Result<(u32, u32), u64> {
         for _ in 0..500 {
             if let Some(ev) = self.poll_event()? {
                 match ev.trb_type() {
-                    trb_type::TRANSFER_EVENT => {
-                        let cc = ev.completion_code();
-                        if cc == trb_cc::SUCCESS || cc == trb_cc::SHORT_PACKET {
-                            return Ok(());
-                        }
-                        write(b"usbd: xhci transfer cc=");
-                        write_dec(cc);
-                        write(b"\n");
-                        return Err(6);
-                    }
+                    trb_type::TRANSFER_EVENT => return Ok((ev.completion_code(), ev.residual())),
                     trb_type::PORT_STATUS_CHANGE => {
                         self.clear_port_change(QEMU_ROOT_PORT)?;
                     }
@@ -971,6 +854,17 @@ impl Xhci {
             }
         }
         write(b"usbd: xhci transfer timeout\n");
+        Err(6)
+    }
+
+    fn wait_transfer_ok(&mut self) -> Result<(), u64> {
+        let (cc, _) = self.wait_transfer_event()?;
+        if cc == trb_cc::SUCCESS || cc == trb_cc::SHORT_PACKET {
+            return Ok(());
+        }
+        write(b"usbd: xhci transfer cc=");
+        write_dec(cc);
+        write(b"\n");
         Err(6)
     }
 
@@ -1228,61 +1122,190 @@ impl HostController for Xhci {
     }
 
     fn bulk_in(&mut self, ep: Endpoint, buf: &mut [u8]) -> Result<Completion, u64> {
-        if !self.configured || ep.addr.0 != self.slot_id || !ep.dir_in {
+        if ep.addr.0 != self.slot_id || !ep.dir_in {
             return Err(8);
         }
-        if buf.is_empty() || buf.len() > 1024 {
-            return Err(3);
-        }
-        let xfer_page = self.host.bus_addr(pool::XFER_BUF_OFF, 4096)?;
-        // Reuse SECTOR region for small bulk IN.
-        let bus = xfer_page + xfer_off::SECTOR as u64;
-        unsafe {
-            core::ptr::write_bytes(
-                self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::SECTOR),
-                0,
-                buf.len(),
-            );
-        }
-        self.enqueue_ep_in(Trb::normal(bus, buf.len() as u32, self.ep_in_cycle, true))?;
-        self.doorbell(self.slot_id, dci(ep.number, true))?;
-        self.wait_transfer_ok()?;
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::SECTOR),
-                buf.as_mut_ptr(),
-                buf.len(),
-            );
-        }
+        let actual = self.bulk_in_raw(buf).map_err(xfer_error_code)?;
         Ok(Completion {
             status: TransferStatus::Ok,
-            actual_len: buf.len(),
+            actual_len: actual,
         })
     }
 
     fn bulk_out(&mut self, ep: Endpoint, buf: &[u8]) -> Result<Completion, u64> {
-        if !self.configured || ep.addr.0 != self.slot_id || ep.dir_in {
+        if ep.addr.0 != self.slot_id || ep.dir_in {
             return Err(8);
         }
-        if buf.is_empty() || buf.len() > 1024 {
-            return Err(3);
-        }
-        let xfer_page = self.host.bus_addr(pool::XFER_BUF_OFF, 4096)?;
-        let bus = xfer_page + xfer_off::CBW as u64;
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                buf.as_ptr(),
-                self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::CBW),
-                buf.len(),
-            );
-        }
-        self.enqueue_ep_out(Trb::normal(bus, buf.len() as u32, self.ep_out_cycle, true))?;
-        self.doorbell(self.slot_id, dci(ep.number, false))?;
-        self.wait_transfer_ok()?;
+        let actual = self.bulk_out_raw(buf).map_err(xfer_error_code)?;
         Ok(Completion {
             status: TransferStatus::Ok,
-            actual_len: buf.len(),
+            actual_len: actual,
         })
+    }
+}
+
+impl Xhci {
+    /// Sends `data` on the Bulk-Only OUT endpoint through the bounce buffer.
+    pub(crate) fn bulk_out_raw(&mut self, data: &[u8]) -> Result<usize, XferError> {
+        let msd = self.bulk_ready(data.len())?;
+        let bus = self.data_bus()?;
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr(), self.data_va(), data.len());
+        }
+        self.enqueue_ep_out(Trb::normal(bus, data.len() as u32, self.ep_out_cycle, true))
+            .map_err(|_| XferError::Device)?;
+        self.doorbell(self.slot_id, dci(msd.bulk_out.number, false))
+            .map_err(|_| XferError::Device)?;
+        let residual = self.finish_bulk(data.len())?;
+        Ok(data.len() - residual)
+    }
+
+    /// Reads from the Bulk-Only IN endpoint through the bounce buffer.
+    pub(crate) fn bulk_in_raw(&mut self, buf: &mut [u8]) -> Result<usize, XferError> {
+        let msd = self.bulk_ready(buf.len())?;
+        let bus = self.data_bus()?;
+        unsafe {
+            core::ptr::write_bytes(self.data_va(), 0, buf.len());
+        }
+        self.enqueue_ep_in(Trb::normal(bus, buf.len() as u32, self.ep_in_cycle, true))
+            .map_err(|_| XferError::Device)?;
+        self.doorbell(self.slot_id, dci(msd.bulk_in.number, true))
+            .map_err(|_| XferError::Device)?;
+        let actual = buf.len() - self.finish_bulk(buf.len())?;
+        unsafe {
+            core::ptr::copy_nonoverlapping(self.data_va(), buf.as_mut_ptr(), actual);
+        }
+        Ok(actual)
+    }
+
+    /// Clears a halted bulk endpoint: Reset Endpoint, Set TR Dequeue Pointer, then
+    /// `CLEAR_FEATURE(ENDPOINT_HALT)` (BOT §6.7.2, xHCI §4.10.2.4).
+    pub(crate) fn clear_halt_ep(&mut self, dir: DataDir) -> Result<(), XferError> {
+        let msd = self.msd.ok_or(XferError::Device)?;
+        let (ep, dir_in, ring_off, idx, cycle) = match dir {
+            DataDir::None => return Ok(()),
+            DataDir::In => (
+                msd.bulk_in,
+                true,
+                pool::EP_IN_RING_OFF,
+                self.ep_in_idx,
+                self.ep_in_cycle,
+            ),
+            DataDir::Out => (
+                msd.bulk_out,
+                false,
+                pool::EP_OUT_RING_OFF,
+                self.ep_out_idx,
+                self.ep_out_cycle,
+            ),
+        };
+        let index = dci(ep.number, dir_in);
+        if self.ep_state(index) == EP_STATE_HALTED {
+            self.command_ok(Trb::reset_endpoint(self.slot_id, index, self.cmd_cycle))?;
+            let ring_bus = self
+                .host
+                .bus_addr(ring_off, 4096)
+                .map_err(|_| XferError::Device)?;
+            let deq = ring_bus + (idx as u64) * 16;
+            self.command_ok(Trb::set_tr_dequeue(
+                deq,
+                cycle,
+                self.slot_id,
+                index,
+                self.cmd_cycle,
+            ))?;
+        }
+        let setup = SetupPacket {
+            bm_request_type: DIR_HOST_TO_DEVICE | REQ_RECIPIENT_ENDPOINT,
+            b_request: REQ_CLEAR_FEATURE,
+            w_value: FEATURE_ENDPOINT_HALT,
+            w_index: ep.address as u16,
+            w_length: 0,
+        };
+        let mut empty: [u8; 0] = [];
+        self.control(DeviceAddress(self.slot_id), &setup, &mut empty)
+            .map_err(|_| XferError::Device)?;
+        Ok(())
+    }
+
+    /// Bulk-Only Mass Storage Reset, then clear halt on both bulk endpoints.
+    pub(crate) fn class_reset(&mut self) -> Result<(), XferError> {
+        let msd = self.msd.ok_or(XferError::Device)?;
+        let setup = SetupPacket {
+            bm_request_type: DIR_HOST_TO_DEVICE | REQ_TYPE_CLASS | REQ_RECIPIENT_INTERFACE,
+            b_request: REQ_BOT_RESET,
+            w_value: 0,
+            w_index: msd.interface as u16,
+            w_length: 0,
+        };
+        let mut empty: [u8; 0] = [];
+        self.control(DeviceAddress(self.slot_id), &setup, &mut empty)
+            .map_err(|_| XferError::Device)?;
+        self.clear_halt_ep(DataDir::In)?;
+        self.clear_halt_ep(DataDir::Out)
+    }
+
+    fn bulk_ready(&self, len: usize) -> Result<MsdInterface, XferError> {
+        match self.msd {
+            Some(msd) if self.configured && len != 0 && len <= xfer_off::DATA_LEN => Ok(msd),
+            _ => Err(XferError::Device),
+        }
+    }
+
+    fn data_bus(&self) -> Result<u64, XferError> {
+        let page = self
+            .host
+            .bus_addr(pool::XFER_BUF_OFF, 4096)
+            .map_err(|_| XferError::Device)?;
+        Ok(page + xfer_off::DATA as u64)
+    }
+
+    fn data_va(&self) -> *mut u8 {
+        unsafe { self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::DATA) }
+    }
+
+    /// Waits for the Transfer Event of a bulk TD and returns the residual byte count.
+    fn finish_bulk(&mut self, requested: usize) -> Result<usize, XferError> {
+        let (cc, residual) = self.wait_transfer_event().map_err(|_| XferError::Timeout)?;
+        match cc {
+            trb_cc::SUCCESS | trb_cc::SHORT_PACKET => Ok((residual as usize).min(requested)),
+            trb_cc::STALL_ERROR => Err(XferError::Stall),
+            _ => {
+                write(b"usbd: xhci transfer cc=");
+                write_dec(cc);
+                write(b"\n");
+                Err(XferError::Device)
+            }
+        }
+    }
+
+    /// Endpoint state (xHCI §6.2.3.2) from the output Device Context.
+    fn ep_state(&self, dci: u8) -> u32 {
+        let off = self.dev_ctx_off + dci as usize * self.ctx_stride();
+        unsafe { (self.pool_va.add(off) as *const u32).read_volatile() & 0x7 }
+    }
+
+    /// Runs one command TRB and requires Success.
+    fn command_ok(&mut self, trb: Trb) -> Result<(), XferError> {
+        self.enqueue_cmd(trb).map_err(|_| XferError::Device)?;
+        self.doorbell(0, 0).map_err(|_| XferError::Device)?;
+        let ev = self.wait_cmd_completion().map_err(|_| XferError::Timeout)?;
+        if ev.completion_code() == trb_cc::SUCCESS {
+            Ok(())
+        } else {
+            write(b"usbd: xhci command cc=");
+            write_dec(ev.completion_code());
+            write(b"\n");
+            Err(XferError::Device)
+        }
+    }
+}
+
+/// Maps a bulk failure to the old `u64` error codes of [`HostController`].
+fn xfer_error_code(e: XferError) -> u64 {
+    match e {
+        XferError::Stall => 5,
+        XferError::Timeout | XferError::Device => 6,
     }
 }
 

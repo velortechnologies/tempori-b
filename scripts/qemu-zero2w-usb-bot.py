@@ -37,6 +37,7 @@ NEEDLES = (
     b"usbd: UsbHost bound backend=Dwc2",
     b"usbd: Dwc2 GSNPSID mediated OK",
     b"usbd: msd if=0 in=0x81 out=0x02",
+    b"usbd: msc ready blocks=16384 block=512",
     b"usbd: bot sector0 OK",
 )
 

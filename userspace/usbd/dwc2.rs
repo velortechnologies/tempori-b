@@ -9,16 +9,17 @@
 
 use crate::enumerate::{self, CONFIG_BUF_LEN};
 use crate::log::{write_dec, write_hex8, write_msd};
+use crate::transport::{self, Dwc2Bulk};
 use tempori::driver::UsbHost;
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
 use tempori::write;
-use tempori_usb::bot::{Cbw, Csw, SECTOR_SIZE, sector0_matches};
 use tempori_usb::descriptor::{self, MsdInterface};
 use tempori_usb::hc::{
     Completion, DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE, DeviceAddress, Endpoint, HostController,
     PortId, SetupPacket, TransferStatus,
 };
+use tempori_usb::msc::{DataDir, XferError};
 
 /// BCM2835/2836/2837 (and Zero 2 W / QEMU raspi3*) USB DWC2 register base.
 pub const MMIO_BASE: usize = 0x3f98_0000;
@@ -92,6 +93,16 @@ const PID_SETUP: u32 = 3;
 const CH_CTRL: u8 = 0;
 const CH_BULK: u8 = 1;
 
+/// `Err` code of a channel that never halted; other codes: 5 STALL, 6 transaction error, 7 NAK.
+const ERR_TIMEOUT: u64 = 9;
+const ERR_STALL: u64 = 5;
+const REQ_CLEAR_FEATURE: u8 = 1;
+const REQ_BOT_RESET: u8 = 0xff;
+const REQ_TYPE_CLASS: u8 = 0x20;
+const REQ_RECIPIENT_INTERFACE: u8 = 0x01;
+const REQ_RECIPIENT_ENDPOINT: u8 = 0x02;
+const FEATURE_ENDPOINT_HALT: u16 = 0;
+
 /// Full-speed EP0 packet size, valid for the first 8-byte GET_DESCRIPTOR at address 0.
 const EP0_MPS_INITIAL: u16 = 8;
 const REQ_SET_ADDRESS: u8 = 5;
@@ -101,10 +112,10 @@ const REQ_SET_CONFIGURATION: u8 = 9;
 mod pool {
     pub const SETUP_OFF: usize = 0x00;
     pub const DATA_OFF: usize = 0x40;
-    pub const CBW_OFF: usize = 0x300;
-    pub const CSW_OFF: usize = 0x340;
     pub const SECTOR_OFF: usize = 0x400;
     pub const PAGE_LEN: usize = 0x1000;
+    /// Bulk data bounce size: `SECTOR_OFF` to the end of the page.
+    pub const DATA_LEN: usize = PAGE_LEN - SECTOR_OFF;
 }
 
 /// DWC2 host controller with mediated MMIO + pool DMA buffers.
@@ -246,153 +257,7 @@ impl Dwc2 {
         if !self.configured {
             return Err(8);
         }
-        // Clear unit attention after attach (QEMU SCSI).
-        let _ = self.bot_command(&Cbw::test_unit_ready(1), None);
-        let mut sense = [0u8; 18];
-        let _ = self.bot_command(&Cbw::request_sense(2, 18), Some((&mut sense, true)));
-        let _ = self.bot_command(&Cbw::test_unit_ready(3), None);
-
-        let mut sector = [0u8; SECTOR_SIZE];
-        let mut ok = false;
-        for attempt in 0..3u32 {
-            let tag = 10 + attempt;
-            match self.bot_command(&Cbw::read10(tag, 0, 1), Some((&mut sector, true))) {
-                Ok(csw) if csw.passed(tag) && sector0_matches(&sector) => {
-                    ok = true;
-                    break;
-                }
-                Ok(csw) => {
-                    write(b"usbd: dwc2 CSW status=");
-                    write_dec(csw.b_csw_status as u32);
-                    write(b" attempt=");
-                    write_dec(attempt);
-                    write(b"\n");
-                    let mut sense = [0u8; 18];
-                    let _ = self.bot_command(
-                        &Cbw::request_sense(20 + attempt, 18),
-                        Some((&mut sense, true)),
-                    );
-                }
-                Err(e) => {
-                    write(b"usbd: dwc2 BOT xfer err=");
-                    write_dec(e as u32);
-                    write(b"\n");
-                    return Err(e);
-                }
-            }
-        }
-        if !ok {
-            write(b"usbd: dwc2 sector0 mismatch or CSW fail\n");
-            return Err(6);
-        }
-        write(b"usbd: bot sector0 OK\n");
-        crate::publish_vfs_stub();
-        Ok(())
-    }
-
-    fn bot_command(&mut self, cbw: &Cbw, data: Option<(&mut [u8], bool)>) -> Result<Csw, u64> {
-        let msd = self.msd.ok_or(8u64)?;
-        let cbw_bytes = cbw.encode();
-        unsafe {
-            core::ptr::write_bytes(self.pool_va, 0, pool::PAGE_LEN);
-            core::ptr::copy_nonoverlapping(
-                cbw_bytes.as_ptr(),
-                self.pool_va.add(pool::CBW_OFF),
-                Cbw::LEN,
-            );
-        }
-
-        let ep_out = Endpoint {
-            addr: DeviceAddress(self.dev_addr),
-            number: msd.bulk_out.number,
-            dir_in: false,
-        };
-        let ep_in = Endpoint {
-            addr: DeviceAddress(self.dev_addr),
-            number: msd.bulk_in.number,
-            dir_in: true,
-        };
-
-        // CBW OUT from pool.
-        self.channel_xfer(
-            CH_BULK,
-            ep_out,
-            msd.bulk_out.max_packet,
-            HCCHAR_EPTYPE_BULK,
-            false,
-            self.bulk_out_pid,
-            pool::CBW_OFF,
-            Cbw::LEN,
-        )?;
-        self.bulk_out_pid = toggle_pid(self.bulk_out_pid);
-
-        if let Some((buf, dir_in)) = data {
-            let len = buf.len();
-            if len == 0 || len > 1024 {
-                return Err(3);
-            }
-            if dir_in {
-                self.channel_xfer(
-                    CH_BULK,
-                    ep_in,
-                    msd.bulk_in.max_packet,
-                    HCCHAR_EPTYPE_BULK,
-                    true,
-                    self.bulk_in_pid,
-                    pool::SECTOR_OFF,
-                    len,
-                )?;
-                self.bulk_in_pid = toggle_pid(self.bulk_in_pid);
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        self.pool_va.add(pool::SECTOR_OFF),
-                        buf.as_mut_ptr(),
-                        len,
-                    );
-                }
-            } else {
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        buf.as_ptr(),
-                        self.pool_va.add(pool::SECTOR_OFF),
-                        len,
-                    );
-                }
-                self.channel_xfer(
-                    CH_BULK,
-                    ep_out,
-                    msd.bulk_out.max_packet,
-                    HCCHAR_EPTYPE_BULK,
-                    false,
-                    self.bulk_out_pid,
-                    pool::SECTOR_OFF,
-                    len,
-                )?;
-                self.bulk_out_pid = toggle_pid(self.bulk_out_pid);
-            }
-        }
-
-        self.channel_xfer(
-            CH_BULK,
-            ep_in,
-            msd.bulk_in.max_packet,
-            HCCHAR_EPTYPE_BULK,
-            true,
-            self.bulk_in_pid,
-            pool::CSW_OFF,
-            Csw::LEN,
-        )?;
-        self.bulk_in_pid = toggle_pid(self.bulk_in_pid);
-
-        let mut csw_buf = [0u8; Csw::LEN];
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                self.pool_va.add(pool::CSW_OFF),
-                csw_buf.as_mut_ptr(),
-                Csw::LEN,
-            );
-        }
-        Csw::decode(&csw_buf)
+        transport::read_sector0(Dwc2Bulk::new(self))
     }
 
     /// One host-channel transfer (DMA). `buf_off` is pool offset; length bytes.
@@ -453,7 +318,7 @@ impl Dwc2 {
             write(b"usbd: dwc2 STALL ch=");
             write_dec(ch as u32);
             write(b"\n");
-            return Err(5);
+            return Err(ERR_STALL);
         }
         if hcint & (HCINT_XACTERR | HCINT_BBLERR) != 0 {
             write(b"usbd: dwc2 xact/babble hcint=0x");
@@ -504,7 +369,7 @@ impl Dwc2 {
         // Best-effort halt.
         let hcchar = self.rd(base + HCCHAR).unwrap_or(0);
         let _ = self.wr(base + HCCHAR, hcchar | HCCHAR_CHDIS | HCCHAR_CHENA);
-        Err(6)
+        Err(ERR_TIMEOUT)
     }
 
     fn dma_bus(&self, off: usize) -> Result<u32, u64> {
@@ -666,21 +531,80 @@ impl HostController for Dwc2 {
     }
 
     fn bulk_in(&mut self, ep: Endpoint, buf: &mut [u8]) -> Result<Completion, u64> {
-        let len = buf.len();
-        if len == 0 || len > 1024 {
-            return Err(3);
+        if ep.addr.0 != self.dev_addr || !ep.dir_in {
+            return Err(8);
         }
-        let mps = self.msd.ok_or(8u64)?.bulk_in.max_packet;
-        let actual = self.channel_xfer(
-            CH_BULK,
-            ep,
-            mps,
-            HCCHAR_EPTYPE_BULK,
-            true,
-            self.bulk_in_pid,
-            pool::SECTOR_OFF,
-            len,
-        )?;
+        let actual = self.bulk_in_raw(buf).map_err(xfer_error_code)?;
+        Ok(Completion {
+            status: TransferStatus::Ok,
+            actual_len: actual,
+        })
+    }
+
+    fn bulk_out(&mut self, ep: Endpoint, buf: &[u8]) -> Result<Completion, u64> {
+        if ep.addr.0 != self.dev_addr || ep.dir_in {
+            return Err(8);
+        }
+        let actual = self.bulk_out_raw(buf).map_err(xfer_error_code)?;
+        Ok(Completion {
+            status: TransferStatus::Ok,
+            actual_len: actual,
+        })
+    }
+}
+
+impl Dwc2 {
+    /// Sends `data` on the Bulk-Only OUT endpoint through the pool bounce buffer.
+    pub(crate) fn bulk_out_raw(&mut self, data: &[u8]) -> Result<usize, XferError> {
+        let msd = self.bulk_ready(data.len())?;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                self.pool_va.add(pool::SECTOR_OFF),
+                data.len(),
+            );
+        }
+        let ep = Endpoint {
+            addr: DeviceAddress(self.dev_addr),
+            number: msd.bulk_out.number,
+            dir_in: false,
+        };
+        let actual = self
+            .channel_xfer(
+                CH_BULK,
+                ep,
+                msd.bulk_out.max_packet,
+                HCCHAR_EPTYPE_BULK,
+                false,
+                self.bulk_out_pid,
+                pool::SECTOR_OFF,
+                data.len(),
+            )
+            .map_err(xfer_error)?;
+        self.bulk_out_pid = toggle_pid(self.bulk_out_pid);
+        Ok(actual)
+    }
+
+    /// Reads from the Bulk-Only IN endpoint through the pool bounce buffer.
+    pub(crate) fn bulk_in_raw(&mut self, buf: &mut [u8]) -> Result<usize, XferError> {
+        let msd = self.bulk_ready(buf.len())?;
+        let ep = Endpoint {
+            addr: DeviceAddress(self.dev_addr),
+            number: msd.bulk_in.number,
+            dir_in: true,
+        };
+        let actual = self
+            .channel_xfer(
+                CH_BULK,
+                ep,
+                msd.bulk_in.max_packet,
+                HCCHAR_EPTYPE_BULK,
+                true,
+                self.bulk_in_pid,
+                pool::SECTOR_OFF,
+                buf.len(),
+            )
+            .map_err(xfer_error)?;
         self.bulk_in_pid = toggle_pid(self.bulk_in_pid);
         unsafe {
             core::ptr::copy_nonoverlapping(
@@ -689,36 +613,73 @@ impl HostController for Dwc2 {
                 actual,
             );
         }
-        Ok(Completion {
-            status: TransferStatus::Ok,
-            actual_len: actual,
-        })
+        Ok(actual)
     }
 
-    fn bulk_out(&mut self, ep: Endpoint, buf: &[u8]) -> Result<Completion, u64> {
-        let len = buf.len();
-        if len == 0 || len > 1024 {
-            return Err(3);
+    /// `CLEAR_FEATURE(ENDPOINT_HALT)` and a DATA0 toggle reset for the endpoint of `dir`.
+    pub(crate) fn clear_halt_ep(&mut self, dir: DataDir) -> Result<(), XferError> {
+        let msd = self.msd.ok_or(XferError::Device)?;
+        let ep = match dir {
+            DataDir::None => return Ok(()),
+            DataDir::In => msd.bulk_in,
+            DataDir::Out => msd.bulk_out,
+        };
+        let setup = SetupPacket {
+            bm_request_type: DIR_HOST_TO_DEVICE | REQ_RECIPIENT_ENDPOINT,
+            b_request: REQ_CLEAR_FEATURE,
+            w_value: FEATURE_ENDPOINT_HALT,
+            w_index: ep.address as u16,
+            w_length: 0,
+        };
+        let mut empty: [u8; 0] = [];
+        self.control(DeviceAddress(self.dev_addr), &setup, &mut empty)
+            .map_err(|_| XferError::Device)?;
+        match dir {
+            DataDir::In => self.bulk_in_pid = PID_DATA0,
+            _ => self.bulk_out_pid = PID_DATA0,
         }
-        unsafe {
-            core::ptr::copy_nonoverlapping(buf.as_ptr(), self.pool_va.add(pool::SECTOR_OFF), len);
+        Ok(())
+    }
+
+    /// Bulk-Only Mass Storage Reset, then clear halt on both bulk endpoints.
+    pub(crate) fn class_reset(&mut self) -> Result<(), XferError> {
+        let msd = self.msd.ok_or(XferError::Device)?;
+        let setup = SetupPacket {
+            bm_request_type: DIR_HOST_TO_DEVICE | REQ_TYPE_CLASS | REQ_RECIPIENT_INTERFACE,
+            b_request: REQ_BOT_RESET,
+            w_value: 0,
+            w_index: msd.interface as u16,
+            w_length: 0,
+        };
+        let mut empty: [u8; 0] = [];
+        self.control(DeviceAddress(self.dev_addr), &setup, &mut empty)
+            .map_err(|_| XferError::Device)?;
+        self.clear_halt_ep(DataDir::In)?;
+        self.clear_halt_ep(DataDir::Out)
+    }
+
+    fn bulk_ready(&self, len: usize) -> Result<MsdInterface, XferError> {
+        match self.msd {
+            Some(msd) if self.configured && len != 0 && len <= pool::DATA_LEN => Ok(msd),
+            _ => Err(XferError::Device),
         }
-        let mps = self.msd.ok_or(8u64)?.bulk_out.max_packet;
-        let actual = self.channel_xfer(
-            CH_BULK,
-            ep,
-            mps,
-            HCCHAR_EPTYPE_BULK,
-            false,
-            self.bulk_out_pid,
-            pool::SECTOR_OFF,
-            len,
-        )?;
-        self.bulk_out_pid = toggle_pid(self.bulk_out_pid);
-        Ok(Completion {
-            status: TransferStatus::Ok,
-            actual_len: actual,
-        })
+    }
+}
+
+fn xfer_error(code: u64) -> XferError {
+    match code {
+        ERR_STALL => XferError::Stall,
+        ERR_TIMEOUT => XferError::Timeout,
+        _ => XferError::Device,
+    }
+}
+
+/// Maps a bulk failure to the old `u64` error codes of [`HostController`].
+fn xfer_error_code(e: XferError) -> u64 {
+    match e {
+        XferError::Stall => ERR_STALL,
+        XferError::Timeout => ERR_TIMEOUT,
+        XferError::Device => 6,
     }
 }
 

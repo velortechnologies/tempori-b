@@ -13,6 +13,13 @@ pub const CBW_SIGNATURE: u32 = 0x4342_5355; // "USBC" little-endian
 pub const CSW_SIGNATURE: u32 = 0x5342_5355; // "USBS" little-endian
 pub const READ10_OPCODE: u8 = 0x28;
 
+/// Possible errors returned by [`Csw::decode()`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CswError {
+    /// `dCSWSignature` is not `USBS`.
+    BadSignature,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum ScsiOpcode {
@@ -49,21 +56,53 @@ impl Cbw {
     pub const FLAG_IN: u8 = 0x80;
     pub const FLAG_OUT: u8 = 0x00;
 
-    /// Build a READ(10) CBW for `blocks` sectors starting at `lba`.
-    pub fn read10(tag: u32, lba: u32, blocks: u16) -> Self {
-        let mut cb = [0u8; 16];
-        cb[0] = READ10_OPCODE;
-        cb[2..6].copy_from_slice(&lba.to_be_bytes());
-        cb[7..9].copy_from_slice(&blocks.to_be_bytes());
+    /// Builds a CBW for LUN 0 around the command block `cb` (at most 16 bytes).
+    pub fn new(tag: u32, transfer_len: u32, dir_in: bool, cb: &[u8]) -> Self {
+        let mut cbw_cb = [0u8; 16];
+        let len = cb.len().min(cbw_cb.len());
+        cbw_cb[..len].copy_from_slice(&cb[..len]);
         Self {
             d_cbw_signature: CBW_SIGNATURE,
             d_cbw_tag: tag,
-            d_cbw_data_transfer_length: (blocks as u32) * (SECTOR_SIZE as u32),
-            bm_cbw_flags: Self::FLAG_IN,
+            d_cbw_data_transfer_length: transfer_len,
+            bm_cbw_flags: if dir_in {
+                Self::FLAG_IN
+            } else {
+                Self::FLAG_OUT
+            },
             b_cbw_lun: 0,
-            b_cbw_cb_length: 10,
-            cbw_cb: cb,
+            b_cbw_cb_length: len as u8,
+            cbw_cb,
         }
+    }
+
+    /// Build a READ(10) CBW for `blocks` sectors starting at `lba`.
+    pub fn read10(tag: u32, lba: u32, blocks: u16) -> Self {
+        Self::read10_blocks(tag, lba, blocks, SECTOR_SIZE as u32)
+    }
+
+    /// Build a READ(10) CBW for `blocks` blocks of `block_len` bytes starting at `lba`.
+    pub fn read10_blocks(tag: u32, lba: u32, blocks: u16, block_len: u32) -> Self {
+        let mut cb = [0u8; 10];
+        cb[0] = READ10_OPCODE;
+        cb[2..6].copy_from_slice(&lba.to_be_bytes());
+        cb[7..9].copy_from_slice(&blocks.to_be_bytes());
+        Self::new(tag, u32::from(blocks) * block_len, true, &cb)
+    }
+
+    /// INQUIRY with an allocation length of `alloc_len` bytes.
+    pub fn inquiry(tag: u32, alloc_len: u8) -> Self {
+        let mut cb = [0u8; 6];
+        cb[0] = ScsiOpcode::Inquiry as u8;
+        cb[4] = alloc_len;
+        Self::new(tag, u32::from(alloc_len), true, &cb)
+    }
+
+    /// READ CAPACITY(10): 8 bytes of last LBA and block length.
+    pub fn read_capacity10(tag: u32) -> Self {
+        let mut cb = [0u8; 10];
+        cb[0] = ScsiOpcode::ReadCapacity10 as u8;
+        Self::new(tag, 8, true, &cb)
     }
 
     /// TEST UNIT READY (no data stage).
@@ -120,10 +159,10 @@ pub struct Csw {
 impl Csw {
     pub const LEN: usize = 13;
 
-    pub fn decode(b: &[u8; Self::LEN]) -> Result<Self, u64> {
+    pub fn decode(b: &[u8; Self::LEN]) -> Result<Self, CswError> {
         let sig = u32::from_le_bytes(b[0..4].try_into().unwrap());
         if sig != CSW_SIGNATURE {
-            return Err(5);
+            return Err(CswError::BadSignature);
         }
         Ok(Self {
             d_csw_signature: sig,
@@ -146,7 +185,8 @@ pub fn sector0_matches(sector: &[u8]) -> bool {
 #[cfg(test)]
 mod test {
     use super::{
-        CBW_SIGNATURE, Cbw, Csw, READ10_OPCODE, SECTOR_SIZE, SECTOR0_MARK, sector0_matches,
+        CBW_SIGNATURE, Cbw, Csw, CswError, READ10_OPCODE, SECTOR_SIZE, SECTOR0_MARK,
+        sector0_matches,
     };
 
     #[test]
@@ -174,6 +214,43 @@ mod test {
     fn csw_decode_rejects_bad_sig() {
         let mut b = [0u8; Csw::LEN];
         b[0..4].copy_from_slice(&0u32.to_le_bytes());
-        assert_eq!(Csw::decode(&b), Err(5));
+        assert_eq!(Csw::decode(&b), Err(CswError::BadSignature));
+    }
+
+    #[test]
+    fn inquiry_cbw_layout() {
+        let b = Cbw::inquiry(7, 36).encode();
+
+        assert_eq!(b[12], Cbw::FLAG_IN);
+        assert_eq!(b[14], 6);
+        assert_eq!(b[15], 0x12);
+        assert_eq!(b[19], 36);
+        assert_eq!(&b[8..12], &36u32.to_le_bytes());
+    }
+
+    #[test]
+    fn read_capacity10_cbw_layout() {
+        let b = Cbw::read_capacity10(8).encode();
+
+        assert_eq!(b[14], 10);
+        assert_eq!(b[15], 0x25);
+        assert_eq!(&b[8..12], &8u32.to_le_bytes());
+    }
+
+    #[test]
+    fn read10_blocks_uses_block_length() {
+        let cbw = Cbw::read10_blocks(9, 5, 4, 2048);
+
+        assert_eq!(cbw.d_cbw_data_transfer_length, 8192);
+        assert_eq!(&cbw.cbw_cb[2..6], &5u32.to_be_bytes());
+        assert_eq!(&cbw.cbw_cb[7..9], &4u16.to_be_bytes());
+    }
+
+    #[test]
+    fn new_cbw_copies_command_block() {
+        let cbw = Cbw::new(1, 0, false, &[0u8; 6]);
+
+        assert_eq!(cbw.b_cbw_cb_length, 6);
+        assert_eq!(cbw.bm_cbw_flags, Cbw::FLAG_OUT);
     }
 }

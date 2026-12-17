@@ -18,6 +18,7 @@
 mod dwc2;
 mod enumerate;
 mod log;
+mod transport;
 mod xhci;
 
 use dwc2::{Dwc2, MMIO_BASE};

@@ -5,6 +5,7 @@ pub mod bot;
 pub mod descriptor;
 pub mod hc;
 pub mod hub;
+pub mod msc;
 pub mod vfs_names;
 pub mod xhci;
 
