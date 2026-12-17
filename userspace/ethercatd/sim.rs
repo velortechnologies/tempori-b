@@ -796,10 +796,10 @@ fn bench_no_op() {
 #[test]
 fn bench_one_stroke() {
     let mut m = bench_bus(true);
-    let p = fixed::bench::Profile::new(0, 500000, 1).unwrap();
+    let p = fixed::bench::Profile::new(500000, 1).unwrap();
     let mut n = 0;
     assert_eq!(
-        m.bench(Some(&[p]), |seq, _| {
+        m.bench(Some(p), |seq, _| {
             n += 1;
             seq == n
         }),
@@ -820,11 +820,11 @@ fn bench_refusals() {
     for case in 0..10 {
         let mut m = bench_bus(true);
         let p = fixed::bench::Profile::new(
-            u32::from(case == 0),
             if case == 1 { 2000000 } else { 500000 },
             1,
         ).unwrap();
         with(|s| match case {
+            0 => s.nodes[0][0x130] = 1,
             2 => s.nodes[0][0x440] = 0,
             3 => s.nodes[0][0x1300] = 0,
             4 => s.nodes[0][0x130c] = 39,
@@ -833,7 +833,7 @@ fn bench_refusals() {
             7 => s.frozen = true,
             _ => {}
         });
-        let r = m.bench(Some(&[p]), |seq, _| {
+        let r = m.bench(Some(p), |seq, _| {
             !((case == 8 && seq == 10) || (case == 9 && seq == 270))
         });
         assert!(r.is_err(), "case {case}");
@@ -856,15 +856,14 @@ fn bench_check_watchdog() {
 #[test]
 fn bench_profile_rejects_missing_limits() {
     for (period, limit) in [(500000, 0), (500000, 11), (125000, 1)] {
-        assert!(fixed::bench::Profile::new(0, period, limit).is_none());
+        assert!(fixed::bench::Profile::new(period, limit).is_none());
     }
 }
+#[path = "../motor-demo/limits.rs"]
+mod limits;
+
 #[test]
-fn bench_no_unique_profile() {
-    let p = fixed::bench::Profile::new(0, 500000, 1).unwrap();
-    for profiles in [&[][..], &[p, p][..]] {
-        let mut m = bench_bus(true);
-        assert_eq!(m.bench(Some(profiles), |_, _| true), Err(32));
-        with(|s| assert!(!s.op_seen));
-    }
+fn bench_demo_requires_explicit_limits() {
+    assert_eq!(limits::request(false), Ok(None));
+    assert_eq!(limits::request(true), Err(()));
 }

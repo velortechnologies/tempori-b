@@ -8,22 +8,19 @@ use super::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Profile {
-    pub serial: u32,
     pub period: u32,
     current_limit: u16,
 }
 impl Profile {
-    // Bind to the exact SII serial (including an explicitly specified zero).
     // No implicit current allowance. Ceiling in permille of independently
     // verified M-Ipeak; never round the allowance upward.
-    pub const fn new(serial: u32, period: u32, permille: u32) -> Option<Self> {
+    pub const fn new(period: u32, permille: u32) -> Option<Self> {
         if permille == 0 || permille > 10
             || !matches!(period, 500000 | 1000000 | 2000000)
         {
             return None;
         }
         Some(Self {
-            serial,
             period,
             current_limit: (32767 - 32767 * permille / 1000) as u16,
         })

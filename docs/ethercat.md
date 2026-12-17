@@ -209,12 +209,11 @@ is NOT proof of physical presence. Keep unattended deployment unarmed.
   disabled hold images in SAFE-OP and checks the ESC watchdog. It is
   not a passive diagnostic. Never requests OP.
 * stroke: a separate explicit local request, rejected (32) by default.
-  The daemon selects a unique typed DRIVES entry by SII serial.
-  Missing or duplicate entries are rejected. The table is compiled into
-  the daemon and empty by default; no environment variable is used.
-  Profiles constrain period (ns) and current (permille of independently
-  verified M-Ipeak). A zero serial cannot uniquely
-  identify a physical unit. No approved physical profile supplied here.
+  Demo policy (userspace/motor-demo/limits.rs) contains only the period
+  and current allowance; neither has a default for motion. No serial list
+  or per-unit configuration is committed. The SII serial read at runtime
+  is used for the chain identity check, not authorization. A replacement
+  unit of the same model cannot be ruled out by this check.
   Do not commission without validating unit identity, current-limit
   semantics, feedback polarity/scale, actual timing, drive watchdog and
   independent hardware stop on the installed machine. See TG Drives CoE
