@@ -13,6 +13,7 @@ struct Context<'a> {
     slot: Slot,
     child: bool,
     cwd: Cell<Dir>,
+    sdk_path: Cell<[u8; 256]>,
 }
 unsafe extern "C" {
     fn enter_init(pc: u64, sp: u64, fs: *const ()) -> u64;
@@ -130,6 +131,20 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
         (native::GATE, 6) => return if regs[0] == 0 { 1 } else { 3 },
         (native::GATE, 7) => u64::from(uart::read_byte()),
         (native::GATE, 8) => readdir(ctx, regs),
+        // Opaque inherited SDK state. Never consulted for kernel permission checks.
+        (native::GATE, 12) => {
+            copy_out(ctx.slot, regs[0], 256, &ctx.sdk_path.get()).unwrap_or_else(|e| e)
+        }
+        (native::GATE, 13) => {
+            let mut path = [0; 256];
+            match copy_in(ctx.slot, regs[0], 256, &mut path) {
+                Ok(_) => {
+                    ctx.sdk_path.set(path);
+                    0
+                }
+                Err(e) => e,
+            }
+        }
         (native::GATE, 9) => spawn_wait(ctx, regs),
         (native::GATE, 10 | 11) => fs_call(ctx, regs),
         _ => native::ENOSYS,
@@ -176,6 +191,7 @@ fn spawn_wait(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
         slot: space.0,
         child: false,
         cwd: ctx.cwd.clone(),
+        sdk_path: ctx.sdk_path.clone(),
     };
     unsafe { launch(&child, entry, ctx.slot.root) }
 }
@@ -211,6 +227,7 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
         slot: space.0,
         child: true,
         cwd: Cell::default(),
+        sdk_path: Cell::new([0; 256]),
     };
     let status = unsafe { launch(&ctx, entry, mmu::default_kernel_ttbr0()) };
     drop(space);
