@@ -51,3 +51,7 @@ mod lease;
 #[cfg(test)]
 #[path="netd/routes.rs"]
 mod routes;
+
+#[cfg(test)]
+#[path = "ethercatd/sim.rs"]
+mod ec_sim;

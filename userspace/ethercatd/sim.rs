@@ -1,0 +1,506 @@
+//! Test the daemon on actual encoded datagrams. No device I/O.
+#![allow(dead_code)]
+extern crate std;
+use super::{coe, cycle, ec_frame as frame, ethercat::*};
+use std::{cell::RefCell, vec, vec::Vec};
+#[path = "../../tempori-tgz/src/lib.rs"]
+mod fixed;
+mod phy {
+    pub const MAC: [u8; 6] = [2; 6];
+}
+mod tempori {
+    pub fn write(_: &[u8]) {}
+}
+fn recv(_: u64, _: u64) -> Result<u64, u64> {
+    Err(1)
+}
+fn send(_: u64, _: u64) -> Result<(), u64> {
+    Err(1)
+}
+std::thread_local!(static BUS:RefCell<Bus>=RefCell::new(Bus::default()));
+fn with<T>(f: impl FnOnce(&mut Bus) -> T) -> T {
+    BUS.with(|b| f(&mut b.borrow_mut()))
+}
+fn now() -> u64 {
+    with(|b| b.time)
+}
+fn sleep_until(t: u64) {
+    with(|b| b.time = b.time.max(t))
+}
+#[derive(Default)]
+struct Bus {
+    time: u64,
+    nodes: Vec<Vec<u8>>,
+    reply: Vec<u8>,
+    wc: i16,
+    stale: bool,
+    drop: bool,
+    objects: Vec<u8>,
+    offset: usize,
+    toggle: bool,
+    mbx: u8,
+    abort: bool,
+    corrupt: bool,
+    qualified: bool,
+}
+fn identity(i: usize) -> Expected {
+    Expected {
+        identity: [100, 200, 300, i as u32 + 1],
+        inputs: 4,
+        outputs: if i == 0 { 2 } else { 0 },
+        lrw: true,
+    }
+}
+fn setup(n: usize) -> (Master, Chain, [u8; CONFIG]) {
+    let mut cfg = [0; CONFIG];
+    cfg[..4].copy_from_slice(&2_000_000u32.to_le_bytes());
+    cfg[4] = n as u8;
+    with(|b| {
+        *b = Bus::default();
+        for i in 0..n {
+            let mut r = vec![0; 65536];
+            r[4] = 2;
+            r[5] = 4;
+            r[8] = 12;
+            r[0x130] = 2;
+            r[0x440] = 1;
+            r[0x400..0x402].copy_from_slice(&2498u16.to_le_bytes());
+            r[0x420..0x422].copy_from_slice(&100u16.to_le_bytes());
+            r[0x111] = if i + 1 == n { 1 } else { 5 };
+            r[0x904..0x908].copy_from_slice(&(((n - i - 1) * 200) as u32).to_le_bytes());
+            r[0x918..0x920].copy_from_slice(&(500000u64 + i as u64 * 105).to_le_bytes());
+            r[0x910..0x918].copy_from_slice(&1_000_000_000u64.to_le_bytes());
+            r[0x800..0x810]
+                .copy_from_slice(&[0, 16, 32, 0, 0x26, 0, 1, 0, 0, 17, 32, 0, 0x22, 0, 1, 0]);
+            let e = identity(i);
+            let a = 8 + i * RECORD;
+            e.encode((&mut cfg[a..a + RECORD]).try_into().unwrap());
+            b.nodes.push(r);
+        }
+    });
+    (
+        Master {
+            idx: 0,
+            ctr: [[0; 2]; 255],
+            end: 2_000_000_000,
+        },
+        Chain::new(),
+        cfg,
+    )
+}
+impl Bus {
+    fn mail(&mut self, i: usize) {
+        let node = &mut self.nodes[i];
+        let mut b = [0; 32];
+        let q = &node[0x1000..0x1020];
+        self.mbx = self.mbx % 7 + 1;
+        b[5] = 3 | self.mbx << 4;
+        b[7] = 0x30;
+        b[0] = 10;
+        b[9..12].copy_from_slice(&q[9..12]);
+        let idx = u(&q[9..]);
+        let sub = q[11];
+        let e = identity(i);
+        match q[8] {
+            0x40 if self.abort => {
+                b[8] = 0x80;
+                b[12..16].copy_from_slice(&0x06020000u32.to_le_bytes())
+            }
+            0x40 if idx == 0x3000 => {
+                b[8] = 0x41;
+                b[12..16].copy_from_slice(&(self.objects.len() as u32).to_le_bytes());
+                self.offset = self.objects.len().min(16);
+                b[0] += self.offset as u8;
+                b[16..16 + self.offset].copy_from_slice(&self.objects[..self.offset]);
+            }
+            0x40 => {
+                let value: u32 = match (idx, sub) {
+                    (0x1c12, 0) => (e.outputs != 0) as u32,
+                    (0x1c13, 0) => 1,
+                    (0x1c12, 1) => 0x1600,
+                    (0x1c13, 1) => 0x1a00,
+                    (0x1600 | 0x1a00, 0) => 1,
+                    (0x1600, 1) => 16,
+                    (0x1a00, 1) => 32,
+                    _ => panic!(),
+                };
+                b[8] = 0x43;
+                b[12..16].copy_from_slice(&value.to_le_bytes());
+            }
+            0x21 => {
+                self.objects = q[16..6 + u(q) as usize].to_vec();
+                b[8] = 0x60;
+            }
+            0x60 | 0x70 => {
+                let n = (self.objects.len() - self.offset).min(23);
+                let last = n + self.offset == self.objects.len();
+                b[8] = (q[8] & 16) | last as u8 | ((7usize.saturating_sub(n) as u8) << 1);
+                b[0] = (3 + n).max(10) as u8;
+                b[9..9 + n].copy_from_slice(&self.objects[self.offset..self.offset + n]);
+                self.offset += n;
+                if self.toggle {
+                    b[8] ^= 16
+                }
+            }
+            c if c < 32 => {
+                self.objects
+                    .extend_from_slice(&q[9..6 + u(q) as usize - ((c >> 1) & 7) as usize]);
+                b[8] = 0x20 | c & 16;
+            }
+            _ => panic!(),
+        }
+        node[0x1100..0x1120].copy_from_slice(&b);
+        node[0x80d] |= 8;
+    }
+    fn process(&mut self, frame: &[u8]) {
+        self.reply.clear();
+        self.reply.extend_from_slice(frame);
+        let f = &mut self.reply;
+        let cmd = f[16];
+        let i = u(&f[18..]).wrapping_neg() as usize;
+        let r = u(&f[20..]) as usize;
+        let n = u(&f[22..]) as usize;
+        let address = u32::from_le_bytes(f[18..22].try_into().unwrap());
+        let d = &mut f[26..26 + n];
+        let mut wc = 0u16;
+        match cmd {
+            13 => {
+                assert_eq!(r, 0x910);
+                wc = self.nodes.len() as u16
+            }
+            7 | 8 => {
+                for node in &mut self.nodes {
+                    if cmd == 8 && r != 0x900 {
+                        assert_eq!(r, 0x120);
+                        node[0x130] = d[0]
+                    }
+                    wc += 1
+                }
+            }
+            1 | 2 if i < self.nodes.len() => {
+                let node = &mut self.nodes[i];
+                wc = 1;
+                if cmd == 1 {
+                    d.copy_from_slice(&node[r..r + n]);
+                    if r == 0x1100 {
+                        node[0x80d] = 0
+                    }
+                    if self.corrupt && r == 0x600 {
+                        d[0] ^= 1
+                    }
+                } else {
+                    node[r..r + n].copy_from_slice(d);
+                    match r {
+                        0x120 => node[0x130] = d[0],
+                        0x502 => {
+                            let e = identity(i);
+                            let val = match u(&d[2..]) {
+                                a @ (8 | 10 | 12 | 14) => {
+                                    e.identity[((a - 8) / 2) as usize].to_le_bytes()
+                                }
+                                0x1c => [4, 0, 0, 0],
+                                0x40 => [41, 0, 16, 0],
+                                0x4a => [0, 18, 0, 0],
+                                0x4c => [0x64, 0, 1, 3],
+                                0x4e => [0, 19, 0, 0],
+                                0x50 => [0x20, 0, 1, 4],
+                                _ => panic!(),
+                            };
+                            node[0x502..0x504].fill(0);
+                            node[0x508..0x50c].copy_from_slice(&val);
+                        }
+                        0x1000 => self.mail(i),
+                        _ => {}
+                    }
+                }
+            }
+            1 | 2 => {}
+            10..=12 => {
+                for (j, node) in self.nodes.iter_mut().enumerate() {
+                    for slot in [0x600, 0x610] {
+                        let m = &node[slot..slot + 16];
+                        if m[12] == 0 {
+                            continue;
+                        }
+                        let addr = u32::from_le_bytes(m[..4].try_into().unwrap());
+                        if addr < address || addr >= address + n as u32 {
+                            continue;
+                        }
+                        let a = (addr - address) as usize;
+                        let len = u(&m[4..]) as usize;
+                        if m[11] == 1 {
+                            assert_eq!(u(&m[8..]), 0x1300);
+                            assert_ne!(cmd, 11);
+                            d[a..a + len].fill((j + 1) as u8);
+                            wc += 1
+                        } else {
+                            assert_eq!(u(&m[8..]), 0x1200);
+                            assert_ne!(cmd, 10);
+                            node[0x1200..0x1200 + len].copy_from_slice(&d[a..a + len]);
+                            wc += if cmd == 12 { 2 } else { 1 }
+                        }
+                    }
+                }
+                wc = wc.wrapping_add_signed(self.wc)
+            }
+            _ => panic!(),
+        }
+        self.reply[26 + n..28 + n].copy_from_slice(&wc.to_le_bytes());
+        if self.stale {
+            self.reply[17] ^= 1
+        }
+    }
+}
+mod genet {
+    use super::*;
+    pub fn send(b: &[u8]) -> R<()> {
+        with(|s| s.process(b));
+        Ok(())
+    }
+    pub fn receive(b: &mut [u8]) -> R<usize> {
+        with(|s| {
+            s.time += 1000;
+            if s.drop {
+                s.time += 3_000_000;
+                return Err(6);
+            }
+            let n = s.reply.len();
+            b[..n].copy_from_slice(&s.reply);
+            Ok(n)
+        })
+    }
+}
+fn approved_simulation(_config: &[u8]) -> bool {
+    with(|s| s.qualified)
+}
+include!("master.rs");
+#[test]
+fn simulated_start() {
+    let (mut m, mut c, mut cfg) = setup(3);
+    m.chain_call(&mut c, CHAIN_START, &mut cfg).unwrap();
+    assert_eq!(c.measured, [5, 0]);
+    assert_eq!(c.seq, 1);
+    assert_eq!(&c.image[..14], &[0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3]);
+    m.chain_shutdown(&mut c, 0).unwrap();
+    assert!(c.safe)
+}
+#[test]
+fn chain_shm_and_exclusivity() {
+    let (mut m, mut c, cfg) = setup(3);
+    let mut page = [0; 4096];
+    page[..CONFIG].copy_from_slice(&cfg);
+    let mut legacy = cycle::Cycle::default();
+    let mut call = |op: u8, n: usize, b: &mut [u8; 4096]| {
+        m.call(
+            b.as_mut_ptr(),
+            op as u64 | (n as u64) << 40,
+            &mut legacy,
+            &mut c,
+        )
+    };
+    assert_eq!(call(CHAIN_START, CONFIG, &mut page), Ok(1));
+    assert_eq!(call(BEGIN, 1, &mut page), Err(2));
+    assert_eq!(call(CHAIN_GET, HEADER + IMAGE, &mut page), Ok(1));
+    let s = ChainStatus::decode(page[2048..2048 + HEADER].try_into().unwrap());
+    assert!(s.active);
+    assert_eq!(
+        (s.outputs, s.inputs, s.measured, s.expected),
+        (2, 12, [5, 0], [5, 0])
+    );
+    assert_eq!(page[2048 + HEADER + 2], 1);
+    page[0] = 1;
+    assert_eq!(call(CHAIN_PUT, 2, &mut page), Err(8));
+    page[..2].fill(0);
+    assert_eq!(call(CHAIN_PUT, 2, &mut page), Ok(1));
+    assert_eq!(call(CHAIN_STOP, 1, &mut page), Ok(1));
+    assert_eq!(call(CHAIN_GET, HEADER + IMAGE, &mut page), Err(17));
+    assert_eq!(call(CHAIN_GET, 2049, &mut page), Err(8));
+}
+#[test]
+fn segmented() {
+    for len in [5, 15, 16, 17, 22, 23, 24, 39, 40, 41, 255, 1024] {
+        let (mut m, _, _) = setup(1);
+        let mut data = [0; SDO_LIMIT];
+        for (i, v) in data.iter_mut().enumerate() {
+            *v = i as u8
+        }
+        m.long_sdo(0, 0x300000, true, &mut data[..len]).unwrap();
+        with(|s| assert_eq!(s.objects, &data[..len]));
+        let mut dest = [0; SDO_LIMIT + 2];
+        m.long_sdo(0, 0x300000, false, &mut dest).unwrap();
+        assert_eq!(u(&dest) as usize, len);
+        assert_eq!(dest[2..2 + len], data[..len]);
+    }
+}
+#[test]
+fn segmented_errors() {
+    for err in [9, 12, 0x06020000] {
+        let (mut m, _, _) = setup(1);
+        with(|s| {
+            s.toggle = err == 9;
+            s.abort = err > 12;
+            s.objects = vec![5; if err == 12 { 1025 } else { 61 }]
+        });
+        assert_eq!(
+            m.long_sdo(0, 0x300000, false, &mut [0; SDO_LIMIT + 2]),
+            Err(err)
+        );
+    }
+}
+#[test]
+fn preflight() {
+    for err in [20, 21, 22, 23, 25, 26] {
+        let (mut m, mut c, mut cfg) = setup(3);
+        match err {
+            20 => cfg[4] = 2,
+            21 => cfg[8 + 2 * RECORD] ^= 1,
+            22 => with(|b| b.nodes[2][4] = 0),
+            23 => cfg[8 + 16] = 5,
+            25 => with(|b| b.corrupt = true),
+            _ => {
+                cfg[5] = 1;
+                with(|b| b.nodes[1][0x92c..0x930].copy_from_slice(&1001u32.to_le_bytes()))
+            }
+        }
+        assert_eq!(m.chain_call(&mut c, CHAIN_START, &mut cfg), Err(err));
+        assert!(!c.active);
+        with(|s| {
+            assert!(
+                s.nodes
+                    .iter()
+                    .all(|r| r[0x130] == if err < 23 { 2 } else { 1 })
+            )
+        })
+    }
+}
+#[test]
+fn faults() {
+    for case in 0..9 {
+        let (mut m, mut c, mut cfg) = setup(3);
+        cfg[5] = 1;
+        m.chain_call(&mut c, CHAIN_START, &mut cfg).unwrap();
+        sleep_until(c.next);
+        let expected = with(|s| match case {
+            0 => {
+                s.wc = 1;
+                5
+            }
+            1 => {
+                s.wc = -1;
+                5
+            }
+            2 => {
+                s.nodes.pop();
+                20
+            }
+            3 => {
+                s.nodes[1][0x130] = 0x14;
+                19
+            }
+            4 => {
+                s.stale = true;
+                6
+            }
+            5 => {
+                s.time = c.expires;
+                17
+            }
+            6 => {
+                s.time += c.period;
+                27
+            }
+            7 => {
+                s.nodes[1][0x92d] = 6;
+                26
+            }
+            _ => {
+                s.drop = true;
+                6
+            }
+        });
+        let e = m.chain_tick(&mut c).unwrap_err();
+        assert_eq!(e, expected);
+        let stopped = m.chain_shutdown(&mut c, e);
+        assert_eq!(stopped.is_ok(), !matches!(case, 2 | 4 | 8));
+        assert!(!c.active);
+        assert_eq!(c.seq, 1);
+        assert_eq!(c.error, e);
+        assert_eq!(c.image, [0; IMAGE]);
+        assert_eq!(
+            m.chain_call(&mut c, CHAIN_GET, &mut [0; HEADER + IMAGE]),
+            Err(17)
+        );
+    }
+}
+#[test]
+fn synthetic_op() {
+    let (mut m, mut c, mut cfg) = setup(2);
+    with(|s| s.qualified = true);
+    m.chain_call(&mut c, CHAIN_START, &mut cfg).unwrap();
+    assert!(c.operational);
+    with(|s| assert!(s.nodes.iter().all(|n| n[0x130] == 8)));
+    m.chain_call(&mut c, CHAIN_PUT, &mut [7, 11]).unwrap();
+    sleep_until(c.next);
+    m.chain_tick(&mut c).unwrap();
+    with(|s| {
+        assert_eq!(s.nodes[0][0x1200..0x1202], [7, 11]);
+        s.nodes[0][0x440] = 0
+    });
+    sleep_until(c.next);
+    assert_eq!(m.chain_tick(&mut c), Err(28));
+    m.chain_shutdown(&mut c, 28).unwrap();
+    assert!(c.safe)
+}
+#[test]
+fn soak() {
+    for split in [true, false] {
+        let (mut m, mut c, mut cfg) = setup(NODES);
+        if split {
+            cfg[8 + 20] = 0
+        }
+        m.chain_call(&mut c, CHAIN_START, &mut cfg).unwrap();
+        for i in 1..=50_000 {
+            if i % 10 == 0 {
+                m.chain_call(&mut c, CHAIN_PUT, &mut [0; 2]).unwrap()
+            }
+            sleep_until(c.next);
+            m.chain_tick(&mut c).unwrap();
+            assert_eq!(c.measured, if split { [1, 16] } else { [18, 0] });
+            assert_eq!(c.seq, i + 1);
+            assert_eq!(c.image[65], 16);
+        }
+        m.chain_shutdown(&mut c, 0).unwrap();
+    }
+}
+#[test]
+fn dc_line() {
+    let (mut m, mut c, mut cfg) = setup(3);
+    cfg[5] = 1;
+    m.chain_call(&mut c, CHAIN_START, &mut cfg).unwrap();
+    with(|s| {
+        for (i, node) in s.nodes.iter().enumerate() {
+            assert_eq!(node[0x981], 3);
+            assert_eq!(&node[0x928..0x92c], &(100 * i as u32).to_le_bytes());
+            assert_eq!(&node[0x920..0x928], &(-5 * i as i64).to_le_bytes());
+            assert_eq!(&node[0x990..0x998], &1_100_000_000u64.to_le_bytes())
+        }
+    });
+    m.chain_shutdown(&mut c, 0).unwrap();
+    with(|s| assert!(s.nodes.iter().all(|n| n[0x981] == 0)));
+    let (mut m, mut c, mut cfg) = setup(3);
+    cfg[5] = 1;
+    with(|s| s.nodes[1][0x111] = 0x15);
+    assert_eq!(m.chain_call(&mut c, CHAIN_START, &mut cfg), Err(26));
+    with(|s| assert!(s.nodes.iter().all(|n| n[0x130] == 2)));
+}
+
+#[test]
+fn no_watchdog_no_op() {
+    let (mut m, mut c, mut cfg) = setup(2);
+    with(|s| {
+        s.qualified = true;
+        s.nodes[0][0x420] = 0;
+    });
+    assert_eq!(m.chain_call(&mut c, CHAIN_START, &mut cfg), Err(28));
+    assert!(!c.active && c.safe && !c.operational);
+}

@@ -30,6 +30,7 @@ mod client {
         page: *mut u8,
         live: bool,
     }
+    include!("ec_methods.rs");
     impl Ethercat {
         /// One trusted scheduled client per process. Do not unmap the grant while in use.
         pub unsafe fn open(path: &str) -> Result<Self, u64> {

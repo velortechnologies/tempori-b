@@ -37,7 +37,7 @@ for app in $apps; do
     extra=""
     if [ "$app" = cyw43455 ] && [ -n "${BIRD_WIFI_ASSETS:-}" ]; then extra="--cfg wifi_fw"; fi
     case "$app" in barefault) extra="--cfg bare_fault";; esac
-    case "$app" in ethercatd|encoder) extra="--extern tempori_tgz=$tmp/libtempori_tgz.rlib";; esac
+    case "$app" in ethercatd) extra="-C link-arg=-Tuserspace/ethercatd/stack.ld --extern tempori_tgz=$tmp/libtempori_tgz.rlib";; encoder) extra="--extern tempori_tgz=$tmp/libtempori_tgz.rlib";; esac
     src=$app
     case " $* " in *" user=unified "*) case "$app" in init) src=unified;; procd) src=manager; if [ "${TEMPORI_ENABLE_BEACON:-0}" = 1 ]; then extra="--cfg enable_beacon"; fi;; beacon) if [ "${TEMPORI_TEST_BEACON_FAULT:-0}" = 1 ]; then extra="--cfg fault_once"; fi;; esac;; esac
     if [ "$app" = barefault ]; then src=barecheck; fi

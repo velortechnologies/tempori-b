@@ -86,3 +86,62 @@ Release gates (open):
 4. Qualify watchdogs and DC where required, measure worst-case cycle timing
    under contention and soak on a physical mixed chain. Record hardware,
    firmware, topology, supported cycle periods and acceptance thresholds.
+
+## Chain SDK preview (supersedes offline-only status; not a production release)
+
+The single-TGZD bench ABI above is independent. The chain ABI is available
+through Ethercat on the same exclusive session; it is not started by boot or
+by ecat-ctl cycle. No chain OP permission exists in the Pi build. A qualified
+OP path is exercised only by the synthetic transport. SAFE-OP and a zero
+output image are not safety interlocks. Do not commission on powered machinery.
+
+Use an isolated, independently inhibited test bus. Preconfigure PRE-OP.
+Pass start_chain(&expected, period_ns, sync0) an ordered list of Expected:
+exact vendor/product/revision/serial (no wildcards), SM2 output and SM3 input
+byte counts and known LRW support. 1..16 CoE nodes, 250000..10000000 ns,
+combined image <=1486 bytes. No bit-level, multi-SM, arbitrary PDO reassignment
+or branched DC support. SII/CoE must describe the active assignment. The
+existing TGZD 44/32 mismatch must fail validation. Require unused FMMUs.
+SM/FMMU programming changes live ESC state. Partial preparation is not
+transactional. A rejected preflight makes no AL transition. After configuration
+starts, failure or stop requests broadcast INIT, verifies each AL status and
+attempts cleanup; re-read actual state before any new commissioning.
+
+chain_snapshot(&mut image) takes exactly outputs + inputs bytes, all outputs
+first, then inputs in station order. The returned ChainStatus carries sequence,
+monotonic ns, maximum dispatch lateness, actual and expected counters in
+datagram order (unused entries zero). Coherent via synchronous IPC and the
+existing SHM page, not a lock-free mapping. chain_publish(&outputs) replaces
+the pending image for the next cycle, exact length, zeros only in SAFE-OP.
+Publish within 50 ms, or read snapshots within 50 ms on input-only chains.
+chain_status() does not renew the lease. stop_chain() requests INIT. Faults
+invalidate the image; no automatic restart. safe_confirmed denotes observed
+INIT on all expected positions only, NOT physical safety or cleanup success.
+A disconnected bus may never receive the request. No guarantee on process
+death, blocked hardware or missed deadlines. Watchdog verification for OP
+checks existing SM timeout and status, not configuration of hardware STO.
+
+Faults: 5 WKC, 6 timeout, 17 lease/session, 19 AL, 20 topology, 21 identity,
+22 capacity, 23 SM, 25 FMMU, 26 DC, 27 missed cycle, 28 watchdog,
+29 INIT not confirmed. Position is a diagnostic hint. Sequence advances only
+on complete cycles. Wire index wraps at 256; no protection against replay
+with an identical header after wrap. Dedicated physical link required.
+
+SYNC0 experimental: line on ports 0/1, all clocks 64-bit, first station
+reference, latched delays, offsets and ARMW updates. Require four consecutive
+difference samples <=1000 ns; monitor every cycle. Does not phase-lock the
+host scheduler. Verify actual pulses, oscillator convergence, cable asymmetry
+and WKC against target ESCs before use. No SYNC1.
+sdo_upload / sdo_download support <=1024 bytes including segmented CoE
+(normal, known length; no Complete Access). Single request deadline 1.5 s;
+errors may follow partial writes. No concurrent mailbox during cyclic mode.
+
+Reproduce: cargo test --offline --release -p tempori --lib ec_sim
+and ./run --pi4-ramfs smp=4 user=devfs drivers=header. The simulator feeds
+GENET frame buffers to the daemon code with a synthetic clock. It exercises
+50000 LRW and 50000 split cycles with 16 devices, not physical jitter or
+real DMA. Verify the release gates above on a mixed physical chain before OP.
+Protocol references:
+https://github.com/OpenEtherCATsociety/SOEM/blob/master/src/ec_coe.c
+https://github.com/OpenEtherCATsociety/SOEM/blob/master/src/ec_dc.c
+https://infosys.beckhoff.com/content/1033/ej2564/1036979339.html
