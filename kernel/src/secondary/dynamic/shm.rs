@@ -93,6 +93,7 @@ pub(super) fn cleanup(i: usize) {
     let mut lock = transaction();
     let pid = DIR[i].pid.load(Acquire);
     CLOSED[i].store(pid, Release);
+    super::bare_client::cleanup(i, &mut lock);
     for (slot, o) in objects(&mut lock).iter_mut().enumerate() {
         if o.owner == pid {
             o.destroy(slot)

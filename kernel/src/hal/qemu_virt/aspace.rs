@@ -412,3 +412,29 @@ pub unsafe fn driver_remove(root: u64, asid: usize) {
         core::arch::asm!("dsb ishst","tlbi aside1is, {}","dsb ish","isb",in(reg)(asid as u64)<<48,options(nostack));
     }
 }
+
+/// # Safety
+/// Caller owns bank 49, a zeroed L3 and a pinned pair of frames.
+pub unsafe fn bare_link(root: u64, l3: usize, base: usize, producer: bool) -> u64 {
+    unsafe {
+        let d = ((root + 4096) as *mut u64).add(49);
+        assert_eq!(d.read_volatile(), 0);
+        for i in 0..2 {
+            let leaf =
+                super::mmu::user_leaf((base + i * 4096) as u64, i == 0 && !producer) | (1 << 54);
+            (l3 as *mut u64).add(i).write(leaf);
+        }
+        core::arch::asm!("dsb ishst");
+        d.write_volatile(pte_l1_table_for_pa(l3 as u64));
+        core::arch::asm!("dsb ishst", "isb");
+    }
+    USER_GIB4_BASE + (49 << 21)
+}
+/// # Safety
+/// Matching client ASID, exclusive bank and live root.
+pub unsafe fn bare_unlink(root: u64, asid: usize) {
+    unsafe {
+        ((root + 4096) as *mut u64).add(49).write_volatile(0);
+        core::arch::asm!("dsb ishst","tlbi aside1is, {}","dsb ish","isb",in(reg)(asid as u64)<<48,options(nostack));
+    }
+}

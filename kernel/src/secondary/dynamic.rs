@@ -13,6 +13,7 @@ use kernel::{
     mail::{Packet, Slot},
     runqueue::{EDF, IDLE, N, RR, Ready, inherit},
 };
+mod bare_client;
 pub(crate) mod driver;
 mod inspect;
 mod shm;
@@ -748,6 +749,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             Ok(0)
         }
         82 => Ok(sched::cpu_id() as u64),
+        116 | 117 => bare_client::call(i, op, a, b),
         83..=89 => shm::call(i, op, a, b, c),
         109..=115 => virtio::call(i, op, a, b, c),
         100..=108 => driver::call(i, op, a, b),

@@ -12,7 +12,10 @@ pub unsafe fn prepare(plan: &Plan, args: &[u8], fs: &kernel::ramfs::RamFs<'_>) {
     let paths = kernel::topology::bare_jobs(plan, args).unwrap();
     for (id, path) in paths.into_iter().enumerate() {
         if let Some(path) = path {
-            let payload = BareImage::load(fs.read(path).expect("missing bare image"), id);
+            let pa = crate::ram::take(3).expect("bare link pages");
+            unsafe { ptr::write_bytes(pa as *mut u8, 0, 12288) };
+            let payload = BareImage::load(fs.read(path).expect("missing bare image"), id, pa);
+            BASES[id].store(pa as u64, Release);
             unsafe { ptr::addr_of_mut!(IMAGES[id]).write(Some(payload)) };
         }
     }
@@ -30,7 +33,7 @@ fn image(id: usize) -> Option<&'static BareImage> {
 pub(super) fn pinned_pages() -> usize {
     (1..MAX_CPUS)
         .filter_map(image)
-        .map(BareImage::pinned_pages)
+        .map(|b| b.pinned_pages() + 3)
         .sum()
 }
 fn quiet(id: usize) -> bool {
@@ -106,4 +109,19 @@ pub(crate) fn trap(regs: &mut [u64; 20], esr: u64) -> u64 {
         }
     };
     0
+}
+
+static BASES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+pub(super) fn base(id: usize) -> Option<usize> {
+    let p = BASES.get(id)?.load(Acquire);
+    (p != 0).then_some(p as usize)
+}
+pub(super) fn metric(key: u64, id: usize) -> u64 {
+    let Some(pa) = base(id) else { return 0 };
+    if key == 7 {
+        return 1 + DONE[id].load(Acquire);
+    }
+    // Fixed-size numeric ABI; never follow payload-controlled pointers.
+    let i = (key - 8) as usize;
+    unsafe { (&*(pa as *const AtomicU64).add(i)).load(Acquire) }
 }

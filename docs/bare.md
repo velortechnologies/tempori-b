@@ -27,3 +27,33 @@ bandwidth and broadcast TLB maintenance can still affect execution.
 The launch wrapper packs barecheck and barefault as test payloads.
 Run python3 scripts/bare-smoke.py for parked, masked execution, fault
 containment and mixed topology tests; not a physical board benchmark.
+
+## Boot link v1 (supersedes the no-SHM limitation above)
+
+    ./run smp=4 bare=3 barejob=3:/sbin/bareio user=bsh
+    cd /sys/bare/3
+    cat name version state channels heartbeat
+    python3 scripts/bare-link-smoke.py  # run on the development host
+
+The bareio demo is a synthetic loop, not a motor driver. Each assigned
+bare image pins three extra frames: metadata, data and an L3 at L2 bank
+49. The second startup u64 is the EL0 VA. Metadata is writable only by
+the bare side. Name (1..24 ASCII identifier bytes) and numeric version
+are published once, independently of the heartbeat. State reports image
+lifecycle only; "running" is not a health guarantee. The shell reads
+bounded metadata via SVC 14; the bare loop does not call the kernel.
+
+In dynamic mode a trusted supervisor uses bare::grant(cpu,pid) (116)
+on a held leader, then resumes it. Client::attach(cpu) (117) maps the
+pair NX once. One client per CPU and one CPU per client. Teardown unmaps
+and releases its L3 and lease; bare keeps running. Use the same boot
+arguments with dynroot=/sbin/broot instead of user=bsh to test restart.
+
+Fixed channels in one mutually trusted RW data page, not per-channel ACLs:
+0 commands to bare and 1 events from bare (32 u64 SPSC slots each,
+Acquire/Release, busy=2), 2 bare-to-client image (eight u64, single
+attempt sequence validation), 3 client-to-bare latest u64 mailbox.
+No allocation or wait in the data path. Client restart preserves queued
+messages and latest values; protocols requiring replay protection must
+supply their own epoch/sequence. No watchdog, automatic recovery, or
+real-time latency guarantee. Never use demo values to authorize motion.

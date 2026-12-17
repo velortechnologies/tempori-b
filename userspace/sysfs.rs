@@ -21,6 +21,7 @@ enum Node<'a> {
     Dir(&'a [&'a [u8]], bool),
     Text(&'a [u8]),
     Number(i64),
+    Name(u64),
 }
 fn lookup(p: &[u8]) -> Option<Node<'static>> {
     use Node::*;
@@ -39,6 +40,40 @@ fn lookup(p: &[u8]) -> Option<Node<'static>> {
         b"/processes/dynamic_slots_used" => Number(metric(5, 0)),
         b"/drivers" => Dir(&[b"leases"], false),
         b"/drivers/leases" => Number(metric(6, 0)),
+        _ if p.starts_with(b"/bare/") => {
+            let mut parts = p[6..].split(|&c| c == b'/');
+            let i = id(parts.next()?)?;
+            if !bare(i) {
+                return None;
+            }
+            let state = metric(7, i);
+            let key = parts.next();
+            if parts.next().is_some() {
+                return None;
+            }
+            match key {
+                None => Dir(
+                    &[b"state", b"name", b"version", b"heartbeat", b"channels"],
+                    false,
+                ),
+                Some(b"state") => Text(match state {
+                    0 => b"parked",
+                    1 => b"running",
+                    2 => b"exited",
+                    3 => b"fault",
+                    _ => b"failed",
+                }),
+                Some(b"name") => Name(i),
+                Some(b"version") => Number(metric(13, i)),
+                Some(b"heartbeat") => Number(metric(9, i)),
+                Some(b"channels") => Text(if state == 0 {
+                    b"none"
+                } else {
+                    b"0:commands 1:events 2:image 3:mailbox"
+                }),
+                _ => return None,
+            }
+        }
         b"/bare" => Dir(&IDS[..count()], true),
         _ if p.starts_with(b"/cpu/") => {
             let i = id(&p[5..])?;
@@ -81,6 +116,22 @@ impl Backend for Sys {
         let n = match lookup(p) {
             None => return -2,
             Some(Node::Dir(..)) => return -21,
+            Some(Node::Name(i)) => {
+                let len = metric(8, i);
+                if !(1..=24).contains(&len) {
+                    return 0;
+                }
+                for k in 0..3 {
+                    buf[k * 8..k * 8 + 8].copy_from_slice(&metric(10 + k as u64, i).to_le_bytes())
+                }
+                if !buf[..len as usize]
+                    .iter()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(c))
+                {
+                    return -5;
+                }
+                len as usize
+            }
             Some(Node::Text(s)) => {
                 buf[..s.len()].copy_from_slice(s);
                 s.len()

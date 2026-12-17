@@ -361,3 +361,6 @@ pub mod virtio;
 
 #[path = "socket.rs"]
 pub mod socket;
+
+#[path = "bare.rs"]
+pub mod bare;

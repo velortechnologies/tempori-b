@@ -15,3 +15,6 @@ mod link;
 
 #[cfg(test)]
 mod socket;
+
+#[cfg(test)]
+mod bare;

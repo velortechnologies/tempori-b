@@ -1209,6 +1209,7 @@ pub(crate) fn shell_metric(key: u64, cpu: u64) -> u64 {
             .map_or(u64::MAX, |row| row[2]),
         5 => dynamic::contexts(),
         6 => dynamic::driver::leases(),
+        7..=13 => bare::metric(key, id),
         _ => u64::MAX,
     }
 }
