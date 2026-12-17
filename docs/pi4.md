@@ -198,3 +198,10 @@ CR4 18002000, SDIO 18004000, TCM size c8000. Verified byte readback
 before CR4 release, F2 ready 00040008 and SDPCM cur_etheraddr reply.
 The test rejects known placeholder addresses but cannot prove uniqueness.
 It exits after probing; this is not yet a network interface.
+
+Warm restart is **not reliable**. On the bench the cold probe returned
+firmware-ready 00040008 and a valid control reply. Three immediate
+relaunches failed with 0x2c (zero TCM), 0x0e (zero chip ID), 0x29
+(chip ID returned instead of EROM pointer), even with host reset and
+longer WL_ON timings. Do not treat successful enumeration as association.
+Check F1 window readback, controller timing and fresh F2 state before join.

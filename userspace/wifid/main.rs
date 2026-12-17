@@ -105,11 +105,14 @@ fn backplane(mut addr: u32, mut bytes: &mut [u8], tx: bool) -> R<()> {
     Ok(())
 }
 fn probe() -> R<()> {
+    w(0x34, 0)?;
+    w(0x2c, 1 << 24)?;
+    until(0x2c, 1 << 24, 0)?;
     sdio::pins()?;
     sdio::power(false)?;
-    pause(20);
+    pause(250);
     sdio::power(true)?;
-    pause(180);
+    pause(250);
     w(0x2c, 1 << 24)?;
     until(0x2c, 1 << 24, 0)?;
     w(0x28, 0xf00)?;
@@ -158,6 +161,11 @@ fn probe() -> R<()> {
         pause(1)
     }
     wr(1, 0x1000e, 0x21)?;
+    pause(3);
+    for j in 0..3 {
+        wr(1, 0x1000a + j, 0)?;
+    }
+    pause(1);
     let mut b = [0; 4];
     backplane(0x18000000, &mut b, false)?;
     let chip = u32::from_le_bytes(b);
@@ -172,7 +180,12 @@ fn probe() -> R<()> {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
-    match probe() {
+    let result = probe();
+    let _ = w(0x34, 0);
+    let _ = w(0x2c, 1 << 24);
+    let _ = until(0x2c, 1 << 24, 0);
+    let _ = sdio::power(false);
+    match result {
         Ok(()) => exit(0),
         Err(e) => {
             log(b"wifid: failed ", e as u32);

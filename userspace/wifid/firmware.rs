@@ -16,12 +16,24 @@ fn reset(wrapper: u32, halt: bool) -> R<()> {
     put(io, 3 | (get(io)? & 32))?;
     pause(1);
     put(rst, 1)?;
-    pause(1);
+    let end = now() + 25_000_000;
+    while get(rst)? & 1 == 0 {
+        if now() >= end {
+            return Err(39);
+        }
+        pause(1)
+    }
     put(io, if halt { 35 } else { 3 })?;
-    put(rst, 0)?;
-    pause(1);
-    if get(rst)? & 1 != 0 {
-        return Err(40);
+    let end = now() + 50_000_000;
+    loop {
+        put(rst, 0)?;
+        pause(1);
+        if get(rst)? & 1 == 0 {
+            break;
+        }
+        if now() >= end {
+            return Err(40);
+        }
     }
     put(io, if halt { 33 } else { 1 })?;
     pause(1);
