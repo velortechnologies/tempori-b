@@ -46,6 +46,8 @@ struct Bus {
     op_seen: bool,
     frozen: bool,
     bench_first: bool,
+    not_ready_ticks: usize,
+    controls: Vec<u16>,
     bench_origin: i32,
     targets: Vec<i32>,
     qualified: bool,
@@ -277,7 +279,12 @@ impl Bus {
                             if self.tgzd && node[0x130] == 8 {
                                 self.targets.push(i32::from_le_bytes(node[0x1200..0x1204].try_into().unwrap()));
                                 let cw = u(&node[0x120c..]);
+                                self.controls.push(cw);
                                 node[0x130c] = match (node[0x130c], cw) {
+                                    (0, 0) if self.not_ready_ticks > 0 => {
+                                        self.not_ready_ticks -= 1;
+                                        0
+                                    }
                                     (_, 0) => 64,
                                     (64 | 33, 6) => 33,
                                     (33 | 35, 7) => 35,
@@ -857,7 +864,7 @@ fn bench_refusals() {
         });
         assert!(r.is_err(), "case {case}");
         with(|s| {
-            assert_eq!(s.op_seen, matches!(case, 7 | 9), "case {case}: {r:?}");
+            assert_eq!(s.op_seen, matches!(case, 3 | 7 | 9), "case {case}: {r:?}");
             assert_ne!(s.nodes[0][0x130], 8);
         });
     }
@@ -944,5 +951,38 @@ fn bench_zero_position_is_data_not_readiness() {
         });
         assert_eq!(m.bench(None, |_, _| true), expected);
         with(|s| assert!(!s.op_seen));
+    }
+}
+
+#[test]
+fn bench_op_before_axis_ready() {
+    let mut m = bench_bus(true);
+    with(|s| {
+        s.nodes[0][0x130c] = 0;
+        s.not_ready_ticks = 12;
+    });
+    assert_eq!(m.bench(limits::request(true).unwrap(), |_, _| true), Ok(787396));
+    with(|s| {
+        assert!(s.op_seen);
+        assert!(s.controls[..20].iter().all(|&cw| cw == 0));
+        assert_eq!(s.controls[20], 6);
+    });
+}
+
+#[test]
+fn bench_op_pending_or_mismatched_never_enables() {
+    for (delay, delta, error) in [(200, 0, 34), (2, 100, 31)] {
+        let mut m = bench_bus(true);
+        with(|s| {
+            s.nodes[0][0x130c] = 0;
+            s.not_ready_ticks = delay;
+            s.bench_origin += delta;
+        });
+        assert_eq!(m.bench(limits::request(true).unwrap(), |_, _| true), Err(error));
+        with(|s| {
+            assert!(s.op_seen && !s.controls.is_empty());
+            assert!(s.controls.iter().all(|&cw| cw == 0));
+            assert_eq!(s.nodes[0][0x130], 1);
+        });
     }
 }

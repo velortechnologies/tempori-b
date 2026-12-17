@@ -25,7 +25,7 @@ impl Master {
         alive: &mut impl FnMut(u64, u64) -> bool,
     ) -> R<i32> {
         use fixed::{
-            bench::{Stroke, hold, check_stationary},
+            bench::{Stroke, hold, check_stationary, passive_feedback},
             motion::Sample,
         };
         self.end = now() + 700_000_000;
@@ -92,7 +92,7 @@ impl Master {
         {
             return Err(31);
         }
-        check_stationary(&c.image[40..80], origin)?;
+        passive_feedback(&c.image[40..80])?;
         // Cross the SYNC0 startup interval before considering an OP request.
 
         for _ in 0..(120_000_000 / period + 16) {
@@ -100,18 +100,43 @@ impl Master {
             if c.measured != [3, 0] {
                 return Err(31);
             }
-            check_stationary(&c.image[40..80], origin)?;
+            passive_feedback(&c.image[40..80])?;
         }
         let Some(profile) = permit else {
             self.check_watchdogs(c)?;
+            // SAFE-OP diagnostic only. Never claim a valid axis position on NotReady.
+            check_stationary(&c.image[40..80], origin)?;
             return Ok(origin);
         };
-        let mut stroke = Stroke::new(profile, origin, limits::DISTANCE, limits::TICKS).ok_or(31u64)?;
         if c.image[..40] != initial || c.late as u64 > c.period / 4 {
             return Err(27);
         }
         self.checked_op(c)?;
-        self.bench_tick(c, initial, alive)?;
+        // AL OP is confirmed. Only disabled hold frames during axis acquisition.
+        let mut stable = 0;
+        let mut position = None;
+        for _ in 0..128 {
+            self.bench_tick(c, initial, alive)?;
+            match passive_feedback(&c.image[40..80])? {
+                None if stable == 0 => continue,
+                Some(pos) if pos.abs_diff(origin) <= 2 => {
+                    let first = *position.get_or_insert(pos);
+                    if pos.abs_diff(first) > 2 {
+                        return Err(31);
+                    }
+                    stable += 1;
+                    if stable == 8 {
+                        break;
+                    }
+                }
+                _ => return Err(31),
+            }
+        }
+        if stable != 8 {
+            return Err(34);
+        }
+        let origin = position.ok_or(34u64)?;
+        let mut stroke = Stroke::new(profile, origin, limits::DISTANCE, limits::TICKS).ok_or(31u64)?;
         for _ in 0..limits::TICKS + 256 {
             let (out, done) = stroke.sample(Sample {
                 seq: c.seq,

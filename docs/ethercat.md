@@ -221,14 +221,18 @@ raw setpoint interface. The local shell is trusted; a forwarded console
 is NOT proof of physical presence. Keep unattended deployment unarmed.
 
 Position 0x6064 is signed data, including zero. Never gate diagnostics on
-a nonzero position. Check axis state via PDO 0x6041: NotReady (including
-0x0000) reports 34 (0x22). The independent position agreement check
-still applies when Disabled, including at the origin.
+a nonzero position. EtherCAT OP does not imply CiA 402 Operation Enabled.
+During stroke, PDO 0x6041 NotReady (including 0x0000) may persist through
+SAFE-OP. Active or unexpected axes still abort. After confirmed AL OP,
+send disabled hold frames only: require eight stable Disabled samples
+within 128 cycles, within two counts of the SDO position and first sample.
+Timeout reports 34 (0x22); disagreement aborts without enabling. Only
+then start the axis state machine from the acquired PDO position.
 
 * check-csp: commissioning with both axes independently inhibited. Requires
   PRE-OP and verified CSP metadata. Programs SM/FMMU and DC, exchanges
   disabled hold images in SAFE-OP and checks the ESC watchdog. It is
-  not a passive diagnostic. Never requests OP.
+  not a passive diagnostic. Never requests OP. Reports 34 if still NotReady at the end of the check.
 * stroke: a separate explicit local request.
   Demo policy (userspace/motor-demo/limits.rs) uses the shared 2 ms period
   in timing.rs and allows axis 1 up to 10% of M-Ipeak (100 permille,

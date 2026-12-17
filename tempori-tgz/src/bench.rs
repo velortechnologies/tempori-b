@@ -46,15 +46,25 @@ pub fn hold(position: i32) -> [u8; 40] {
     }
     b
 }
-/// A zero 0x6064 is valid. Only the statusword describes the CiA 402 state.
-pub fn check_stationary(input: &[u8], origin: i32) -> Result<(), u64> {
+/// Disabled outputs only. NotReady is not an EtherCAT AL state.
+/// Never interpret a pending axis as permission to enable it.
+pub fn passive_feedback(input: &[u8]) -> Result<Option<i32>, u64> {
     let [a, b] = feedback(input).ok_or(31u64)?;
     if b.status & 4 != 0 {
         return Err(31);
     }
     match decode(a.status) {
-        State::NotReady => Err(34),
-        State::Disabled if a.position.abs_diff(origin) <= 2 => Ok(()),
+        State::NotReady => Ok(None),
+        State::Disabled => Ok(Some(a.position)),
+        _ => Err(31),
+    }
+}
+
+/// A zero 0x6064 is valid. Only the statusword describes the CiA 402 state.
+pub fn check_stationary(input: &[u8], origin: i32) -> Result<(), u64> {
+    match passive_feedback(input)? {
+        None => Err(34),
+        Some(pos) if pos.abs_diff(origin) <= 2 => Ok(()),
         _ => Err(31),
     }
 }
