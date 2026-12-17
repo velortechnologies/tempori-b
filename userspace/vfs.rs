@@ -14,7 +14,13 @@ fn dir(p: &[u8]) -> Result<(), i64> {
     let n = request(120, p, 0, &mut [0; 256]);
     if n < 0 { Err(n) } else { Ok(()) }
 }
+pub fn readlink(path: &[u8], out: &mut [u8]) -> i64 {
+    walk(path, false, |p| request(149, p, 0, out))
+}
 fn resolve(path: &[u8], op: impl FnOnce(&[u8]) -> i64) -> i64 {
+    walk(path, true, op)
+}
+fn walk(path: &[u8], follow: bool, op: impl FnOnce(&[u8]) -> i64) -> i64 {
     if path.is_empty() || path.contains(&0) {
         return -2;
     }
@@ -28,6 +34,7 @@ fn resolve(path: &[u8], op: impl FnOnce(&[u8]) -> i64) -> i64 {
         n = buf.iter().position(|&b| b == 0).unwrap_or(256).max(1);
     }
     buf[0] = b'/';
+    let mut hops = 0;
     let mut parts = path.split(|&v| v == b'/').peekable();
     while let Some(c) = parts.next() {
         match c {
@@ -49,6 +56,31 @@ fn resolve(path: &[u8], op: impl FnOnce(&[u8]) -> i64) -> i64 {
                 }
                 buf[n..n + c.len()].copy_from_slice(c);
                 n += c.len();
+                // Virtual links are absolute. Follow intermediate links even
+                // for readlink, but never dereference its final component.
+                if follow || parts.peek().is_some() {
+                    while buf[..n].starts_with(b"/bird/proc/")
+                        && buf[..n].windows(4).any(|w| w == b"/fd/")
+                    {
+                        let mut target = [0; 256];
+                        let k = request(149, &buf[..n], 0, &mut target);
+                        if k == -22 {
+                            break;
+                        }
+                        if k < 0 {
+                            return k;
+                        }
+                        hops += 1;
+                        if hops > 8 {
+                            return -40;
+                        }
+                        if !(1..256).contains(&k) || target[0] != b'/' {
+                            return -22;
+                        }
+                        n = k as usize;
+                        buf[..n].copy_from_slice(&target[..n]);
+                    }
+                }
                 if parts.peek().is_some()
                     && let Err(e) = dir(&buf[..n])
                 {

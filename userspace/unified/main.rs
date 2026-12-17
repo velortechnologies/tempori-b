@@ -98,6 +98,16 @@ impl Services {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
+    #[cfg(fd_test)]
+    {
+        use tempori::bpoll::{Fd,Bpoll};
+        let file=Fd::open(b"/etc/hostname").unwrap();
+        assert_eq!(file.read_at(0),Ok(Some(b't')));
+        let dir=Fd::open(b"/etc").unwrap();
+        assert_eq!(dir.entry(0,&mut [0;32]),Ok(8));
+        let _poll=Bpoll::new().unwrap();
+        Fd::event(1).unwrap().close().unwrap();
+    }
     let sys = inspect::system().unwrap();
     let cpu = (1..sys.cpus)
         .rev()

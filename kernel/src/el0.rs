@@ -193,7 +193,16 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
             ctx.reply.set(Some(regs[0] as i64));
             return 1;
         }
-        (native::GATE, 120 | 121) => ctx.server.map_or(native::ENOSYS, |s| s.rpc(ctx, regs)),
+        #[cfg(feature = "smp")]
+        (native::GATE, 150) if ctx.identity == 2 => {
+            let mut out = [0; 256];
+            match crate::primary::dynamic::bpoll::inspect(regs[0], regs[1], regs[2], &mut out) {
+                Ok(0) => 0,
+                Ok(n) => copy_out(ctx.slot, regs[3], regs[4], &out[..n]).unwrap_or_else(|e| e),
+                Err(e) => e as u64,
+            }
+        }
+        (native::GATE, 120 | 121 | 149) => ctx.server.map_or(native::ENOSYS, |s| s.rpc(ctx, regs)),
         (native::GATE, 7) if ctx.identity != 2 => u64::from(uart::read_byte()),
         (native::GATE, 8) => readdir(ctx, regs),
         // Opaque inherited SDK state. Never consulted for kernel permission checks.

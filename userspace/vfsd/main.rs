@@ -100,7 +100,7 @@ fn entry(name: &[u8], dir: bool, out: &mut [u8]) -> i64 {
 pub unsafe extern "C" fn _start(block: *mut u8) -> ! {
     let [op, len, index, cap, caller, _] =
         unsafe { block.add(256).cast::<[u64; 6]>().read_unaligned() };
-    if !matches!(op, 0 | 120 | 121) || len > 255 || cap > 256 {
+    if !matches!(op, 0 | 120 | 121 | 149) || len > 255 || cap > 256 {
         exit(2)
     }
     let result = if op == 0 {
@@ -113,7 +113,15 @@ pub unsafe extern "C" fn _start(block: *mut u8) -> ! {
         let mut path = [0u8; 256];
         unsafe { core::ptr::copy_nonoverlapping(block, path.as_mut_ptr(), 256) }
         let out = unsafe { core::slice::from_raw_parts_mut(block, cap as usize) };
-        route(&path[..len as usize], op == 120, index, out, caller)
+        let p = &path[..len as usize];
+        if op == 149 {
+            match p.strip_prefix(b"/bird/proc") {
+                Some(tail) => procfs::Proc(caller).link(tail, out),
+                None => -22,
+            }
+        } else {
+            route(p, op == 120, index, out, caller)
+        }
     };
     unsafe { asm!("svc #26",in("x8")122u64,inlateout("x0")result=>_) };
     exit(2)

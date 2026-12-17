@@ -58,6 +58,7 @@ impl Object {
                 aspace::shared_remove(g.root, slot, j + 1);
                 ram::give(g.l3, 1)
             }
+            bpoll::notify(j);
             g.l3 = 0;
             g.root = 0;
         }
@@ -266,4 +267,29 @@ pub(super) fn dma_owner(
         return Err(8);
     }
     Ok(obj.pa)
+}
+
+// Called only by bpoll with transaction held. Fixed offsets, no user pointers.
+// Match the grant generation and the binding generation, not just the port.
+pub(super) fn udp_level(i: usize, h: u64, lane: u64) -> Option<u64> {
+    let o = unsafe { &(*ptr::addr_of!(TABLE))[h as usize & (COUNT - 1)] };
+    let g = o.grants[i];
+    if g.pid != DIR[i].pid.load(Acquire)
+        || g.handle != h
+        || g.l3 == 0
+        || o.pages != 129
+        || !g.writable
+        || !live(o.owner)
+    {
+        return None;
+    }
+    let word = |k: usize| unsafe { (&*(o.pa as *const A).add(k)).load(Acquire) };
+    let base = 512 + (lane as usize & 63) * 1024;
+    if word(base + 193) == 0 || word(base + 196) != lane >> 6 {
+        return None;
+    }
+    Some(
+        u64::from(word(base + (word(base + 194) as usize % 4) * 256) != 0)
+            | 2 * u64::from(word(0) == 0),
+    )
 }

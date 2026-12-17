@@ -25,6 +25,8 @@ pub fn read_byte() -> u8 {
 }
 #[path = "vfs.rs"]
 pub mod vfs;
+#[path = "bpoll.rs"]
+pub mod bpoll;
 pub use vfs::{chdir, read_at, read_dir, spawn_wait};
 pub fn raw_dir(path: &[u8], index: u64, out: &mut [u8]) -> i64 {
     call(

@@ -61,3 +61,14 @@ pub(super) fn call(i: usize, op: u64, cpu: u64, pid: u64) -> Result<u64, u64> {
     L3[cpu].store(l3 as u64, Release);
     Ok(va)
 }
+
+// Only queried inside the dynamic transaction. The active lease pins both pages.
+pub(super) fn level(i: usize, cpu: usize) -> Option<u64> {
+    if OWNER.get(cpu)?.load(Acquire) != DIR[i].pid.load(Acquire) || L3[cpu].load(Acquire) == 0 {
+        return None;
+    }
+    let pa = crate::secondary::base(cpu)?;
+    let word = |k: usize| unsafe { (&*(pa as *const A).add(k)).load(Acquire) };
+    let n = word(576).wrapping_sub(word(577));
+    Some(u64::from((1..=32).contains(&n)) | 2 * u64::from(word(512).wrapping_sub(word(513)) < 32))
+}
