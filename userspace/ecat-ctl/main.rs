@@ -49,6 +49,53 @@ fn run(arg: u64) -> Result<(), u64> {
     let mut ec = unsafe { Ethercat::open(core::str::from_utf8(&path).unwrap())? };
     let index = u16::from_le_bytes([lo, hi]);
     match op {
+        10..=12 => {
+            ec.start_cycle()?;
+            let initial = ec.snapshot()?;
+            if op == 12 {
+                write(b"OP: exiting client\n");
+                return Ok(());
+            }
+            if op == 11 {
+                tempori::dynamic::sleep_until(now() + 120_000_000);
+                if !matches!(ec.snapshot(), Err(17)) {
+                    return Err(17);
+                }
+                write(b"lease expired\n");
+                return status(&mut ec, 0);
+            }
+            let mut last = initial.sequence;
+            for _ in 0..50 {
+                ec.publish(&initial.output)?;
+                tempori::dynamic::sleep_until(now() + 10_000_000);
+                let snapshot = ec.snapshot()?;
+                if snapshot.sequence <= last
+                    || snapshot.wkc != [1, 1]
+                    || snapshot.output != initial.output
+                {
+                    return Err(5);
+                }
+                last = snapshot.sequence;
+            }
+            let final_image = ec.snapshot()?;
+            ec.stop_cycle()?;
+            write(b"OP bytes=");
+            dec(final_image.size as u16);
+            write(b" seq=");
+            hex(final_image.sequence, 8);
+            write(b" WKC=1/1 missed=");
+            hex(final_image.missed as u64, 8);
+            write(b" status=");
+            for i in [20, 24] {
+                hex(
+                    u32::from_le_bytes(final_image.input[i..i + 4].try_into().unwrap()) as u64,
+                    8,
+                );
+                write(b" ")
+            }
+            write(b"\n");
+            status(&mut ec, 0)?;
+        }
         1..=6 => {
             if (4..=6).contains(&op) {
                 let state = match op {

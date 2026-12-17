@@ -33,3 +33,32 @@ Only trusted clients: SDO writes can change equipment configuration.
 No cyclic outputs. PDO sizes from CoE/SII or exact fixed layout metadata.
 TGZD 0666:0009 rev A: PRE-OP and SAFE-OP verified with fixed 1721/1b21
 and SM2/3 lengths 44/44, identity SDO matched SII, returned to INIT.
+
+## Cyclic bench extension (supersedes the v2 OP restriction above)
+
+The only path to AL OP is a live session on a single TGZD matching the
+fixed identity and native assignments. No unowned state op command.
+Prepare with ecat-ctl state preop then ecat-ctl state safeop.
+ecat-ctl cycle runs a bounded test, cycle expire deliberately withholds
+publication, cycle detach exits without stopping. Check status and return
+to INIT after testing. No commands to enable a power stage.
+Use only on an isolated bench with independent hardware safety measures.
+A software timeout is not STO. Neither a stalled driver nor link loss can
+guarantee delivery of a stop command.
+
+Ethercat::start_cycle(), snapshot(), publish(&[u8;44]), stop_cycle().
+One registered client. The daemon owns timing; IPC snapshots include
+sequence, monotonic timestamp, missed count, both measured WKC, byte count,
+inputs and commanded outputs. Service time target 2 ms, publication lease
+50 ms. An active session excludes management and SDO traffic. SM2/3 are
+accessed physically (APRD/APWR); no FMMU, DC, generic motion or hard RT claim.
+The 44-byte documented layout allows only setpoint bytes; control and
+current fields remain zero. This Pi bench read back 32/32 after SAFE-OP
+despite 44/44 configuration. Only zero output is accepted on this variant,
+unused snapshot bytes are padded. Do not infer motion layout from length.
+See https://tgd-hw.github.io/tgmanGH/en/Manual/CZ/SW/COEFW/md/objects.html
+and https://tgd-hw.github.io/tgmanGH/en/Manual/CZ/SW/STDFW/md/packet.html
+
+Physical Pi 4: 251 cycles, WKC 1/1, missed 0 in one short test. Normal
+stop, lease expiry and client exit each verified back at AL=4 code=0.
+Final AL=1 code=0. SDO download packet tests only, not hardware writes.

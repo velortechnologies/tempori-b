@@ -25,6 +25,9 @@ impl TryFrom<u8> for BusState {
 }
 pub fn allowed(op: u8, a: u32, n: usize) -> bool {
     match op {
+        BEGIN | END => a == 0 && n == 1,
+        SNAPSHOT => a == 0 && n == 113,
+        PUBLISH => a == 0 && n == 44,
         7 => a == 0x01300000 && n == 2, // legacy read-only ecprobe
         SCAN => a == 0 && n == 2,
         STATUS => a < 255 && n == 6,
@@ -72,4 +75,51 @@ fn no_op_or_raw() {
     assert!(!allowed(SET, 4, 2));
     assert!(!allowed(DOWNLOAD, 0, 5));
     assert!(allowed(DOWNLOAD, 0, 4))
+}
+pub const BEGIN: u8 = 0x86;
+pub const SNAPSHOT: u8 = 0x87;
+pub const PUBLISH: u8 = 0x88;
+pub const END: u8 = 0x89;
+#[derive(Debug)]
+pub struct ProcessImage {
+    pub size: u8,
+    pub sequence: u64,
+    pub time_ns: u64,
+    pub missed: u32,
+    pub input: [u8; 44],
+    pub output: [u8; 44],
+    pub wkc: [u16; 2],
+}
+impl ProcessImage {
+    pub fn decode(b: &[u8; 113]) -> Result<Self, u64> {
+        if !matches!(b[112], 32 | 44) {
+            return Err(3);
+        }
+        Ok(ProcessImage {
+            size: b[112],
+            sequence: u64::from_le_bytes(b[..8].try_into().unwrap()),
+            time_ns: u64::from_le_bytes(b[8..16].try_into().unwrap()),
+            missed: u32::from_le_bytes(b[16..20].try_into().unwrap()),
+            wkc: [
+                u16::from_le_bytes([b[20], b[21]]),
+                u16::from_le_bytes([b[22], b[23]]),
+            ],
+            input: b[24..68].try_into().unwrap(),
+            output: b[68..112].try_into().unwrap(),
+        })
+    }
+}
+#[test]
+#[cfg(test)]
+fn snapshot_bounds() {
+    let mut b = [0; 113];
+    b[111] = 55;
+    for n in [32, 44] {
+        b[112] = n;
+        let img = ProcessImage::decode(&b).unwrap();
+        assert_eq!(img.size, n);
+        assert_eq!(img.output[43], 55)
+    }
+    b[112] = 45;
+    assert!(ProcessImage::decode(&b).is_err())
 }

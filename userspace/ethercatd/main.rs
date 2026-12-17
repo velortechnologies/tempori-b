@@ -13,6 +13,7 @@ use tempori::{
     shm::{Access::ReadWrite, create},
 };
 mod coe;
+mod cycle;
 mod fixed;
 mod master;
 fn run(arg: u64) -> Result<(), u64> {
@@ -29,15 +30,7 @@ fn run(arg: u64) -> Result<(), u64> {
         let h = create(1)?;
         let page = h.map(ReadWrite)?;
         if h.send_to(peer, ReadWrite).is_ok() {
-            while let Ok(word) = recv(peer, u64::MAX) {
-                let reply = master
-                    .call(page, word)
-                    .map(u64::from)
-                    .unwrap_or_else(|e| e << 32);
-                if send(peer, reply).is_err() {
-                    break;
-                }
-            }
+            master.session(peer, page);
         }
         h.close()?;
     }

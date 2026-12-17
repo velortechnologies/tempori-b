@@ -48,6 +48,20 @@ mod client {
                 live: true,
             })
         }
+        pub fn start_cycle(&mut self) -> Result<(), u64> {
+            self.exchange(BEGIN, 0, &mut [0]).map(|_| ())
+        }
+        pub fn stop_cycle(&mut self) -> Result<(), u64> {
+            self.exchange(END, 0, &mut [0]).map(|_| ())
+        }
+        pub fn publish(&mut self, output: &[u8; 44]) -> Result<(), u64> {
+            self.exchange(PUBLISH, 0, &mut output.clone()).map(|_| ())
+        }
+        pub fn snapshot(&mut self) -> Result<ProcessImage, u64> {
+            let mut b = [0; 113];
+            self.exchange(SNAPSHOT, 0, &mut b)?;
+            ProcessImage::decode(&b)
+        }
         pub fn scan(&mut self) -> Result<u16, u64> {
             let mut b = [0; 2];
             self.exchange(SCAN, 0, &mut b)

@@ -1,4 +1,4 @@
-pub const HELP:&[u8]=b"ecat-ctl [-i N] scan | list | state [init|preop|safeop] | status POS | sdo-read POS IDX SUB | sdo-write POS IDX SUB HEXBYTES\r\n";
+pub const HELP:&[u8]=b"ecat-ctl [-i N] scan | list | state [init|preop|safeop] | status POS | sdo-read POS IDX SUB | sdo-write POS IDX SUB HEXBYTES | cycle [expire|detach]\r\n";
 fn num(b: &[u8]) -> Option<u16> {
     let s = core::str::from_utf8(b).ok()?;
     if let Some(h) = s.strip_prefix("0x") {
@@ -22,6 +22,12 @@ pub fn parse(line: &[u8]) -> Option<[u8; 12]> {
         cmd = words.next()?
     }
     b[1] = match cmd {
+        b"cycle" => match words.next() {
+            None => 10,
+            Some(b"expire") => 11,
+            Some(b"detach") => 12,
+            _ => return None,
+        },
         b"scan" => 1,
         b"list" => 2,
         b"state" => match words.next() {
@@ -36,14 +42,14 @@ pub fn parse(line: &[u8]) -> Option<[u8; 12]> {
         b"sdo-write" => 9,
         _ => return None,
     };
-    if b[1] >= 7 {
+    if (7..=9).contains(&b[1]) {
         let p = num(words.next()?)?;
         if p >= 255 {
             return None;
         }
         b[2] = p as u8
     }
-    if b[1] >= 8 {
+    if (8..=9).contains(&b[1]) {
         b[3..5].copy_from_slice(&num(words.next()?)?.to_le_bytes());
         b[5] = u8::try_from(num(words.next()?)?).ok()?;
         if b[1] == 9 {

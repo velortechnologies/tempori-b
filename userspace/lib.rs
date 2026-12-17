@@ -39,3 +39,7 @@ mod ec_cli;
 #[cfg(test)]
 #[path="ethercatd/fixed.rs"]
 mod fixed;
+
+#[cfg(test)]
+#[path="ethercatd/cycle.rs"]
+mod cycle;

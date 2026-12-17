@@ -261,10 +261,10 @@ impl Master {
             self.ctr[p as usize] = [0; 2];
             self.setup(p)?
         }
-        if target == BusState::SafeOp && raw != 2 {
+        if target == BusState::SafeOp && !matches!(raw, 2 | 8) {
             return Err(13);
         }
-        if target == BusState::SafeOp {
+        if target == BusState::SafeOp && raw == 2 {
             self.prepare_safe(p)?
         }
         let mut ctl = [target as u8 | if raw & 16 != 0 { 16 } else { 0 }, 0];
@@ -326,7 +326,7 @@ impl Master {
         }
         result
     }
-    pub fn call(&mut self, page: *mut u8, word: u64) -> R<u16> {
+    pub fn call(&mut self, page: *mut u8, word: u64, c: &mut Cycle) -> R<u16> {
         let op = word as u8;
         let a = (word >> 8) as u32;
         let p = a as u8;
@@ -335,10 +335,35 @@ impl Master {
             return Err(8);
         }
         self.end = now() + 1_500_000_000;
-        let mut buf = [0; 24];
+        let mut buf = [0; 113];
         let b = &mut buf[..n];
         let mut wc = 1;
+        if c.active && !matches!(op, SNAPSHOT | PUBLISH | END) {
+            return Err(2);
+        }
         match op {
+            BEGIN => self.begin(c)?,
+            END if c.active => self.stop_cycle(c)?,
+            SNAPSHOT if c.active => {
+                b[..8].copy_from_slice(&c.seq.to_le_bytes());
+                b[8..16].copy_from_slice(&c.last.to_le_bytes());
+                b[16..20].copy_from_slice(&c.missed.to_le_bytes());
+                b[20..22].copy_from_slice(&c.wkc[0].to_le_bytes());
+                b[22..24].copy_from_slice(&c.wkc[1].to_le_bytes());
+                b[112] = c.size as u8;
+                b[24..68].copy_from_slice(&c.input.0);
+                b[68..112].copy_from_slice(&c.output.0);
+            }
+            PUBLISH if c.active => {
+                core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+                unsafe { core::ptr::copy_nonoverlapping(page, b.as_mut_ptr(), 44) }
+                if !cycle::matches_size(b, c.size) || now() >= c.expires {
+                    return Err(8);
+                }
+                c.output.0.copy_from_slice(b);
+                c.expires = now() + LEASE;
+            }
+            SNAPSHOT | PUBLISH | END => return Err(17),
             SCAN | 7 => wc = self.wire(7, 0, 0x130, b)?,
             STATUS => self.read(p, 0x130, b)?,
             INFO => self.info(p, b)?,
@@ -369,5 +394,175 @@ impl Master {
         unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), page.add(2048), n) }
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
         Ok(wc)
+    }
+}
+use cycle::{Cycle, LEASE, PERIOD};
+impl Master {
+    fn tick(&mut self, c: &mut Cycle) -> R<()> {
+        let t = now();
+        if t >= c.expires {
+            return Err(17);
+        }
+        self.end = t + 5_000_000;
+        c.input.0.fill(0);
+        c.wkc[0] = self.wire(1, 0, c.tx, &mut c.input.0[..c.size])?;
+        if c.wkc[0] != 1 {
+            return Err(5);
+        }
+        if cycle::powered(&c.input.0) {
+            return Err(18);
+        }
+        if self.word(0, 0x130)? != 8 {
+            return Err(19);
+        }
+        let mut out = c.output.0;
+        c.wkc[1] = self.wire(2, 0, c.rx, &mut out[..c.size])?;
+        if c.wkc[1] != 1 {
+            return Err(5);
+        }
+        c.seq += 1;
+        c.last = now();
+        c.next += PERIOD;
+        if c.next <= c.last {
+            c.missed += 1;
+            c.next = c.last + PERIOD
+        }
+        Ok(())
+    }
+    pub fn stop_cycle(&mut self, c: &mut Cycle) -> R<()> {
+        c.active = false;
+        c.output.0.fill(0);
+        self.end = now() + 20_000_000;
+        let zero = self.write(0, c.rx, &mut [0; 44][..c.size]);
+        let res = self.transition(0, BusState::SafeOp);
+        if res.is_err() {
+            self.end = now() + 20_000_000;
+            let _ = self.transition(0, BusState::Init);
+            tempori::write(b"ec: SAFE-OP unconfirmed, requested INIT\n");
+        }
+        res.and(zero)
+    }
+    fn begin(&mut self, c: &mut Cycle) -> R<()> {
+        if c.active
+            || self.wire(7, 0, 0x130, &mut [0; 2])? != 1
+            || self.word(0, 0x130)? != 4
+            || self.fixed_sizes(0).map_err(|e| 0x20000 | e)? != Some([44, 44])
+        {
+            return Err(13);
+        }
+        let mut sm = [0; 16];
+        self.read(0, 0x810, &mut sm)?;
+        tempori::write(b"SM2/3 ");
+        for &v in &sm {
+            let h = b"0123456789abcdef";
+            tempori::write(&[h[(v >> 4) as usize], h[(v & 15) as usize]])
+        }
+        tempori::write(b"\n");
+        let rx = u(&sm);
+        let tx = u(&sm[8..]);
+        let size = u(&sm[2..]) as usize;
+        let mut check = [0; 32];
+        self.read(0, 0x800, &mut check)?;
+        for i in [0, 1, 2, 3, 4, 6, 8, 9, 10, 11, 12, 14] {
+            if sm[i] != check[i + 16] {
+                return Err(11);
+            }
+        }
+        for i in [0, 8] {
+            let a = u(&check[i..]) as u32;
+            let end = a + u(&check[i + 2..]) as u32;
+            for r in [rx as u32, tx as u32] {
+                if a < r + 3 * size as u32 && end > r {
+                    return Err(11);
+                }
+            }
+        }
+        if !matches!(size, 32 | 44)
+            || u(&sm[10..]) as usize != size
+            || rx < 4096
+            || tx < 4096
+            || rx.abs_diff(tx) < 132
+            || rx.max(tx) > 65404
+            || sm[4] & 15 != 4
+            || sm[12] & 15 != 0
+            || sm[6] & 1 == 0
+            || sm[14] & 1 == 0
+        {
+            return Err(11);
+        }
+        *c = Cycle {
+            size,
+            rx,
+            tx,
+            ..Cycle::default()
+        };
+        self.read(0, tx, &mut c.input.0[..size])?;
+        if cycle::powered(&c.input.0) {
+            return Err(18);
+        }
+        if size == 44 {
+            c.output.0[..8].copy_from_slice(&c.input.0[..8]);
+            c.output.0[16..24].copy_from_slice(&c.input.0[8..16]);
+        }
+        let result = (|| -> R<()> {
+            self.end = now() + 150_000_000;
+            let mut out = c.output.0;
+            self.write(0, rx, &mut out[..size])?;
+            self.write(0, 0x120, &mut [8, 0])?;
+            loop {
+                let al = self.word(0, 0x130)?;
+                if al == 8 {
+                    break;
+                }
+                if al != 4 {
+                    return Err(0x10000 | self.word(0, 0x134)? as u64);
+                }
+                self.read(0, tx, &mut c.input.0[..size])?;
+                if cycle::powered(&c.input.0) {
+                    return Err(18);
+                }
+                self.write(0, rx, &mut c.output.0.clone()[..size])?;
+                sleep_until(now() + 500_000)
+            }
+            c.next = now();
+            c.expires = c.next + LEASE;
+            self.tick(c)?;
+            c.active = true;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = self.stop_cycle(c);
+        }
+        result
+    }
+    pub fn session(&mut self, peer: u64, page: *mut u8) {
+        let mut c = Cycle::default();
+        loop {
+            if c.active && now() >= c.next {
+                if let Err(e) = self.tick(&mut c) {
+                    tempori::write(if e == 17 {
+                        b"ec: lease expired\n"
+                    } else {
+                        b"ec: cyclic bus fault\n"
+                    });
+                    let _ = self.stop_cycle(&mut c);
+                }
+            }
+            let word = match recv(peer, if c.active { c.next } else { u64::MAX }) {
+                Ok(v) => v,
+                Err(6) if c.active => continue,
+                _ => break,
+            };
+            let reply = self
+                .call(page, word, &mut c)
+                .map(u64::from)
+                .unwrap_or_else(|e| e << 32);
+            if send(peer, reply).is_err() {
+                break;
+            }
+        }
+        if c.active {
+            let _ = self.stop_cycle(&mut c);
+        }
     }
 }
