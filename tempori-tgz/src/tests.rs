@@ -163,3 +163,144 @@ fn csp_position_profile() {
         assert!(csp_position_image(id, maps, sm, 0).is_none());
     }
 }
+
+#[test]
+fn motion_rejects_and_latches() {
+    use motion::*;
+    let limits = Limits {
+        period_ns: 500000,
+        step: 8,
+        tracking: 16,
+        travel: 256,
+        transitions: 6,
+    };
+    for (fault, sw, other, goal, wkc, age) in [
+        (Fault::Drive, 0x1237u16, 0u16, 0, [3, 0], 0),
+        (Fault::Axis2, 64, 39, 0, [3, 0], 0),
+        (Fault::Timing, 64, 0, 0, [3, 0], 500000),
+        (Fault::Counter, 64, 0, 0, [2, 0], 0),
+        (Fault::Range, 64, 0, i32::MIN, [3, 0], 0),
+    ] {
+        let mut axis = Axis::new(ID, CSP, [40; 2], limits).unwrap();
+        let mut b = [0; 40];
+        b[12..14].copy_from_slice(&sw.to_le_bytes());
+        b[32..34].copy_from_slice(&other.to_le_bytes());
+        let sample = || Sample {
+            seq: 1,
+            stamp: 0,
+            now: age,
+            wkc,
+            input: &b,
+        };
+        assert_eq!(axis.update(sample(), goal, false), Err(fault));
+        assert_eq!(axis.update(sample(), goal, false), Err(Fault::Latched));
+    }
+}
+#[test]
+fn frozen_encoder() {
+    use motion::*;
+    let mut axis = Axis::new(
+        ID,
+        CSP,
+        [40; 2],
+        Limits {
+            period_ns: 500000,
+            step: 8,
+            tracking: 16,
+            travel: 256,
+            transitions: 6,
+        },
+    )
+    .unwrap();
+    for (i, sw) in [64, 33, 35, 39, 39, 39, 39].into_iter().enumerate() {
+        let mut input = [0; 40];
+        input[12] = sw;
+        let seq = i as u64 + 1;
+        let stamp = seq * 500000;
+        let res = axis.update(
+            Sample {
+                seq,
+                stamp,
+                now: stamp,
+                wkc: [3, 0],
+                input: &input,
+            },
+            128,
+            false,
+        );
+        if i == 6 {
+            assert_eq!(res, Err(Fault::Tracking))
+        } else {
+            res.unwrap();
+        }
+    }
+}
+
+#[test]
+fn port_errors_do_not_retry() {
+    use motion::*;
+    struct TestPort {
+        op: bool,
+        puts: u32,
+        stops: u32,
+    }
+    impl Port for TestPort {
+        fn snapshot(&mut self) -> Result<Snapshot, u64> {
+            let mut input = [0; 40];
+            input[12] = 64;
+            Ok(Snapshot {
+                seq: 1,
+                stamp: 1,
+                now: 2,
+                operational: self.op,
+                wkc: [3, 0],
+                expected: [3, 0],
+                input,
+            })
+        }
+        fn publish(&mut self, _: u64, _: u64, _: &[u8; 40]) -> Result<(), u64> {
+            self.puts += 1;
+            Err(30)
+        }
+        fn stop(&mut self) -> Result<(), u64> {
+            self.stops += 1;
+            Err(29)
+        }
+    }
+    for op in [false, true] {
+        let mut p = TestPort {
+            op,
+            puts: 0,
+            stops: 0,
+        };
+        let mut a = Axis::new(
+            ID,
+            CSP,
+            [40; 2],
+            Limits {
+                period_ns: 500000,
+                step: 8,
+                tracking: 16,
+                travel: 256,
+                transitions: 6,
+            },
+        )
+        .unwrap();
+        let failure = a.exchange(&mut p, 0, false).unwrap_err();
+        assert_eq!(
+            failure.cause,
+            if op {
+                Cause::Device(30)
+            } else {
+                Cause::InvalidBus
+            }
+        );
+        assert_eq!(failure.stop_error, Some(29));
+        assert_eq!(p.stops, 1);
+        assert_eq!(
+            a.exchange(&mut p, 0, false).unwrap_err().cause,
+            Cause::Axis(Fault::Latched)
+        );
+        assert_eq!(p.puts, op as u32);
+    }
+}

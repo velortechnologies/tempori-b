@@ -42,6 +42,23 @@ impl Ethercat {
         self.exchange(CHAIN_PUT, 0, &mut b[..output.len()])
             .map(|_| ())
     }
+    /// Commit once, before the next tick, for this exact input snapshot.
+    pub fn chain_publish_for(&mut self, status: &ChainStatus, output: &[u8]) -> Result<(), u64> {
+        if !status.active
+            || status.error != 0
+            || status.outputs as usize != output.len()
+            || output.is_empty()
+            || output.len() > IMAGE
+        {
+            return Err(8);
+        }
+        let mut b = [0; IMAGE + 16];
+        b[..8].copy_from_slice(&status.seq.to_le_bytes());
+        b[8..16].copy_from_slice(&status.timestamp_ns.to_le_bytes());
+        b[16..16 + output.len()].copy_from_slice(output);
+        self.exchange(CHAIN_PUT_FOR, 0, &mut b[..16 + output.len()])
+            .map(|_| ())
+    }
     pub fn stop_chain(&mut self) -> Result<(), u64> {
         self.exchange(CHAIN_STOP, 0, &mut [0]).map(|_| ())
     }

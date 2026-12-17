@@ -18,6 +18,7 @@ pub struct Chain {
     pub active: bool,
     pub next: u64,
     pub expires: u64,
+    committed: Option<u64>,
     seq: u64,
     stamp: u64,
     error: u64,
@@ -44,6 +45,7 @@ impl Chain {
             active: false,
             next: 0,
             expires: 0,
+            committed: None,
             seq: 0,
             stamp: 0,
             error: 0,
@@ -348,6 +350,9 @@ impl Master {
         if t >= self.end {
             return Err(27);
         }
+        if c.committed.is_some_and(|seq| seq != c.seq) {
+            return Err(30);
+        }
         c.measured = [0; 2];
         if self.wire(7, 0, 0x130, &mut [0; 2])? as usize != c.count {
             return Err(20);
@@ -455,7 +460,27 @@ impl Master {
                 }
             }
             CHAIN_DIAG => c.status(b),
+            CHAIN_PUT_FOR if c.active && c.outputs > 0 && b.len() == 16 + c.outputs => {
+                let t = now();
+                if t >= c.expires
+                    || t >= c.next
+                    || c.committed == Some(c.seq)
+                    || b[..8] != c.seq.to_le_bytes()
+                    || b[8..16] != c.stamp.to_le_bytes()
+                {
+                    return Err(30);
+                }
+                if !c.operational && b[16..].iter().any(|&v| v != 0) {
+                    return Err(8);
+                }
+                c.pending[..c.outputs].copy_from_slice(&b[16..]);
+                c.committed = Some(c.seq);
+                c.expires = t + LEASE_NS;
+            }
             CHAIN_PUT if c.active && c.outputs == b.len() => {
+                if c.committed.is_some() {
+                    return Err(30);
+                }
                 let t = now();
                 if t >= c.expires {
                     return Err(17);

@@ -7,11 +7,26 @@ name = "kernel"
 version = "0.1.0"
 
 [[package]]
+name = "motor-demo"
+version = "0.1.0"
+dependencies = [
+ "tempori",
+ "tempori-tgz",
+]
+
+[[package]]
 name = "tempori"
 version = "0.1.0"
+dependencies = [
+ "tempori-cia402",
+]
 
 [[package]]
 name = "tempori-bare-sdk"
+version = "0.1.0"
+
+[[package]]
+name = "tempori-cia402"
 version = "0.1.0"
 
 [[package]]
@@ -19,4 +34,5 @@ name = "tempori-tgz"
 version = "0.1.0"
 dependencies = [
  "tempori",
+ "tempori-cia402",
 ]

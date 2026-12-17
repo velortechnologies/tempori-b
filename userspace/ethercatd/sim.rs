@@ -41,6 +41,7 @@ struct Bus {
     mbx: u8,
     abort: bool,
     corrupt: bool,
+    tgzd: bool,
     qualified: bool,
 }
 fn identity(i: usize) -> Expected {
@@ -117,6 +118,8 @@ impl Bus {
                 let value: u32 = match (idx, sub) {
                     (0x1c12, 0) => (e.outputs != 0) as u32,
                     (0x1c13, 0) => 1,
+                    (0x1c12, 1) if self.tgzd => 0x1701,
+                    (0x1c13, 1) if self.tgzd => 0x1b01,
                     (0x1c12, 1) => 0x1600,
                     (0x1c13, 1) => 0x1a00,
                     (0x1600 | 0x1a00, 0) => 1,
@@ -193,7 +196,11 @@ impl Bus {
                     match r {
                         0x120 => node[0x130] = d[0],
                         0x502 => {
-                            let e = identity(i);
+                            let e = if self.tgzd {
+                                bench_identity()
+                            } else {
+                                identity(i)
+                            };
                             let val = match u(&d[2..]) {
                                 a @ (8 | 10 | 12 | 14) => {
                                     e.identity[((a - 8) / 2) as usize].to_le_bytes()
@@ -231,12 +238,30 @@ impl Bus {
                         if m[11] == 1 {
                             assert_eq!(u(&m[8..]), 0x1300);
                             assert_ne!(cmd, 11);
-                            d[a..a + len].fill((j + 1) as u8);
+                            if self.tgzd {
+                                d[a..a + len].copy_from_slice(&node[0x1300..0x1300 + len]);
+                            } else {
+                                d[a..a + len].fill((j + 1) as u8);
+                            }
                             wc += 1
                         } else {
                             assert_eq!(u(&m[8..]), 0x1200);
                             assert_ne!(cmd, 10);
                             node[0x1200..0x1200 + len].copy_from_slice(&d[a..a + len]);
+                            // Synthetic servo consumes only the mapped wire bytes.
+                            if self.tgzd && node[0x130] == 8 {
+                                let cw = u(&node[0x120c..]);
+                                node[0x130c] = match (node[0x130c], cw) {
+                                    (_, 0) => 64,
+                                    (64 | 33, 6) => 33,
+                                    (33 | 35, 7) => 35,
+                                    (35 | 39, 15) => 39,
+                                    _ => 8,
+                                };
+                                if node[0x130c] == 39 {
+                                    node.copy_within(0x1200..0x1204, 0x1300);
+                                }
+                            }
                             wc += if cmd == 12 { 2 } else { 1 }
                         }
                     }
@@ -642,4 +667,83 @@ fn tgzd_csp_bench_start_and_sample_age() {
     let first = s.timed_sample(0, 1, &b, 772712, (999, 1000), 500).unwrap();
     assert_eq!(first[..4], b[..4]);
     assert!(s.timed_sample(1, 1, &b, 772712, (999, 1500), 500).is_none());
+}
+
+fn bench_identity() -> Expected {
+    Expected {
+        identity: [0x666, 9, 10, 0],
+        inputs: 40,
+        outputs: 40,
+        lrw: true,
+    }
+}
+#[test]
+fn tgzd_chain_to_csp() {
+    use fixed::motion::*;
+    let (mut m, mut c, mut cfg) = setup(1);
+    bench_identity().encode((&mut cfg[8..8 + RECORD]).try_into().unwrap());
+    let pos = 772832i32;
+    with(|s| {
+        s.qualified = true;
+        s.tgzd = true;
+        s.nodes[0][0x1300..0x1304].copy_from_slice(&pos.to_le_bytes());
+        s.nodes[0][0x130c] = 64;
+    });
+    m.chain_call(&mut c, CHAIN_START, &mut cfg).unwrap();
+    let mut axis = Axis::new(
+        fixed::ID,
+        fixed::CSP,
+        [40; 2],
+        Limits {
+            period_ns: c.period,
+            step: 8,
+            tracking: 32,
+            travel: 256,
+            transitions: 6,
+        },
+    )
+    .unwrap();
+    let mut page = [0; HEADER + IMAGE];
+    for i in 1..=21 {
+        m.chain_call(&mut c, CHAIN_GET, &mut page).unwrap();
+        let s = ChainStatus::decode(page[..HEADER].try_into().unwrap());
+        assert_eq!(s.seq, i);
+        assert!(s.operational);
+        let out = axis
+            .update(
+                Sample {
+                    seq: i,
+                    stamp: s.timestamp_ns,
+                    now: now(),
+                    wkc: s.measured,
+                    input: &page[HEADER + 40..HEADER + 80],
+                },
+                772712,
+                i >= 20,
+            )
+            .unwrap();
+        assert_eq!(out[20..], [0; 20]);
+        let mut b = [0; 56];
+        b[..8].copy_from_slice(&s.seq.to_le_bytes());
+        b[8..16].copy_from_slice(&s.timestamp_ns.to_le_bytes());
+        b[16..].copy_from_slice(&out);
+        m.chain_call(&mut c, CHAIN_PUT_FOR, &mut b).unwrap();
+        let expiry = c.expires;
+        assert_eq!(m.chain_call(&mut c, CHAIN_PUT_FOR, &mut b), Err(30));
+        assert_eq!(m.chain_call(&mut c, CHAIN_PUT, &mut [0; 40]), Err(30));
+        sleep_until(c.next);
+        m.chain_tick(&mut c).unwrap();
+        with(|s| assert_eq!(s.nodes[0][0x1200..0x1228], out));
+        assert_eq!(m.chain_call(&mut c, CHAIN_PUT_FOR, &mut b), Err(30));
+        assert_eq!(expiry, c.expires);
+    }
+    assert_eq!(
+        i32::from_le_bytes(c.image[40..44].try_into().unwrap()),
+        772712
+    );
+    assert_eq!(axis.phase(), fixed::cia402::Phase::Stopped);
+    sleep_until(c.next);
+    assert_eq!(m.chain_tick(&mut c), Err(30));
+    m.chain_shutdown(&mut c, 30).unwrap();
+    assert!(c.safe);
 }

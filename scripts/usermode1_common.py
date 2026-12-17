@@ -32,8 +32,8 @@ def write_initrd_tar(path: str, init: bytes | None = None, bindir: Path | None =
             folder.mode = 0o755
             tf.addfile(folder)
         if bindir is not None:
-            for name in ("bsh", "ls", "env", "cat", "barectl"):
-                if name == "barectl" and not (bindir / name).exists():
+            for name in ("bsh", "ls", "env", "cat", "barectl", "motor-demo"):
+                if name in ("barectl", "motor-demo") and not (bindir / name).exists():
                     continue
                 program = (bindir / name).read_bytes()
                 item = tarfile.TarInfo("bin/" + name)

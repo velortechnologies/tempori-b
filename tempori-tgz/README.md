@@ -19,8 +19,11 @@ Capture before any changes on this bench: D-mode 7; 6060/6061 1/1,
 Do not infer a 2 ms period from the previous native exchange test.
 Only axis 1 is configured for CSP; the two 20-byte feedback records
 are decoded separately, with signed position and torque. Inputs require
-1701/1b01 and 40/40. The existing Native OP path refuses CSP. There is
-no drive enable, cyclic transmission, or flash save in this library.
-The separate encoder app uses the decoder only. No live CSP validation yet.
+1701/1b01 and 40/40. The existing Native OP path refuses CSP. The commissioning path does not enable the drive or save to flash.
+The separate encoder app uses the decoder only. Read-only feedback was compared with SDO on the bench. No live motion qualification.
 
 `csp_position_image` serializes the first position field for verified 40/40 CSP metadata. The other 36 bytes stay zero. It never submits a datagram.
+
+The separate motion module generates control words and bounded position
+targets. It is not automatically invoked. See docs/ethercat.md for the
+strict device contract and simulation-only validation boundary.

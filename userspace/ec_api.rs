@@ -29,6 +29,7 @@ pub fn allowed(op: u8, a: u32, n: usize) -> bool {
         CHAIN_START => a == 0 && n == CONFIG,
         CHAIN_GET => a == 0 && n == HEADER + IMAGE,
         CHAIN_DIAG => a == 0 && n == HEADER,
+        CHAIN_PUT_FOR => a == 0 && (17..=IMAGE + 16).contains(&n),
         CHAIN_PUT => a == 0 && (1..=IMAGE).contains(&n),
         CHAIN_STOP => a == 0 && n == 1,
         LONG_READ => a as u8 != 255 && n == SDO_LIMIT + 2,
@@ -153,6 +154,7 @@ pub const CHAIN_PUT: u8 = 0x92;
 pub const CHAIN_STOP: u8 = 0x93;
 pub const LONG_READ: u8 = 0x94;
 pub const LONG_WRITE: u8 = 0x95;
+pub const CHAIN_PUT_FOR: u8 = 0x97;
 pub const CHAIN_DIAG: u8 = 0x96;
 pub const NODES: usize = 16;
 pub const IMAGE: usize = 1486;
@@ -238,7 +240,14 @@ fn chain_sizes() {
         assert_eq!(allowed(LONG_READ, 0, n), n == SDO_LIMIT + 2);
         assert!(!allowed(LONG_READ, 255, n));
         assert!(!allowed(LONG_WRITE, 255, n));
-        for op in [CHAIN_START, CHAIN_GET, CHAIN_PUT, CHAIN_STOP, CHAIN_DIAG] {
+        for op in [
+            CHAIN_START,
+            CHAIN_GET,
+            CHAIN_PUT,
+            CHAIN_PUT_FOR,
+            CHAIN_STOP,
+            CHAIN_DIAG,
+        ] {
             assert!(!allowed(op, 1, n));
             if n > IMAGE + HEADER {
                 assert!(!allowed(op, 0, n))

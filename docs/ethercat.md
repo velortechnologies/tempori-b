@@ -145,3 +145,40 @@ Protocol references:
 https://github.com/OpenEtherCATsociety/SOEM/blob/master/src/ec_coe.c
 https://github.com/OpenEtherCATsociety/SOEM/blob/master/src/ec_dc.c
 https://infosys.beckhoff.com/content/1033/ej2564/1036979339.html
+
+## Sequence-bound output and CSP commissioning model
+
+`chain_publish_for(&snapshot, bytes)` uses CHAIN_PUT_FOR (0x97). The prefix is
+sequence and completion timestamp (two little-endian u64). Exactly one update
+is accepted per sample, before the next tick. First acceptance selects strict
+mode until shutdown. No unsequenced updates after that. Late/duplicate updates
+return 30 without extending the lease. A missed strict update faults the next
+tick before a repeated process image can be sent. This is not a guaranteed
+physical stop: a lost bus may leave the last output on a slave. Check the
+shutdown result, AL state and independent machine protections separately.
+
+`tempori-cia402` decodes status and tracks one bounded session, without automatic
+reset/re-arm. `tempori-tgz::motion` is a single-station, single-LRW (WKC 3)
+TGZD CSP controller for simulated development. Only axis 1; axis 2 outputs
+are zero. Axis::exchange requires an existing qualified operational session,
+fresh samples, verified metadata, and limits in encoder counts. The caller
+owns scheduling, device/profile validation, and final chain shutdown. Failure
+latches and reports both controller fault and attempted transport shutdown.
+The step limiter is not a trajectory planner. There is no physical safety claim.
+
+`motor-demo` is offline, has no bus access and accepts no live enable command.
+In the Pi devfs RAMFS or with TEMPORI_MOTOR_SIM=1 ./run smp=3 user=bsh:
+
+    motor-demo status 0x1237
+    motor-demo sim 772832 772712
+
+Host: cargo run --locked -p motor-demo -- sim 772832 772712
+ARM64: python3 scripts/motor-smoke.py
+Frame simulator: cargo test --locked -p tempori --lib tgzd_chain_to_csp
+
+The simulated station consumes mapped bytes, not real motor physics.
+Hardware chain OP remains unqualified. Existing legacy Native bench code
+and fixed-layout detection remain separate from this new controller.
+Before live commissioning: independent motion inhibit, verify actual
+drive state and watchdog behavior, qualify timing and fault response on
+the target, then local supervised commissioning. No automatic OP on boot.

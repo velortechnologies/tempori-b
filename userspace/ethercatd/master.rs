@@ -351,12 +351,17 @@ impl Master {
         if c.active && !matches!(op, SNAPSHOT | PUBLISH | END) {
             return Err(2);
         }
-        if chain.active && !matches!(op, CHAIN_GET | CHAIN_DIAG | CHAIN_PUT | CHAIN_STOP) {
+        if chain.active
+            && !matches!(
+                op,
+                CHAIN_GET | CHAIN_DIAG | CHAIN_PUT | CHAIN_PUT_FOR | CHAIN_STOP
+            )
+        {
             return Err(2);
         }
         match op {
-            CHAIN_START | CHAIN_GET | CHAIN_DIAG | CHAIN_PUT | CHAIN_STOP => {
-                if matches!(op, CHAIN_START | CHAIN_PUT) {
+            CHAIN_START | CHAIN_GET | CHAIN_DIAG | CHAIN_PUT | CHAIN_PUT_FOR | CHAIN_STOP => {
+                if matches!(op, CHAIN_START | CHAIN_PUT | CHAIN_PUT_FOR) {
                     core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
                     unsafe { core::ptr::copy_nonoverlapping(page, b.as_mut_ptr(), n) }
                 }

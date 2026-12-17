@@ -1,5 +1,5 @@
 #![no_std]
-//! Swissmek TGZD, revision 10. No OP or drive-enable operation.
+//! Swissmek TGZD, revision 10. No automatic bus startup or drive enable.
 pub const ID: [u32; 3] = [0x666, 9, 10];
 pub const CSP: [u32; 2] = [0x1701, 0x1b01];
 pub const NATIVE: [u32; 2] = [0x1721, 0x1b21];
@@ -219,3 +219,6 @@ pub fn csp_position_image(
     image[..4].copy_from_slice(&target.to_le_bytes());
     Some(image)
 }
+
+pub use tempori_cia402 as cia402;
+pub mod motion;
