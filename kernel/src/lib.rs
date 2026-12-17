@@ -47,13 +47,13 @@ pub fn pi_rt_measurement_boot(mode: BootMode) -> bool {
             | BootMode::TestHardRealtimeIpc
     )
 }
-#[cfg(board = "odroid_n2")]
+#[cfg(any(board = "odroid_n2", board = "rpi4"))]
 pub use bsp::{GICC_BASE, GICD_BASE, KERNEL_LINK_ADDR, PPI_ARCH_TIMER};
 #[cfg(board = "rpi5")]
 pub use bsp::{
     GICC_BASE, UART_FBRD_CLOCK48, UART_FBRD_CLOCK50, UART_IBRD_CLOCK48, UART_IBRD_CLOCK50,
 };
-#[cfg(not(board = "odroid_n2"))]
+#[cfg(not(any(board = "odroid_n2", board = "rpi4")))]
 pub use bsp::{
     GICD_BASE, GICR_BASE, GICR_SGI_OFFSET, KERNEL_LINK_ADDR, PL011_BASE, PPI_ARCH_TIMER, UART_FBRD,
     UART_IBRD,
@@ -81,7 +81,7 @@ static KERNEL_BOOT_MODE: AtomicU8 = AtomicU8::new(0);
 #[cfg(board = "qemu_virt")]
 pub static BOOT_ASM_EL2_GICV3_SRE_ENABLE: u64 = 1;
 #[unsafe(no_mangle)]
-#[cfg(any(board = "rpi5", board = "odroid_n2"))]
+#[cfg(any(board = "rpi4", board = "rpi5", board = "odroid_n2"))]
 pub static BOOT_ASM_EL2_GICV3_SRE_ENABLE: u64 = 0;
 
 /// Pi 5 early boot: clear `SCTLR_ELx.M|C` (MMU + D-cache off), `ic iallu(is)` + `isb`, `dsb sy` after
@@ -90,7 +90,7 @@ pub static BOOT_ASM_EL2_GICV3_SRE_ENABLE: u64 = 0;
 #[cfg(board = "qemu_virt")]
 pub static BOOT_ASM_DCACHE_OFF_FOR_MMIO: u64 = 0;
 #[unsafe(no_mangle)]
-#[cfg(any(board = "rpi5", board = "odroid_n2"))]
+#[cfg(any(board = "rpi4", board = "rpi5", board = "odroid_n2"))]
 pub static BOOT_ASM_DCACHE_OFF_FOR_MMIO: u64 = 1;
 
 /// RP1 `io_bank0` FUNCSEL for GPIO14/15 → UART before first PL011 byte (`boot.s`). QEMU: off.
@@ -99,7 +99,7 @@ pub static BOOT_ASM_DCACHE_OFF_FOR_MMIO: u64 = 1;
 pub static BOOT_ASM_RP1_GPIO_MUX_ENABLE: u64 = 0;
 #[unsafe(no_mangle)]
 /// Firmware + `enable_uart=1` leave pins correct; probe skipped this mux (`pi-c` silence suspect).
-#[cfg(any(board = "rpi5", board = "odroid_n2"))]
+#[cfg(any(board = "rpi4", board = "rpi5", board = "odroid_n2"))]
 pub static BOOT_ASM_RP1_GPIO_MUX_ENABLE: u64 = 0;
 
 #[inline]

@@ -1,4 +1,4 @@
-//! PL011 console on QEMU `virt`.
+//! PL011 console on QEMU virt and BCM2711.
 
 use super::{PL011_BASE, UART_FBRD, UART_IBRD};
 use crate::bsp::pl011;
@@ -9,6 +9,15 @@ fn pl011_base() -> u64 {
 
 /// Early UART init before the normal boot path (`kernel_rust_entry`).
 pub fn boot_init(_dtb: *const u8) {
+    #[cfg(board = "rpi4")]
+    {
+        // GPFSEL1: GPIO14 and 15 = ALT0 (TXD0 and RXD0).
+        let reg = 0xfe20_0004;
+        crate::mmio::write32(
+            reg,
+            (crate::mmio::read32(reg) & !(0x3f << 12)) | (0x24 << 12),
+        );
+    }
     init();
 }
 

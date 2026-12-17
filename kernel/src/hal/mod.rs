@@ -2,7 +2,7 @@
 //!
 //! `build.rs` sets exactly one `cfg(board = "...")` from `RTOS_BOARD` (default `qemu-virt`).
 
-#[cfg(any(board = "qemu_virt", board = "rpi5"))]
+#[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi5"))]
 mod pl011;
 
 #[cfg(board = "qemu_virt")]
@@ -53,3 +53,8 @@ pub fn sched_resolved_ttbr0(override_root: u64) -> u64 {
 pub mod odroid_n2;
 #[cfg(board = "odroid_n2")]
 pub use odroid_n2::*;
+
+#[cfg(board = "rpi4")]
+pub mod rpi4;
+#[cfg(board = "rpi4")]
+pub use rpi4::*;

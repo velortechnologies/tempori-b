@@ -598,7 +598,7 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
 
         #[cfg(not(board = "qemu_virt"))]
         kernel::bsp::gic::init();
-        #[cfg(board = "rpi5")]
+        #[cfg(any(board = "rpi4", board = "rpi5"))]
         kernel::bsp::gic::report_bringup_snapshot();
         unsafe { sched::init(boot_mode) };
         #[cfg(all(board = "odroid_n2", feature = "smp"))]

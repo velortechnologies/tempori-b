@@ -40,7 +40,9 @@ fn target_cpu_from_rustflags() -> String {
 }
 
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(board, values(\"qemu_virt\", \"rpi5\", \"odroid_n2\"))");
+    println!(
+        "cargo::rustc-check-cfg=cfg(board, values(\"qemu_virt\", \"rpi4\", \"rpi5\", \"odroid_n2\"))"
+    );
 
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target = std::env::var("TARGET").expect("TARGET must be set by Cargo");
@@ -51,9 +53,12 @@ fn main() {
     let board_raw = std::env::var("RTOS_BOARD").unwrap_or_else(|_| "qemu-virt".into());
     let (board_cfg, linker_name) = match board_raw.as_str() {
         "odroid-n2" => ("odroid_n2", "linker-odroid.ld"),
+        "rpi4" => ("rpi4", "linker-rpi5.ld"),
         "rpi5" => ("rpi5", "linker-rpi5.ld"),
         "qemu-virt" => ("qemu_virt", "linker.ld"),
-        _ => panic!("unsupported RTOS_BOARD={board_raw}; expected qemu-virt, rpi5 or odroid-n2"),
+        _ => panic!(
+            "unsupported RTOS_BOARD={board_raw}; expected qemu-virt, rpi4, rpi5 or odroid-n2"
+        ),
     };
     println!("cargo:rustc-cfg=board=\"{board_cfg}\"");
     println!("cargo:rustc-env=RTOS_BOARD={board_raw}");
