@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Build Tempori-B for ``RTOS_BOARD=rpi-zero2w`` and boot under QEMU ``raspi3ap``.
+
+Produces ``target/zero2w-kernel.img`` (raw AArch64 image at 0x80000) and runs:
+
+    qemu-system-aarch64 -M raspi3ap -nographic -kernel target/zero2w-kernel.img
+
+Env:
+  NO_BUILD=1 — skip cargo
+  RTOS_KERNEL_RELEASE=1 — release profile
+  QEMU_AARCH64 — qemu binary
+  ZERO2W_TIMEOUT — seconds for ``probe`` (default 8); ``run`` is interactive
+
+Subcommands:
+  build  — cargo + objcopy only
+  probe  — build, boot, require stage0 banner + Board: rpi-zero2w + CurrentEL=1
+  run    — interactive QEMU (default)
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from qemu_common import find_qemu, repo_root
+
+BOARD = "rpi-zero2w"
+MACHINE = "raspi3ap"
+IMG_NAME = "zero2w-kernel.img"
+
+
+def find_objcopy() -> str:
+    env = os.environ.get("OBJCOPY")
+    if env and shutil.which(env):
+        return env
+    sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+    for p in Path(sysroot).joinpath("lib/rustlib").rglob("llvm-objcopy"):
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    for name in ("rust-objcopy", "llvm-objcopy", "aarch64-linux-gnu-objcopy"):
+        found = shutil.which(name)
+        if found:
+            return found
+    raise SystemExit("qemu-zero2w-boot: no objcopy (set OBJCOPY=… or install llvm-tools)")
+
+
+def elf_path(root: Path, *, release: bool) -> Path:
+    profile = "release" if release else "debug"
+    return root / f"target/aarch64-unknown-none-softfloat/{profile}/kernel"
+
+
+def img_path(root: Path) -> Path:
+    return root / "target" / IMG_NAME
+
+
+def build(root: Path) -> Path:
+    release = os.environ.get("RTOS_KERNEL_RELEASE") == "1"
+    if os.environ.get("NO_BUILD") != "1":
+        cmd = [
+            "cargo",
+            "build",
+            "-p",
+            "kernel",
+            "--target",
+            "aarch64-unknown-none-softfloat",
+        ]
+        if release:
+            cmd.append("--release")
+        env = dict(os.environ, RTOS_BOARD=BOARD)
+        subprocess.run(cmd, cwd=root, check=True, env=env)
+
+    elf = elf_path(root, release=release)
+    if not elf.is_file():
+        raise SystemExit(f"qemu-zero2w-boot: missing ELF {elf}")
+
+    out = img_path(root)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    objcopy = find_objcopy()
+    subprocess.run(
+        [objcopy, "--strip-all", "-O", "binary", str(elf), str(out)],
+        check=True,
+    )
+    print(f"image: {out} ({out.stat().st_size} bytes)", flush=True)
+    return out
+
+
+def qemu_cmd(img: Path) -> list[str]:
+    qemu = find_qemu()
+    if qemu is None:
+        raise SystemExit("qemu-zero2w-boot: QEMU missing; set QEMU_AARCH64")
+    return [qemu, "-M", MACHINE, "-nographic", "-kernel", str(img)]
+
+
+def cmd_probe(root: Path) -> int:
+    import select
+
+    img = build(root)
+    timeout = float(os.environ.get("ZERO2W_TIMEOUT", "8"))
+    cmd = qemu_cmd(img)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=root,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    assert proc.stdout is not None
+    fd = proc.stdout.fileno()
+    out = bytearray()
+    end = time.monotonic() + timeout
+    try:
+        while time.monotonic() < end:
+            if select.select([fd], [], [], 0.2)[0]:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                out.extend(chunk)
+            if (
+                b"Board: rpi-zero2w" in out
+                and b"CurrentEL=1" in out
+                and b"boot OK" in out
+                and b"0: ready" in out
+            ):
+                break
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+
+    text = out.decode(errors="replace")
+    need = (b"boot OK", b"Board: rpi-zero2w", b"CurrentEL=1", b"0: ready")
+    missing = [m.decode() for m in need if m not in out]
+    if missing:
+        raise SystemExit(
+            "qemu-zero2w-boot probe FAILED; missing "
+            + ", ".join(missing)
+            + "\n--- serial ---\n"
+            + text[-2500:]
+        )
+    if b"usermode-1: panic" in out:
+        raise SystemExit("qemu-zero2w-boot probe FAILED: usermode panic\n" + text[-2500:])
+    print("raspi3ap rpi-zero2w: boot OK + CurrentEL=1 + ready", flush=True)
+    return 0
+
+
+def cmd_run(root: Path) -> int:
+    img = build(root)
+    print(
+        "Tempori-B | QEMU raspi3ap (Zero 2 W) | exit: Ctrl+A then X",
+        flush=True,
+    )
+    return subprocess.run(qemu_cmd(img), cwd=root).returncode
+
+
+def main() -> int:
+    root = repo_root()
+    action = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if action in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    if action == "build":
+        build(root)
+        return 0
+    if action == "probe":
+        return cmd_probe(root)
+    if action == "run":
+        return cmd_run(root)
+    raise SystemExit(f"unknown action {action!r}; use build|probe|run")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

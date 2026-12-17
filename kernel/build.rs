@@ -41,7 +41,7 @@ fn target_cpu_from_rustflags() -> String {
 
 fn main() {
     println!(
-        "cargo::rustc-check-cfg=cfg(board, values(\"qemu_virt\", \"rpi4\", \"rpi5\", \"odroid_n2\"))"
+        "cargo::rustc-check-cfg=cfg(board, values(\"qemu_virt\", \"rpi4\", \"rpi5\", \"odroid_n2\", \"rpi_zero2w\"))"
     );
 
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -55,9 +55,10 @@ fn main() {
         "odroid-n2" => ("odroid_n2", "linker-odroid.ld"),
         "rpi4" => ("rpi4", "linker-rpi5.ld"),
         "rpi5" => ("rpi5", "linker-rpi5.ld"),
+        "rpi-zero2w" => ("rpi_zero2w", "linker-rpi5.ld"),
         "qemu-virt" => ("qemu_virt", "linker.ld"),
         _ => panic!(
-            "unsupported RTOS_BOARD={board_raw}; expected qemu-virt, rpi4, rpi5 or odroid-n2"
+            "unsupported RTOS_BOARD={board_raw}; expected qemu-virt, rpi4, rpi5, rpi-zero2w or odroid-n2"
         ),
     };
     println!("cargo:rustc-cfg=board=\"{board_cfg}\"");

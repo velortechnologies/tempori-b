@@ -28,6 +28,8 @@ tithe is **small modules, explicit invariants, verified output** — not cargo-c
 - QEMU smoke (boot banner + `CurrentEL=1` + multiple `A`/`B` thread lines): `just test` or
   `python3 scripts/qemu-smoke.py`
 - Interactive boot (serial on stdio): `just boot-debug` / `just boot` (release), optional args → QEMU `-append` (e.g. `just boot-debug mode=test-timer`), or `python3 scripts/qemu-boot.py …`
+- USB host QEMU stand-ins: `just usb-image`, `just test-usb-qemu` (`raspi3ap` + DWC2), `just qemu-zero2w-usb` — see `docs/usb.md` / `docs/zero2w.md`.
+- Zero 2 W HAL (`RTOS_BOARD=rpi-zero2w`): `just test-zero2w` / `just boot-zero2w` → QEMU `raspi3ap` raw image (`docs/zero2w.md`).
 - Release boot: `just boot-release` (sets `RTOS_KERNEL_RELEASE=1` for `qemu-boot.py`)
 - Optional env: `QEMU_AARCH64` (path to QEMU), `QEMU_SMOKE_TIMEOUT` (seconds, default `12`),
   `STRICT_QEMU=1` (fail if QEMU is missing instead of skipping smoke).

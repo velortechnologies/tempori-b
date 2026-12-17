@@ -37,6 +37,12 @@ fn initrd_phys_range_ok(start: u64, end: u64) -> bool {
     {
         start >= 0x1000 && end <= 0x000f_ffff_ffff_f000u64
     }
+    #[cfg(board = "rpi_zero2w")]
+    {
+        // raspi3ap / Zero 2 W: 512 MiB from PA 0; no firmware initrd contract yet.
+        let hi = crate::bsp::RAM_BYTES;
+        start >= 0x1000 && end <= hi && end > start
+    }
 }
 
 /// Locate `/sbin/init` in a tar ramdisk and validate ELF (host unit tests).
@@ -54,6 +60,13 @@ pub unsafe fn probe_usermode1_from_dtb(dtb: *const u8, loaded: impl FnOnce(&[u8]
 
     let Some(blob) = (unsafe { dtb_as_slice(dtb) }) else {
         puts("usermode-1: FDT unreadable\n");
+        // QEMU `raspi3ap` / Zero 2 W `-kernel` does not hand off an FDT in x0.
+        #[cfg(board = "rpi_zero2w")]
+        {
+            puts("usermode-1: skipped (no FDT on this board path)\n");
+            return;
+        }
+        #[cfg(not(board = "rpi_zero2w"))]
         fail_line("usermode-1: panic (FDT)\n");
     };
 

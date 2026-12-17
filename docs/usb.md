@@ -1,0 +1,70 @@
+# USB host · QEMU profiles
+
+Tempori-B USB host work uses an EL0 `usbd` on the Driver SDK, with a shared
+**USB Host Controller API** and backends (`dwc2`, `xhci`). First applied class
+is Mass Storage (BOT + SCSI); class drivers later talk to `usbd` over IPC/SHM.
+Expose the block node via native **devfs** (`/bird/dev/…`) and useful state via
+**sysfs** (`/bird/sys/…`). See `docs/vfs.md`.
+
+## Smoke disk image
+
+```sh
+just usb-image
+# → target/usb-smoke.img  (8 MiB raw; known markers at LBA 0 and 1)
+```
+
+Markers are stable strings in `scripts/qemu_usb.py` (`TEMPORI-USB-SECTOR0` /
+`TEMPORI-USB-SECTOR1`). A passing BOT `READ(10)` of LBA 0 must match that prefix
+byte-for-byte.
+
+## Profile A — Zero 2 W stand-in (DWC2)
+
+Machine: `raspi3ap` (onboard `dwc2-usb`, fixed 512 MiB). Full notes:
+[`docs/zero2w.md`](zero2w.md).
+
+```sh
+just test-usb-qemu              # topology probe (paused)
+USB_HUB=1 just test-usb-qemu    # storage behind usb-hub
+just qemu-zero2w-usb            # interactive monitor
+```
+
+Helpers: `scripts/qemu-zero2w-usb.py`, `zero2w_usb_device_args` in `scripts/qemu_usb.py`.
+
+The Tempori kernel does not boot on this machine until a Zero / BCM283x HAL
+exists (no GIC on the real board; QEMU raspi3 uses the BCM interrupt model).
+
+## Profile B — Pi 4 / VL805 stand-in (xHCI)
+
+Machine: `virt,gic-version=3` with `-device qemu-xhci`. This is the path that
+matches today’s Tempori `./run` / GICv3 bring-up; VL805 quirks and BCM2711 PCIe
+are Pi 4 lab work (`docs/pi4.md`).
+
+Example (paused topology):
+
+```sh
+IMG=target/usb-smoke.img
+qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -m 256 \
+  -nographic -serial null -monitor stdio -S \
+  -device qemu-xhci,id=xhci \
+  -drive if=none,id=usbstick,format=raw,file=$IMG,readonly=on \
+  -device usb-hub,bus=xhci.0,port=1,id=usbhub0 \
+  -device usb-storage,bus=xhci.0,port=1.1,drive=usbstick,id=usbmsd0
+```
+
+Python helper: `virt_xhci_usb_device_args` in `scripts/qemu_usb.py`.
+Wire these into `scripts/qemu-boot.py` / `./run` once `usbd` is under test on
+`virt` (do not change the default boot path until the smoke recipe exists).
+
+## Env knobs
+
+| Env | Effect |
+|---|---|
+| `QEMU_AARCH64` | Path to `qemu-system-aarch64` |
+| `USB_IMAGE` | Override smoke raw image path |
+| `USB_HUB=1` | Insert `usb-hub` before `usb-storage` |
+| `USB_RW=1` | Attach the stick read-write (default readonly) |
+
+## Debug
+
+- DWC2 / raspi USB: QEMU monitor `info usb`, `info qtree`
+- xHCI: add `-trace "usb_xhci*"` on `virt` when driving the guest controller

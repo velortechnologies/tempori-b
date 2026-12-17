@@ -165,6 +165,27 @@ test-bare:
 test-drivers:
     python3 scripts/driver-smoke.py 3
 
+# Raw USB Mass Storage smoke image (known LBA 0/1 markers) → target/usb-smoke.img
+usb-image:
+    python3 scripts/qemu-zero2w-usb.py prepare
+
+# QEMU raspi3ap (Zero 2 W stand-in): onboard DWC2 + usb-storage topology probe (paused).
+# Env: USB_HUB=1, USB_IMAGE=…, USB_RW=1, QEMU_AARCH64 — see docs/zero2w.md and docs/usb.md.
+test-usb-qemu:
+    python3 scripts/qemu-zero2w-usb.py probe
+
+# Interactive QEMU monitor for the Zero 2 W USB stand-in (paused; no Tempori guest yet).
+qemu-zero2w-usb:
+    python3 scripts/qemu-zero2w-usb.py run
+
+# Build RTOS_BOARD=rpi-zero2w → target/zero2w-kernel.img and boot on QEMU raspi3ap.
+boot-zero2w:
+    python3 scripts/qemu-zero2w-boot.py run
+
+# Non-interactive: require stage0 banner + Board: rpi-zero2w + CurrentEL=1 on raspi3ap.
+test-zero2w:
+    python3 scripts/qemu-zero2w-boot.py probe
+
 test-net:
     cargo test --locked -p kernel --lib
     cargo test --locked -p tempori --lib

@@ -2,7 +2,12 @@
 //!
 //! `build.rs` sets exactly one `cfg(board = "...")` from `RTOS_BOARD` (default `qemu-virt`).
 
-#[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi5"))]
+#[cfg(any(
+    board = "qemu_virt",
+    board = "rpi4",
+    board = "rpi5",
+    board = "rpi_zero2w"
+))]
 mod pl011;
 
 #[cfg(board = "qemu_virt")]
@@ -72,3 +77,8 @@ pub use odroid_n2::*;
 pub mod rpi4;
 #[cfg(board = "rpi4")]
 pub use rpi4::*;
+
+#[cfg(board = "rpi_zero2w")]
+pub mod rpi_zero2w;
+#[cfg(board = "rpi_zero2w")]
+pub use rpi_zero2w::*;

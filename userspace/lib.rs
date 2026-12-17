@@ -23,29 +23,29 @@ mod bare;
 mod devfs;
 
 #[cfg(test)]
-#[path = "cyw43455/protocol.rs"]
-mod sdio_protocol;
-#[cfg(test)]
-mod ethercat;
-#[cfg(test)]
-#[path="ethercatd/frame.rs"]
-mod ec_frame;
-#[cfg(test)]
-#[path="ethercatd/coe.rs"]
+#[path = "ethercatd/coe.rs"]
 mod coe;
 #[cfg(test)]
 mod ec_cli;
+#[cfg(test)]
+#[path = "ethercatd/frame.rs"]
+mod ec_frame;
+#[cfg(test)]
+mod ethercat;
+#[cfg(test)]
+#[path = "cyw43455/protocol.rs"]
+mod sdio_protocol;
 
 #[cfg(test)]
-#[path="ethercatd/fixed.rs"]
+#[path = "ethercatd/fixed.rs"]
 mod fixed;
 
 #[cfg(test)]
-#[path="ethercatd/cycle.rs"]
+#[path = "ethercatd/cycle.rs"]
 mod cycle;
 
 #[cfg(test)]
-#[path="dhcpd/dhcp.rs"]
+#[path = "dhcpd/dhcp.rs"]
 mod dhcp;
 #[cfg(test)]
 mod lease;
