@@ -30,8 +30,9 @@ just qemu-zero2w-usb            # interactive monitor
 
 Helpers: `scripts/qemu-zero2w-usb.py`, `zero2w_usb_device_args` in `scripts/qemu_usb.py`.
 
-The Tempori kernel does not boot on this machine until a Zero / BCM283x HAL
-exists (no GIC on the real board; QEMU raspi3 uses the BCM interrupt model).
+Zero HAL on QEMU `raspi3ap` is in-tree (`kernel/src/hal/rpi_zero2w/`,
+`just test-zero2w`). Guest DWC2 `usbd` is still bring-up; topology smoke above
+does not yet prove BOT/SCSI reads.
 
 ## Profile B — Pi 4 / VL805 stand-in (xHCI)
 
