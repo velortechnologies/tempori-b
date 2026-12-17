@@ -23,9 +23,8 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import time
 
-from qemu_common import find_qemu, repo_root
+from qemu_common import find_qemu, repo_root, stop_session, stream_until
 
 
 def _strict_qemu() -> bool:
@@ -63,46 +62,19 @@ def main() -> int:
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
+        start_new_session=True,
     )
     assert proc.stdout is not None
-    assert proc.stdin is not None
 
     needles = (b"usbd: bot sector0 OK", b"usbd: vfs published")
-    found = {n: False for n in needles}
-    buf = bytearray()
-    end = time.monotonic() + timeout
     try:
-        while time.monotonic() < end and not all(found.values()):
-            line = proc.stdout.readline()
-            if line == "" and proc.poll() is not None:
-                break
-            if line:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-                raw = line.encode("utf-8", errors="replace")
-                buf.extend(raw)
-                for n in needles:
-                    if n in raw:
-                        found[n] = True
-            else:
-                time.sleep(0.05)
+        found, captured = stream_until(proc, list(needles), timeout)
     finally:
-        try:
-            proc.stdin.write("\x01x")
-            proc.stdin.flush()
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=3)
+        stop_session(proc, quit_serial=True)
 
     missing = [n.decode() for n, ok in found.items() if not ok]
     if missing:
-        tail = bytes(buf[-6000:]).decode("utf-8", errors="replace")
+        tail = captured[-6000:].decode("utf-8", errors="replace")
         raise SystemExit(
             "qemu-usb-bot: missing "
             + ", ".join(missing)

@@ -25,6 +25,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -74,6 +75,8 @@ def run_capture(
         "cortex-a72",
         "-display",
         "none",
+        "-monitor",
+        "none",
         "-serial",
         f"file:{serial_path}",
         "-kernel",
@@ -92,7 +95,7 @@ def run_capture(
         cmd.extend(["-append", append])
 
     try:
-        subprocess.run(cmd, check=False, timeout=timeout)
+        subprocess.run(cmd, check=False, timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         pass
 
@@ -295,12 +298,15 @@ def main() -> int:
     ]
     if use_release:
         cargo_cmd.append("--release")
+    print(f"qemu-smoke: {' '.join(cargo_cmd)}", flush=True)
     subprocess.run(cargo_cmd, cwd=root, check=True)
     if not kernel.is_file():
         print(f"qemu-smoke: kernel binary missing: {kernel}", file=sys.stderr)
         return 1
 
     default_timeout = float(os.environ.get("QEMU_SMOKE_TIMEOUT", "12"))
+    total_budget = float(os.environ.get("QEMU_SMOKE_TOTAL_TIMEOUT", "900"))
+    started = time.monotonic()
     machine = qemu_machine()
 
     scenarios: list[tuple[str, str | None, Callable[[str], str | None], bool]] = [
@@ -358,9 +364,16 @@ def main() -> int:
 
     with_bench = False
     for name, append, check, use_initrd in scenarios:
+        if time.monotonic() - started > total_budget:
+            print(f"qemu-smoke: total budget exceeded at [{name}]", file=sys.stderr)
+            cleanup_dtb_artifacts()
+            return 1
+        print(f"qemu-smoke: [{name}] start", flush=True)
+        scenario_started = time.monotonic()
         needs_bench = name.startswith("test-hard-realtime")
         if needs_bench != with_bench:
             flags = ["--features", "rt-bench"] if needs_bench else []
+            print(f"qemu-smoke: {' '.join(cargo_cmd + flags)}", flush=True)
             subprocess.run(cargo_cmd + flags, cwd=root, check=True)
             with_bench = needs_bench
         timeout = scenario_timeout(default_timeout, name)
@@ -373,6 +386,10 @@ def main() -> int:
             merged_dtb=merged_dtb_path if use_initrd else None,
             initrd_loader=initrd_regular if use_initrd else None,
             initrd_load_addr=INITRD_PHYS_LOAD if use_initrd else None,
+        )
+        print(
+            f"qemu-smoke: [{name}] done in {time.monotonic() - scenario_started:.1f}s",
+            flush=True,
         )
         err = check(text)
         if err is not None:

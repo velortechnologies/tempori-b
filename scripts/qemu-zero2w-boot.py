@@ -29,7 +29,7 @@ import sys
 import time
 from pathlib import Path
 
-from qemu_common import find_qemu, repo_root
+from qemu_common import find_qemu, kernel_elf, repo_root
 from qemu_usb import ensure_smoke_image, smoke_image_path, zero2w_usb_device_args
 
 BOARD = "rpi-zero2w"
@@ -53,8 +53,7 @@ def find_objcopy() -> str:
 
 
 def elf_path(root: Path, *, release: bool) -> Path:
-    profile = "release" if release else "debug"
-    return root / f"target/aarch64-unknown-none-softfloat/{profile}/kernel"
+    return kernel_elf(root, release=release)
 
 
 def img_path(root: Path) -> Path:
