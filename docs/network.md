@@ -1,0 +1,62 @@
+# Ethernet II + ARP on QEMU virt
+
+    ./run smp=3 user=net
+
+This is the continuous profile. The wrapper instantiates a modern
+virtio-net-device on virtio-mmio-bus.0 (0x0a000000, SPI16/INTID 48).
+Default backend: restricted QEMU user network, not a TAP or LAN bridge.
+Guest MAC 52:54:00:12:34:56, IPv4 identity 10.0.2.15, gateway 10.0.2.2.
+Look for "virtio-netd: link up, IRQ48" and "netd: gateway ARP learned".
+Use Ctrl+A x to quit. For an isolated peer set TEMPORI_NET_SOCKET to a
+listening Unix stream socket. Each frame has a big-endian u32 byte count.
+A private socket and an independent Python peer are used by test-net.
+
+## Boundaries
+
+* netinit grants exactly one held process Device::Virtio0, starts netd
+  on CPU1 and virtio-netd on the highest shared secondary. They also work
+  on the same PE. PID generation checks and normal IPC peer rules apply.
+* The EL0 driver verifies the device, negotiates VERSION_1 + MAC, manages
+  two split virtqueues, acknowledges device interrupts, and handles the
+  12-byte virtio header. No offloads, multiqueue or merged RX buffers.
+* netd has no device rights. It emits a gateway ARP request, learns the
+  gateway from a matching Ethernet/IPv4 ARP reply and answers broadcast
+  or locally addressed requests for the guest identity. Frames are padded
+  to 60 bytes without FCS. No IPv4 payload, ICMP, TCP, DHCP, routing, VLAN,
+  cache expiration or authentication. ARP is not an identity guarantee.
+* The driver owns a nine-page shared packet arena. The first page carries
+  the MAC and two 8-entry SPSC descriptor rings. Then come eight RX and
+  eight TX slots (2048 bytes each, with 12 bytes reserved headroom). IPC
+  carries notifications, not packet contents. Release/acquire publishes
+  offsets and lengths. Only a cooperative stack is supported: both sides
+  have RW packet access. RX stays posted up to eight deep; processing and
+  TX completion are serialized for backpressure, not line-rate throughput.
+* The driver separately owns two private SHM pages for available/used
+  rings. The kernel alone writes the physical descriptor table; a device
+  slot shares its MMIO page with other devices, so register accesses are
+  mediated rather than exposing the whole page. No EL0-selected PA, IOVA,
+  descriptor chaining, indirect tables or adjacent-register access.
+* Kernel virtio broker: SVC 26 op 109 binds owner handles (pool, rings);
+  110 reads selected registers, 111 writes permitted values, 112 configures
+  a queue, 113 validates (queue, id, length) and resolves a fixed DMA span,
+  114 waits for an edge notification (absolute ns), 115 resets and unpins.
+  INTID 48 is routed to the leader PE. Used indices, not IRQ counts, are
+  authoritative. IRQs may coalesce. Driver exit/fault resets the device
+  before SHM cleanup. A failed reset quarantines backing frames and blocks
+  future binds until reboot. No live remapping or PCI/IOMMU support.
+  This is a fixed QEMU coherent-DMA profile, not a general hardware driver.
+  See https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html
+
+## Test profile
+
+    cargo test --locked -p kernel --lib
+    cargo test --locked -p tempori --lib
+    python3 scripts/net-smoke.py 4
+
+user=nettest requires the byte peer. It deliberately faults a driver with
+RX DMA armed, verifies reclamation, starts a fresh driver and stack, and
+requires IRQ affinity and final page balance. This is a supervisor test,
+not a production watchdog. For each 2/3/8 CPU boot the peer checks the
+outgoing gateway request, sends the corresponding reply, injects six
+bad frames, and compares 32 replies byte-for-byte, including bursts of
+eight. The 8-CPU case mixes shared, isolated, dedicated and bare roles.

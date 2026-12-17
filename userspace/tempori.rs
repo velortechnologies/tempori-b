@@ -353,3 +353,8 @@ pub mod inspect;
 
 #[path = "driver.rs"]
 pub mod driver;
+
+#[path = "link.rs"]
+pub mod link;
+#[path = "virtio.rs"]
+pub mod virtio;

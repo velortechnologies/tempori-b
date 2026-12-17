@@ -5,6 +5,7 @@ use super::{caps::invoke, process::Pid};
 pub enum Device {
     Uart1 = 1,
     FwCfg = 2,
+    Virtio0 = 3,
 }
 pub fn grant(pid: Pid, device: Device) -> Result<(), u64> {
     invoke(100, pid, device as u64, 0).map(|_| ())

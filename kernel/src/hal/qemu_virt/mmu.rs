@@ -221,6 +221,10 @@ pub unsafe fn init_identity_el1() {
      * PL011/GIC stores faulted with `AP_RO` in bring-up — the Throne cares about working MMIO).
      */
     l2_m[gic_ix] = pte_l2_block(gic_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+    #[cfg(feature = "smp")]
+    {
+        l2_m[0xa000000 >> 21] = pte_l2_block(0xa000000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+    }
     l2_m[uart_ix] = pte_l2_block(uart_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
 
     l2_r[0] = pte_l2_table(l3_ram as u64);

@@ -12,10 +12,11 @@ fi
 export RTOS_BOARD=qemu-virt RTOS_KERNEL_RELEASE=1
 unset CARGO_TARGET_DIR
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd"; rmdir "$tmp"' EXIT
 rustc --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes userspace/lib.rs -o "$tmp/libtempori.rlib"
 apps="init bsh ls env cat capd procd"
 for word do case "$word" in user=dynamic|dynroot=*) apps="$apps dyninit dynchild";; user=aspace) apps="$apps ascheck aschild";; user=bird) apps="$apps bird pltest";; user=proc) apps="$apps pltest";; user=caps) apps="$apps captest";; esac; done
+case " $* " in *" user=net "*|*" user=nettest "*) apps="$apps netinit virtio-netd netd";; esac
 case " $* " in *" user=drivers "*|*" drivers=virt "*) apps="$apps drvinit uartd dmad";; esac
 case " $* " in *" barejob="*) apps="$apps barecheck barefault";; esac
 for app in $apps; do

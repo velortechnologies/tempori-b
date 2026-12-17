@@ -185,3 +185,5 @@ See [dynamic EL0](docs/dynamic.md), [native threads SDK](docs/threads.md), [shar
 [Scheduler and IRQ accounting](docs/accounting.md) via `tempori::inspect`.
 
 [Driver SDK v1: EL0 PL011, IRQ and coherent DMA tests](docs/drivers.md).
+
+[Ethernet II, ARP and the EL0 VirtIO Net driver](docs/network.md): `./run smp=3 user=net`.

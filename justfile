@@ -164,3 +164,8 @@ test-bare:
 
 test-drivers:
     python3 scripts/driver-smoke.py 3
+
+test-net:
+    cargo test --locked -p kernel --lib
+    cargo test --locked -p tempori --lib
+    python3 scripts/net-smoke.py 4

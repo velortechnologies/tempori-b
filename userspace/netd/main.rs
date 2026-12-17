@@ -1,0 +1,54 @@
+#![no_std]
+#![no_main]
+mod ether;
+use tempori::{
+    dynamic::*,
+    exit,
+    link::{HEAD, Link, MAX},
+    process::*,
+    shm::{Access, Handle},
+    virtio::Transport,
+    write,
+};
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _start(args: *const u64) -> ! {
+    let test = unsafe { args.read_unaligned() } != 0;
+    let peer = recv(0, u64::MAX).unwrap();
+    let pool = Handle::from_token(recv(peer, u64::MAX).unwrap()).unwrap();
+    assert!(Transport::bind(pool, pool).err() == Some(8));
+    let p = pool.map(Access::ReadWrite).unwrap();
+    let link = unsafe { Link::new(p) };
+    let mut mac = [0; 6];
+    unsafe { core::ptr::copy_nonoverlapping(p.add(1024), mac.as_mut_ptr(), 6) }
+    let mut iface = ether::Interface { mac, gateway: None };
+    let frame = |id| unsafe { core::slice::from_raw_parts_mut(link.slot(true, id).add(HEAD), MAX) };
+    let n = iface.request(frame(0));
+    link.push(true, 0, n).unwrap();
+    send(peer, 1).unwrap();
+    let mut replies = 0;
+    loop {
+        assert_eq!(recv(peer, u64::MAX), Ok(1));
+        let (id, len) = link.pop(false).unwrap();
+        let data = unsafe { core::slice::from_raw_parts(link.slot(false, id).add(HEAD), len) };
+        let prev = iface.gateway;
+        let size = iface.input(data, frame(id));
+        if iface.gateway != prev {
+            write(b"netd: gateway ARP learned\n")
+        }
+        link.push(true, id, size).unwrap();
+        if size != 0 {
+            replies += 1
+        }
+        if test && replies == 32 {
+            assert!(iface.gateway.is_some());
+            send(peer, 2).unwrap();
+            wait_signal(1, u64::MAX).unwrap();
+            exit(0)
+        }
+        send(peer, 1).unwrap();
+    }
+}
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    exit(143)
+}

@@ -6,3 +6,9 @@
 mod abi;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use abi::*;
+
+#[cfg(test)]
+#[path = "netd/ether.rs"]
+mod ether;
+#[cfg(test)]
+mod link;

@@ -100,6 +100,10 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
         return;
     }
     #[cfg(all(board = "qemu_virt", feature = "smp"))]
+    if id == kernel::bsp::gic::virtio0::IRQ {
+        secondary::dynamic::virtio::interrupt();
+    }
+    #[cfg(all(board = "qemu_virt", feature = "smp"))]
     if id == kernel::bsp::gic::uart1::IRQ {
         secondary::dynamic::driver::interrupt();
     }
@@ -107,7 +111,8 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
     if unsafe { (*_frame).spsr_el1 } & 15 == 0
         && (id == PPI_ARCH_TIMER
             || id == kernel::bsp::gic::MAIL_SGI
-            || id == kernel::bsp::gic::uart1::IRQ)
+            || id == kernel::bsp::gic::uart1::IRQ
+            || id == kernel::bsp::gic::virtio0::IRQ)
     {
         secondary::kill_on_irq(unsafe { &mut *_frame });
     }
@@ -115,7 +120,8 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
     if secondary::dynamic::active()
         && (id == PPI_ARCH_TIMER
             || id == kernel::bsp::gic::MAIL_SGI
-            || id == kernel::bsp::gic::uart1::IRQ)
+            || id == kernel::bsp::gic::uart1::IRQ
+            || id == kernel::bsp::gic::virtio0::IRQ)
     {
         if id == PPI_ARCH_TIMER {
             secondary::dynamic::timer_irq()
@@ -539,6 +545,8 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
                                 | b"user=bird"
                                 | b"user=dynamic"
                                 | b"user=drivers"
+                                | b"user=net"
+                                | b"user=nettest"
                                 | b"user=aspace"
                                 | b"user=caps"
                                 | b"user=heap-fault"

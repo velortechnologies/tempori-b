@@ -54,6 +54,9 @@ def main() -> int:
     uart1 = "user=drivers" in words or "drivers=virt" in words
     if uart1 and (count=="probe" or cpus<2 or not ("user=drivers" in words or any(w.startswith("dynroot=") for w in words))):
         raise SystemExit("use smp=2..8 and user=drivers or drivers=virt dynroot=/...")
+    network = any(w in ("user=net","user=nettest") for w in words)
+    if network and (count=="probe" or cpus<2 or uart1 or any(w.startswith(("mode=", "dynroot=")) for w in words)):
+        raise SystemExit("use smp=2..8 user=net or user=nettest")
     users = [w for w in words if w.startswith("user=")]
     if any(w in ("user=dynamic", "user=aspace", "user=bird", "user=proc", "user=caps", "user=heap", "user=heap-fault", "user=load", "user=contract", "user=cycle", "user=donate", "user=pi", "user=pi-fault", "user=quad", "user=gone") for w in users):
         if cpus < 3 or len(users) != 1 or any(w.startswith("mode=") for w in words):
@@ -146,6 +149,14 @@ def main() -> int:
         "-kernel",
         str(elf),
     ]
+    if network:
+        socket_path = os.environ.get("TEMPORI_NET_SOCKET")
+        if socket_path and "," in socket_path:
+            raise SystemExit("invalid network socket path")
+        backend = ("stream,id=lan,addr.type=unix,addr.path="+socket_path+",server=off"
+                   if socket_path else "user,id=lan,restrict=on")
+        cmd.extend(["-global","virtio-mmio.force-legacy=false","-netdev",backend,
+                    "-device","virtio-net-device,netdev=lan,bus=virtio-mmio-bus.0,mac=52:54:00:12:34:56"])
     if uart1:
         cmd.extend(["-serial","mon:stdio","-serial",os.environ.get("TEMPORI_UART1","null")])
     append = " ".join(sys.argv[1:]).strip()

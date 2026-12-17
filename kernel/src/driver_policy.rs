@@ -12,7 +12,7 @@ pub fn grant(
     if issuer != 0 || child == 0 || !held {
         return Err(8);
     }
-    if !matches!(device, UART | FW) {
+    if !matches!(device, UART | FW | VIRTIO) {
         return Err(3);
     }
     if occupied {
@@ -58,4 +58,29 @@ mod tests {
         assert_eq!(grant(0, 17, true, FW, true), Err(2));
         assert_eq!(grant(0, 17, true, UART, false), Ok(()))
     }
+}
+
+/// Fixed DMA slots in the coherent packet arena, beyond the IPC control page.
+pub const VIRTIO: u64 = 3;
+pub const DEPTH: usize = 8;
+pub const STRIDE: usize = 2048;
+pub fn dma_slot(q: u64, id: u64, len: u64) -> Result<usize, u64> {
+    if q > 1 || id >= DEPTH as u64 || !(1..=STRIDE as u64).contains(&len) {
+        return Err(3);
+    }
+    Ok(PAGE + (q as usize * DEPTH + id as usize) * STRIDE)
+}
+#[test]
+fn dma_bounds() {
+    for (q, id, n) in [
+        (0, 8, 1),
+        (2, 0, 1),
+        (1, u64::MAX, 1),
+        (0, 0, 0),
+        (0, 1, 2049),
+        (1, 1, u64::MAX),
+    ] {
+        assert_eq!(dma_slot(q, id, n), Err(3))
+    }
+    assert_eq!(dma_slot(1, 7, 2048).unwrap() + 2048, 9 * PAGE);
 }

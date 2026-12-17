@@ -6,7 +6,7 @@ use kernel::{
     driver_policy::{self as policy, FW, PAGE, UART},
 };
 pub(crate) static ENABLE: A = A::new(0);
-static OWNERS: [A; 2] = [const { A::new(NONE) }; 2];
+static OWNERS: [A; 3] = [const { A::new(NONE) }; 3];
 static UART_CPU: A = A::new(NONE);
 static PENDING: A = A::new(0);
 static SERIAL: A = A::new(0);
@@ -28,6 +28,9 @@ pub(super) fn device(pid: u64) -> Option<u64> {
 }
 fn grant(i: usize, pid: u64, dev: u64) -> Result<u64, u64> {
     if i != 0 {
+        return Err(8);
+    }
+    if (dev == policy::VIRTIO) != (ENABLE.load(Acquire) == 2) {
         return Err(8);
     }
     let _g = transaction();

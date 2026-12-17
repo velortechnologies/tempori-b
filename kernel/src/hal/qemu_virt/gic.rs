@@ -171,3 +171,43 @@ pub mod uart1 {
         clear();
     }
 }
+
+/// virtio-mmio-bus.0: SPI16, rising edge, separate from UART1.
+#[cfg(feature = "smp")]
+pub mod virtio0 {
+    use super::*;
+    pub const IRQ: u32 = 48;
+    const BIT: u32 = 1 << 16;
+    fn sync() {
+        while mmio::read32(GICD_BASE) & (1 << 31) != 0 {
+            core::hint::spin_loop()
+        }
+        unsafe { asm!("dsb sy", "isb", options(nostack)) }
+    }
+    pub fn mask() {
+        mmio::write32(GICD_BASE + 0x184, BIT);
+        sync();
+        mmio::write32(GICD_BASE + 0x284, BIT);
+        sync();
+    }
+    pub fn route(cpu: usize) {
+        assert!((1..8).contains(&cpu));
+        mask();
+        let set = |off: u64, clear: u32, set: u32| {
+            let reg = GICD_BASE + off;
+            mmio::write32(reg, (mmio::read32(reg) & !clear) | set);
+        };
+        set(0x84, 0, BIT);
+        set(0x430, 255, 0x60);
+        set(0xc0c, 3, 2);
+        unsafe {
+            core::ptr::write_volatile(
+                (GICD_BASE + 0x6000 + 8 * IRQ as u64) as *mut u64,
+                cpu as u64,
+            )
+        };
+        sync();
+        mmio::write32(GICD_BASE + 0x104, BIT);
+        sync()
+    }
+}

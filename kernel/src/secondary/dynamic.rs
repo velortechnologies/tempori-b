@@ -17,8 +17,10 @@ pub(crate) mod driver;
 mod inspect;
 mod shm;
 mod threads;
+pub(crate) mod virtio;
 pub(crate) use threads::drain;
 pub(crate) fn release_shm(i: usize) {
+    virtio::cleanup(i);
     shm::cleanup(i);
     driver::cleanup(i)
 }
@@ -114,6 +116,7 @@ unsafe extern "C" {
 }
 #[derive(Clone, Copy)]
 enum Block {
+    Virtio,
     Irq,
     No,
     Signal(u64),
@@ -190,7 +193,18 @@ pub unsafe fn boot(fs: &kernel::ramfs::RamFs<'_>, root: &[u8]) {
     };
     ENABLED.store(1, Release);
     // Role assignment is published later by start().
-    create(0, root, 0, 1, 16, RR, NONE, NONE, false).expect("dynamic root");
+    create(
+        0,
+        root,
+        virtio::TEST.load(Acquire),
+        1,
+        16,
+        RR,
+        NONE,
+        NONE,
+        false,
+    )
+    .expect("dynamic root");
 }
 fn create(
     i: usize,
@@ -352,6 +366,7 @@ fn arm(when: u64) {
 }
 fn ready(i: usize, b: Block) -> bool {
     match b {
+        Block::Virtio => virtio::pending(),
         Block::Irq => driver::ready(),
         Block::No => true,
         Block::Signal(mask) => DIR[i].signals.load(Acquire) & mask != 0,
@@ -734,6 +749,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         }
         82 => Ok(sched::cpu_id() as u64),
         83..=89 => shm::call(i, op, a, b, c),
+        109..=115 => virtio::call(i, op, a, b, c),
         100..=108 => driver::call(i, op, a, b),
         90..=98 => inspect::call(i, op, a, b, c),
         68 => Ok(TICK[sched::cpu_id()].load(Relaxed)),

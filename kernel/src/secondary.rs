@@ -503,11 +503,13 @@ pub unsafe fn prepare_jobs(
     user: Option<&[u8]>,
     fs: &kernel::ramfs::RamFs<'_>,
 ) {
+    let net = matches!(user, Some(b"user=net" | b"user=nettest"));
     let drivers = user == Some(b"user=drivers");
     let device_profile = boot
         .split(|b| b.is_ascii_whitespace() || *b == 0)
         .any(|s| s == b"drivers=virt");
-    if drivers
+    if net
+        || drivers
         || user == Some(b"user=dynamic")
         || boot
             .split(|b| b.is_ascii_whitespace() || *b == 0)
@@ -517,14 +519,23 @@ pub unsafe fn prepare_jobs(
             .split(|b| b.is_ascii_whitespace() || *b == 0)
             .find_map(|s| s.strip_prefix(b"dynroot="))
             .unwrap_or(b"/sbin/dyninit");
-        let root = if drivers { &b"/sbin/drvinit"[..] } else { root };
-        if device_profile || drivers {
+        let root = if net {
+            &b"/sbin/netinit"[..]
+        } else if drivers {
+            &b"/sbin/drvinit"[..]
+        } else {
+            root
+        };
+        if net {
+            dynamic::driver::ENABLE.store(2, Release);
+            dynamic::virtio::TEST.store((user == Some(b"user=nettest")) as u64, Release)
+        } else if device_profile || drivers {
             dynamic::driver::ENABLE.store(1, Release)
         }
         assert!(plan.count > 1 && plan.roles[1] == Role::Shared);
         unsafe { dynamic::boot(fs, root) };
         DEMO.store(
-            if drivers || user == Some(b"user=dynamic") {
+            if drivers || user == Some(b"user=nettest") || user == Some(b"user=dynamic") {
                 17
             } else {
                 0

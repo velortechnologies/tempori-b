@@ -80,3 +80,5 @@ board discovery and resources, multiple windows/IRQs, host-controller
 reset and DMA quiesce, domain isolation or trusted submission, bus address
 translation, asynchronous rings, noncoherent synchronization where needed.
 The QEMU test transport is NOT a USB/Ethernet DMA API or an IOMMU.
+
+For the separate opt-in VirtIO transport, DMA pool and split queues see [network](network.md).
