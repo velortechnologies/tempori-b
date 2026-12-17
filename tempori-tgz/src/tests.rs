@@ -362,3 +362,24 @@ fn explicit_csp_readback() {
     assert_eq!(set_axis1_csp(&mut b), Err(11));
     assert_eq!(b.writes, 1);
 }
+
+#[test]
+fn explicit_csp_2ms() {
+    let mut b = mode_fixture();
+    assert_eq!(set_axis1_csp_period(&mut b, 2000), Ok(true));
+    assert_eq!(b.regs[&(0x2010, 0)], (2000, 4));
+    assert_eq!(b.regs[&(0x60c2, 1)], (200, 1));
+    assert_eq!(b.regs[&(0x60c2, 2)], (251, 1));
+    assert_eq!(set_axis1_csp_period(&mut b, 2000), Ok(false));
+    assert_eq!((b.writes, b.al), (4, 2));
+}
+#[test]
+fn explicit_timing_refusals() {
+    let mut b = mode_fixture();
+    assert_eq!(set_axis1_csp_period(&mut b, 0), Err(26));
+    assert_eq!(b.writes, 0);
+    set_axis1_csp(&mut b).unwrap();
+    b.ignore = true;
+    assert_eq!(set_axis1_csp_period(&mut b, 2000), Err(11));
+    assert_eq!(b.writes, 2);
+}

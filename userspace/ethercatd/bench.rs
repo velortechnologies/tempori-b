@@ -46,7 +46,7 @@ impl Master {
             return Err(21);
         }
         let us = self.scalar(0, 0x2010, 0)?;
-        if !matches!(us, 500 | 1000 | 2000) {
+        if us != limits::PERIOD_US {
             return Err(26);
         }
         let period = us * 1000;

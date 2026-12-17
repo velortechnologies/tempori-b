@@ -104,28 +104,20 @@ pub fn set_axis1_csp(b: &mut impl Bus) -> Result<bool, u64> {
     guard(b)?;
     Ok(changed)
 }
-fn stage(b: &mut impl Bus, us: u32) -> Result<Stage, u64> {
-    if get(b, 0x2303, 0, 4)? != 3 {
-        put(b, 0x2303, 0, 4, 3)?;
-        return Ok(Stage::Mode);
-    }
-    if get(b, 0x6060, 0, 1)? != 8 || get(b, 0x6061, 0, 1)? != 8 {
-        put(b, 0x6060, 0, 1, 8)?;
-        if get(b, 0x6061, 0, 1)? != 8 {
-            return Err(11);
-        }
-        return Ok(Stage::Csp);
-    }
-
-    let t = get(b, 0x2010, 0, 4)?;
+fn interpolation_matches(b: &mut impl Bus, us: u32) -> Result<bool, u64> {
     let value = get(b, 0x60c2, 1, 1)?;
     let exp = get(b, 0x60c2, 2, 1)? as i8;
-    let matches = (9i32 + exp as i32)
+    Ok((9i32 + exp as i32)
         .try_into()
         .ok()
         .and_then(|e| 10u64.checked_pow(e))
         .and_then(|m| m.checked_mul(value as u64))
-        == Some(us as u64 * 1000);
+        == Some(us as u64 * 1000))
+}
+
+fn set_timing(b: &mut impl Bus, us: u32) -> Result<bool, u64> {
+    let t = get(b, 0x2010, 0, 4)?;
+    let matches = interpolation_matches(b, us)?;
     if t != us || !matches {
         if t != us {
             put(b, 0x2010, 0, 4, us)?
@@ -141,6 +133,42 @@ fn stage(b: &mut impl Bus, us: u32) -> Result<Stage, u64> {
             put(b, 0x60c2, 1, 1, v as u32)?;
             put(b, 0x60c2, 2, 1, e as u8 as u32)?;
         }
+        if get(b, 0x2010, 0, 4)? != us || !interpolation_matches(b, us)? {
+            return Err(11);
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Set CSP and the shared cycle in PRE-OP. Never retries a failed write.
+pub fn set_axis1_csp_period(b: &mut impl Bus, us: u32) -> Result<bool, u64> {
+    if !matches!(us, 500 | 1000 | 2000) {
+        return Err(26);
+    }
+    let mode = set_axis1_csp(b)?;
+    let timing = set_timing(b, us)?;
+    guard(b)?;
+    if get(b, 0x6060, 0, 1)? != 8 || get(b, 0x6061, 0, 1)? != 8 {
+        return Err(11);
+    }
+    Ok(mode || timing)
+}
+
+fn stage(b: &mut impl Bus, us: u32) -> Result<Stage, u64> {
+    if get(b, 0x2303, 0, 4)? != 3 {
+        put(b, 0x2303, 0, 4, 3)?;
+        return Ok(Stage::Mode);
+    }
+    if get(b, 0x6060, 0, 1)? != 8 || get(b, 0x6061, 0, 1)? != 8 {
+        put(b, 0x6060, 0, 1, 8)?;
+        if get(b, 0x6061, 0, 1)? != 8 {
+            return Err(11);
+        }
+        return Ok(Stage::Csp);
+    }
+
+    if set_timing(b, us)? {
         return Ok(Stage::Timing);
     }
     let mut result = Stage::Ready;

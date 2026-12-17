@@ -200,9 +200,11 @@ The exact shell command `motor-demo set-csp` is a commissioning operation,
 not part of the offline simulation. devinit runs /sbin/motor-mode via
 the existing exclusive client handshake on ethercat0. Requires independent
 motion inhibition, no encoder reader, PRE-OP, one matching TGZD, D-Mode 3
-and 1701/1b01 assignments. Checks both native axis guards. At most one
-one-byte SDO write (axis 1 only, 0x6060:00 = 8); verifies requested and
-displayed modes. A failed readback is not a rollback. No retries, AL
+and 1701/1b01 assignments. Checks both native axis guards. SDO writes on mismatch:
+axis 1 0x6060:00 = 8, shared 0x2010:00 = 2000 us, axis 1 interpolation
+0x60C2:01/:02 = 200, -5 (2 ms). Equivalent interpolation encodings are
+accepted. Verifies both timing objects and requested/displayed modes.
+check-csp and stroke require 2 ms and never rewrite the period. A failed readback is not a rollback. No retries, AL
 transitions, remapping, control word, movement, or flash save.
 
 ## TGZD commissioning backend (not hardware qualified)
@@ -218,8 +220,8 @@ is NOT proof of physical presence. Keep unattended deployment unarmed.
   disabled hold images in SAFE-OP and checks the ESC watchdog. It is
   not a passive diagnostic. Never requests OP.
 * stroke: a separate explicit local request, rejected (32) by default.
-  Demo policy (userspace/motor-demo/limits.rs) contains only the period
-  and current allowance; neither has a default for motion. No serial list
+  Demo policy (userspace/motor-demo/limits.rs) uses the shared 2 ms period
+  in timing.rs; no default current allowance is supplied. No serial list
   or per-unit configuration is committed. The SII serial read at runtime
   is used for the chain identity check, not authorization. A replacement
   unit of the same model cannot be ruled out by this check.

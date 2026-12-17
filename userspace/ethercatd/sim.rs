@@ -122,9 +122,9 @@ impl Bus {
                 let value: u32 = match (idx, sub) {
                     (0x2303, 0) if self.tgzd => 3,
                     (0x6060 | 0x6061, 0) if self.tgzd => 8,
-                    (0x2010, 0) if self.tgzd => 500,
-                    (0x60c2, 1) if self.tgzd => 5,
-                    (0x60c2, 2) if self.tgzd => 252,
+                    (0x2010, 0) if self.tgzd => 2000,
+                    (0x60c2, 1) if self.tgzd => 200,
+                    (0x60c2, 2) if self.tgzd => 251,
                     (0x6064, 0) if self.tgzd => 772832,
                     (0x3325, 0) if self.tgzd => {
                         if self.hw {
@@ -797,7 +797,7 @@ fn bench_no_op() {
 #[test]
 fn bench_one_stroke() {
     let mut m = bench_bus(true);
-    let p = fixed::bench::Profile::new(500000, 1).unwrap();
+    let p = fixed::bench::Profile::new(2000000, 1).unwrap();
     let mut n = 0;
     assert_eq!(
         m.bench(Some(p), |seq, _| {
@@ -821,7 +821,7 @@ fn bench_refusals() {
     for case in 0..10 {
         let mut m = bench_bus(true);
         let p = fixed::bench::Profile::new(
-            if case == 1 { 2000000 } else { 500000 },
+            if case == 1 { 500000 } else { 2000000 },
             1,
         ).unwrap();
         with(|s| match case {
@@ -835,7 +835,7 @@ fn bench_refusals() {
             _ => {}
         });
         let r = m.bench(Some(p), |seq, _| {
-            !((case == 8 && seq == 10) || (case == 9 && seq == 270))
+            !((case == 8 && seq == 10) || (case == 9 && with(|s| s.op_seen)))
         });
         assert!(r.is_err(), "case {case}");
         with(|s| {
@@ -875,7 +875,7 @@ fn bench_demo_requires_explicit_limits() {
 fn bench_exact_model_only() {
     assert!(models::supported(b"TGZD-48-15-30-ETH\0"));
     for name in [b"".as_slice(), b"TGZD", b"TGZD-48-15-30-ETH2", b"TGZD-48-15-30-ETH\0X", b"TGZD-48-15-31-ETH"] {
-        for permit in [None, fixed::bench::Profile::new(500000, 1)] {
+        for permit in [None, fixed::bench::Profile::new(2000000, 1)] {
             let mut m = bench_bus(permit.is_some());
             with(|s| s.objects = name.to_vec());
             assert_eq!(m.bench(permit, |_, _| true), Err(33));
