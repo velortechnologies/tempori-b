@@ -42,7 +42,7 @@ struct Bus {
     abort: bool,
     corrupt: bool,
     tgzd: bool,
-    hw: bool,
+    native_status: [u32; 2],
     op_seen: bool,
     frozen: bool,
     bench_first: bool,
@@ -127,14 +127,8 @@ impl Bus {
                     (0x60c2, 1) if self.tgzd => 200,
                     (0x60c2, 2) if self.tgzd => 251,
                     (0x6064, 0) if self.tgzd => 772832,
-                    (0x3325, 0) if self.tgzd => {
-                        if self.hw {
-                            0xb2
-                        } else {
-                            0xb0
-                        }
-                    }
-                    (0x3425, 0) if self.tgzd => 0x90,
+                    (0x3325, 0) if self.tgzd => self.native_status[0],
+                    (0x3425, 0) if self.tgzd => self.native_status[1],
                     (0x1c12, 0) => (e.outputs != 0) as u32,
                     (0x1c13, 0) => 1,
                     (0x1c12, 1) if self.tgzd => 0x1701,
@@ -779,7 +773,7 @@ fn bench_bus(hw: bool) -> Master {
     let (m, _, _) = setup(1);
     with(|s| {
         s.tgzd = true;
-        s.hw = hw;
+        s.native_status = [if hw { 0xb2 } else { 0xb0 }, 0x90];
         s.objects = b"TGZD-48-15-30-ETH".to_vec();
         s.bench_first = true;
         s.nodes[0][0x1300..0x1304].copy_from_slice(&772832i32.to_le_bytes());
@@ -905,4 +899,23 @@ fn bench_exact_model_only() {
             with(|s| assert!(!s.op_seen));
         }
     }
+}
+
+#[test]
+fn bench_check_accepts_hw_input_only() {
+    let mut m = bench_bus(true);
+    with(|s| s.native_status = [0xb2, 0x82]);
+    assert_eq!(m.bench(None, |_, _| true), Ok(772832));
+    with(|s| assert!(!s.op_seen));
+    for status in [[0xb3, 0x82], [0xb6, 0x82], [0xb2, 0x83], [0xb2, 0x86]] {
+        for permit in [None, limits::request(true).unwrap()] {
+            let mut m = bench_bus(true);
+            with(|s| s.native_status = status);
+            assert_eq!(m.bench(permit, |_, _| true), Err(18));
+            with(|s| assert!(!s.op_seen));
+        }
+    }
+    let mut m = bench_bus(false);
+    assert_eq!(m.bench(limits::request(true).unwrap(), |_, _| true), Err(18));
+    with(|s| assert!(!s.op_seen));
 }

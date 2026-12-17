@@ -338,8 +338,10 @@ fn explicit_csp_one_write() {
 #[test]
 fn explicit_csp_no_write() {
     for (key, v) in [
-        ((0x3325, 0), 0xb2),
-        ((0x3425, 0), 0x82),
+        ((0x3325, 0), 0xb3),
+        ((0x3325, 0), 0xb6),
+        ((0x3425, 0), 0x83),
+        ((0x3425, 0), 0x86),
         ((0x2303, 0), 7),
         ((0x1c12, 1), NATIVE[0]),
         ((0x1c13, 1), NATIVE[1]),
@@ -382,4 +384,17 @@ fn explicit_timing_refusals() {
     b.ignore = true;
     assert_eq!(set_axis1_csp_period(&mut b, 2000), Err(11));
     assert_eq!(b.writes, 2);
+}
+
+#[test]
+fn explicit_csp_hw_input_is_not_sw_enable() {
+    for a in [0xb0, 0xb2] {
+        for b in [0x80, 0x82] {
+            let mut bus = mode_fixture();
+            bus.regs.insert((0x3325, 0), (a, 4));
+            bus.regs.insert((0x3425, 0), (b, 4));
+            assert_eq!(set_axis1_csp_period(&mut bus, 2000), Ok(true));
+            assert_eq!((bus.al, bus.writes), (2, 4));
+        }
+    }
 }

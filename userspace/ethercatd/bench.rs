@@ -59,9 +59,9 @@ impl Master {
         }
         let a = self.scalar(0, 0x3325, 0)?;
         let b = self.scalar(0, 0x3425, 0)?;
-        if a & 7 != if permit.is_some() { 2 } else { 0 }
-            || b & 5 != 0
-            || (permit.is_none() && b & 2 != 0)
+        if !fixed::axis_inactive(a)
+            || !fixed::axis_inactive(b)
+            || (permit.is_some() && a & 2 == 0)
             || a & 0x10 == 0
         {
             return Err(18);

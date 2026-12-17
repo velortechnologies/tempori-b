@@ -195,6 +195,11 @@ generic name fails with 33; read errors also block the request. This
 source is simulator-tested only: verify the actual firmware reports
 the full name before commissioning. No serial allowlist.
 
+For set-csp and check-csp, HW Enable (native bit 1) may be on or off.
+Power stage (bit 0) and SW Enable (bit 2) must both be off on both axes.
+These bits do not verify independent motion inhibition. Stroke still requires
+axis 1 HW Enable. Full configure_pass with remapping retains its HW-off guard.
+
 ### Explicit mode selection, Pi devfs shell only
 The exact shell command `motor-demo set-csp` is a commissioning operation,
 not part of the offline simulation. devinit runs /sbin/motor-mode via

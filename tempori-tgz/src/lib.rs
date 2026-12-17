@@ -57,14 +57,25 @@ fn get(b: &mut impl Bus, i: u16, s: u8, n: usize) -> Result<u32, u64> {
     data[n..].fill(0);
     Ok(u32::from_le_bytes(data))
 }
+// HW Enable is an input, not a power-stage or software-enable indication.
+pub const fn axis_inactive(status: u32) -> bool {
+    status & 0b101 == 0
+}
+
 fn guard(b: &mut impl Bus) -> Result<(), u64> {
-    if b.al()? != 2 || get(b, 0x3325, 0, 4)? & 7 != 0 || get(b, 0x3425, 0, 4)? & 7 != 0 {
+    if b.al()? != 2
+        || !axis_inactive(get(b, 0x3325, 0, 4)?)
+        || !axis_inactive(get(b, 0x3425, 0, 4)?)
+    {
         return Err(18);
     }
     Ok(())
 }
 fn put(b: &mut impl Bus, i: u16, s: u8, n: usize, v: u32) -> Result<(), u64> {
     guard(b)?;
+    if !matches!(i, 0x6060 | 0x2010 | 0x60c2) {
+        require_hw_off(b)?;
+    }
     b.write(i, s, &v.to_le_bytes()[..n])?;
     if get(b, i, s, n)? != v {
         return Err(11);
@@ -189,6 +200,13 @@ fn stage(b: &mut impl Bus, us: u32) -> Result<Stage, u64> {
     }
     Ok(result)
 }
+// Full commissioning can change D-Mode and remap PDOs, unlike set-csp.
+fn require_hw_off(b: &mut impl Bus) -> Result<(), u64> {
+    if get(b, 0x3325, 0, 4)? & 2 != 0 || get(b, 0x3425, 0, 4)? & 2 != 0 {
+        return Err(18);
+    }
+    Ok(())
+}
 /// Requires externally inhibited motion and an exclusive PRE-OP bus.
 /// One pass only. After changes restart from INIT; never retries a failed write.
 pub fn configure_pass(b: &mut impl Bus, us: u32) -> Result<Stage, u64> {
@@ -200,6 +218,7 @@ pub fn configure_pass(b: &mut impl Bus, us: u32) -> Result<Stage, u64> {
         return Err(3);
     }
     guard(b)?;
+    require_hw_off(b)?;
     match stage(b, us) {
         Ok(Stage::Ready) => Ok(Stage::Ready),
         other => {
