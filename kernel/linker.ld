@@ -13,8 +13,12 @@ SECTIONS
         __text_boot_end = .;
     }
 
-    .text : ALIGN(4096) {
+    .secondary : ALIGN(4096) {
         __text_start = .;
+        KEEP(*(.secondary))
+    }
+    ASSERT(SIZEOF(.secondary) == 0 || SIZEOF(.secondary) == 4096, "secondary page overflow")
+    .text : ALIGN(4096) {
         . = ALIGN(2048);
         KEEP(*(.vectors))
         *(.text .text.*)

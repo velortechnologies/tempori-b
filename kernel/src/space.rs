@@ -1,6 +1,9 @@
 //! Only private image/stack pages live in the first 2 MiB. Heap ownership
 //! stays with the job allocator (second L3). Never fall back to an identity VA.
-use super::*;
+use core::{arch::asm, ptr};
+use kernel::bsp::aspace;
+const PAGE: usize = 4096;
+const BASE: u64 = aspace::USER_GIB4_BASE;
 pub(super) const SP: u64 = kernel::STACK_TOP - 512;
 
 #[derive(Clone, Copy)]

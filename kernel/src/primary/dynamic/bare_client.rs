@@ -22,7 +22,7 @@ pub(super) fn cleanup(i: usize, _lock: &mut Guard) {
 }
 pub(super) fn call(i: usize, op: u64, cpu: u64, pid: u64) -> Result<u64, u64> {
     let cpu = cpu as usize;
-    let pa = crate::secondary::bare::base(cpu).ok_or(3u64)?;
+    let pa = crate::secondary::base(cpu).ok_or(3u64)?;
     let _lock = transaction();
     let owner = &OWNER[cpu];
     if op == 116 {

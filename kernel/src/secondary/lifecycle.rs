@@ -43,7 +43,7 @@ const fn words() -> Words {
     [const { AtomicU64::new(0) }; MAX_CPUS]
 }
 static LOCK: Words = words();
-static STATE: Words = words();
+pub(super) static STATE: Words = words();
 static STAGED: Words = words();
 const RUN: u64 = 1;
 const FAILED: u64 = 5;
@@ -54,25 +54,14 @@ pub(super) fn boot(id: usize, path: &[u8], fs: &RamFs<'_>, locked: bool) {
 }
 fn publish(id: usize, image: Image) {
     let pa = image.pa;
+    for (dst, v) in PARAMS[id].iter().zip(image.elf.launch()) {
+        dst.store(v, Relaxed);
+    }
     unsafe { ACTIVE[id] = Some(image) }
     BASES[id].store(pa as u64, Release);
     DONE[id].store(0, Release);
     STATE[id].store(RUN, Release);
-    unsafe { asm!("dsb ishst", "sev", options(nostack)) }
-}
-pub(super) fn run_loop(id: usize) -> ! {
-    loop {
-        while STATE[id].load(Acquire) != RUN {
-            unsafe { asm!("wfe", options(nostack)) }
-        }
-        let result = unsafe { (&*ptr::addr_of!(ACTIVE[id])).as_ref().unwrap().elf.run() };
-        let code = if quiet(id) { result } else { 4 };
-        DONE[id].store(code, Release);
-        STATE[id].store(code + 1, Release);
-        if code == 4 {
-            park()
-        }
-    }
+    unsafe { core::arch::asm!("dsb ishst", "sev", options(nostack)) }
 }
 pub(crate) fn pinned_pages() -> usize {
     let mut count = 0;
@@ -117,11 +106,7 @@ fn stop(id: usize) -> Result<(), i64> {
     Ok(())
 }
 fn change(fs: &RamFs<'_>, id: usize, op: u64, path: &[u8]) -> Result<i64, i64> {
-    if id == 0
-        || id >= MAX_CPUS
-        || REPORTS[id].role.load(Acquire) != 4
-        || ONLINE[id].load(Acquire) == 0
-    {
+    if id == 0 || id >= MAX_CPUS || ASSIGNED[id].load(Acquire) == 0 {
         return Err(-22);
     }
     if op == 0 {

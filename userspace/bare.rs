@@ -2,12 +2,12 @@
 #[cfg(not(test))]
 use super::caps::invoke;
 use core::sync::atomic::{AtomicU64 as A, Ordering::*};
-#[path="../tempori-bare-sdk/src/pages.rs"]
+#[path = "../tempori-bare-sdk/src/pages.rs"]
 mod pages;
 use pages::Pages;
 pub struct Client(Pages);
 #[cfg(test)]
-#[path="../tempori-bare-sdk/src/lib.rs"]
+#[path = "../tempori-bare-sdk/src/lib.rs"]
 mod payload;
 #[cfg(not(test))]
 pub fn grant(cpu: u64, pid: u64) -> Result<(), u64> {
@@ -50,7 +50,8 @@ impl Client {
 #[test]
 fn roundtrip() {
     let mut p = [const { A::new(0) }; 1024];
-    let args=[1u64,p.as_mut_ptr() as u64]; let mut b=unsafe{payload::Bare::from_start(args.as_ptr())};
+    let args = [1u64, p.as_mut_ptr() as u64];
+    let mut b = unsafe { payload::Bare::from_start(args.as_ptr()) };
     let mut c = Client(Pages(p.as_mut_ptr()));
     assert_eq!(b.announce("bad/name", 1), Err(3));
     b.announce("motor-control", 1).unwrap();

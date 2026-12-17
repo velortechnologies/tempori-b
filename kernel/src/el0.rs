@@ -7,8 +7,7 @@ use kernel::ramfs::{Dir, RamFs};
 const BASE: u64 = aspace::USER_GIB4_BASE;
 const PAGE: usize = 4096;
 mod server;
-mod space;
-use space::{SP, Slot, Space};
+use crate::space::{SP, Slot, Space};
 struct Context<'a> {
     fs: &'a RamFs<'a>,
     slot: Slot,
@@ -116,12 +115,8 @@ fn fs_call(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
 #[unsafe(no_mangle)]
 extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<'_>) -> u64 {
     #[cfg(feature = "smp")]
-    if raw.cast::<u64>() == ptr::addr_of!(BARE_TAG) {
-        return crate::secondary::bare::trap(regs, esr);
-    }
-    #[cfg(feature = "smp")]
     if raw.is_null() {
-        return crate::secondary::job_call(regs, esr);
+        return crate::primary::job_call(regs, esr);
     }
     // enter_init saves the live launch context on the private EL1 stack.
     let ctx = unsafe { &*raw };
@@ -138,15 +133,15 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
         (native::GATE, 124)
             if ctx.identity == 2
                 && regs[0] == 40
-                && crate::secondary::dynamic::console::ENABLE
+                && crate::primary::dynamic::console::ENABLE
                     .load(core::sync::atomic::Ordering::Acquire)
                     == 2 =>
         {
-            crate::secondary::dynamic::console::rpc(40)
+            crate::primary::dynamic::console::rpc(40)
         }
         #[cfg(feature = "smp")]
         (native::GATE, 124) if ctx.child && ctx.server.is_some() && regs[0] < 255 => {
-            crate::secondary::dynamic::console::rpc(regs[0])
+            crate::primary::dynamic::console::rpc(regs[0])
         }
         #[cfg(feature = "smp")]
         (native::GATE, 123) if ctx.can_manage_bare => {
@@ -159,7 +154,7 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
             } else {
                 0
             };
-            crate::secondary::bare::control(ctx.fs, regs[0] as usize, regs[1], &path[..n]) as u64
+            crate::secondary::control(ctx.fs, regs[0] as usize, regs[1], &path[..n]) as u64
         }
         (native::GATE, 122) if ctx.identity == 2 => {
             ctx.reply.set(Some(regs[0] as i64));
@@ -183,7 +178,7 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
             }
         }
         #[cfg(feature = "smp")]
-        (native::GATE, 14) => crate::secondary::shell_metric(regs[0], regs[1]),
+        (native::GATE, 14) => crate::primary::shell_metric(regs[0], regs[1]),
         #[cfg(not(feature = "smp"))]
         (native::GATE, 14) => match regs[0] {
             0 => 1,
@@ -283,7 +278,7 @@ unsafe fn launch(ctx: &Context<'_>, entry: u64, restore: u64) -> u64 {
 /// Only once on CPU0 with interrupts masked, before scheduler initialization.
 pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
     #[cfg(feature = "smp")]
-    let pinned = crate::secondary::bare::pinned_pages();
+    let pinned = crate::secondary::pinned_pages();
     #[cfg(not(feature = "smp"))]
     let pinned = 0;
     let before = crate::ram::free() + pinned;
@@ -318,17 +313,17 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
     };
     #[cfg(feature = "smp")]
     let unified =
-        crate::secondary::dynamic::console::ENABLE.load(core::sync::atomic::Ordering::Acquire) != 0;
+        crate::primary::dynamic::console::ENABLE.load(core::sync::atomic::Ordering::Acquire) != 0;
     #[cfg(feature = "smp")]
     if unified {
-        crate::secondary::release_jobs();
-        if crate::secondary::dynamic::console::rpc(1) != 0 {
+        crate::primary::release_jobs();
+        if crate::primary::dynamic::console::rpc(1) != 0 {
             uart::puts("unified: service startup failed; recovery shell\n");
         }
     }
     let status = unsafe { launch(&ctx, entry, mmu::default_kernel_ttbr0()) };
     #[cfg(feature = "smp")]
-    if unified && !crate::secondary::dynamic::console::finish() {
+    if unified && !crate::primary::dynamic::console::finish() {
         uart::puts("unified: incomplete shutdown\n");
         return;
     }
@@ -341,7 +336,7 @@ pub unsafe fn run(image: &[u8], fs: &RamFs<'_>, name: &[u8]) {
     drop(space);
     drop(server);
     #[cfg(feature = "smp")]
-    let pinned = crate::secondary::bare::pinned_pages();
+    let pinned = crate::secondary::pinned_pages();
     assert_eq!(crate::ram::free() + pinned, before);
     uart::puts(match status {
         0 => "el0: init exit 0\n",
@@ -567,14 +562,13 @@ mod jobs {
     pub unsafe fn thread_enter(pc: u64, sp: u64, tagged: u64) -> u64 {
         unsafe {
             asm!("msr daifset,#0xf","dsb ish","ic iallu","dsb ish","msr ttbr0_el1, {}","isb",in(reg)tagged);
-            let result = if crate::secondary::dynamic::stopping(crate::secondary::dynamic::current())
-            {
+            let result = if crate::primary::dynamic::stopping(crate::primary::dynamic::current()) {
                 4
             } else {
                 enter_init(pc, sp, ptr::null())
             };
             asm!("msr daifset,#0xf","msr ttbr0_el1, {}","isb",in(reg)mmu::default_kernel_ttbr0());
-            crate::secondary::dynamic::set_root(0);
+            crate::primary::dynamic::set_root(0);
             result
         }
     }
@@ -597,25 +591,25 @@ mod jobs {
             // TCR.AS=0: eight ASID bits. Zero remains the untagged kernel/shell.
             let tag = ((i + 1) as u64) << 48;
             let tagged = root | tag;
-            if crate::secondary::dynamic::active() {
-                crate::secondary::dynamic::set_root(tagged)
+            if crate::primary::dynamic::active() {
+                crate::primary::dynamic::set_root(tagged)
             } else {
                 crate::sched::current_root(tagged)
             }
             asm!("dsb ishst","msr ttbr0_el1, {}","isb",in(reg)tagged,options(nostack));
-            let result = if if crate::secondary::dynamic::active() {
-                crate::secondary::dynamic::stopping(i)
+            let result = if if crate::primary::dynamic::active() {
+                crate::primary::dynamic::stopping(i)
             } else {
-                crate::secondary::process::stopping(i)
+                crate::primary::process::stopping(i)
             } {
                 4
             } else {
                 enter_init(entry, SP, ptr::null())
             };
-            if crate::secondary::dynamic::active() {
-                crate::secondary::dynamic::drain(i);
-                crate::secondary::dynamic::release_shm(i);
-                crate::secondary::dynamic::set_root(0)
+            if crate::primary::dynamic::active() {
+                crate::primary::dynamic::drain(i);
+                crate::primary::dynamic::release_shm(i);
+                crate::primary::dynamic::set_root(0)
             } else {
                 crate::sched::current_root(0)
             }
@@ -638,40 +632,3 @@ mod jobs {
 }
 #[cfg(feature = "smp")]
 pub use jobs::*;
-
-// A distinct non-null context keeps IRQ/FIQ masked across enter_init's eret.
-// It is compared by address only and never dereferenced as a Context.
-#[cfg(feature = "smp")]
-static BARE_TAG: u64 = 0;
-#[cfg(feature = "smp")]
-pub struct BareImage(Space, u64);
-#[cfg(feature = "smp")]
-impl BareImage {
-    pub fn load(image: &[u8], id: usize, pa: usize) -> Result<Self, i64> {
-        let mut args = [0; 256];
-        args[..8].copy_from_slice(&(id as u64).to_le_bytes());
-        args[8..16].copy_from_slice(&(aspace::USER_GIB4_BASE + (49 << 21)).to_le_bytes());
-        let (space, pc) = Space::load(image, &args, &[0; 256], 0)?;
-        unsafe {
-            aspace::bare_link(space.0.root, pa + 8192, pa, true);
-        }
-        Ok(Self(space, pc))
-    }
-    // Four translation tables plus one frame per private leaf (Space::drop).
-    pub fn pinned_pages(&self) -> usize {
-        let Self(space, _) = self;
-        4 + (0..512)
-            .filter(|&k| unsafe { aspace::private_frame(space.0.root, k, false).is_some() })
-            .count()
-    }
-    /// Only on this payload's PE with DAIF masked. No scheduler context.
-    pub unsafe fn run(&self) -> u64 {
-        unsafe {
-            let Self(space, pc) = self;
-            install(space.0.root);
-            let result = enter_init(*pc, SP, ptr::addr_of!(BARE_TAG).cast());
-            install(mmu::default_kernel_ttbr0());
-            result
-        }
-    }
-}

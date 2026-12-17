@@ -459,7 +459,7 @@ unsafe fn pick_excluding(from: usize, sleeping: bool) -> usize {
     // On secondary PEs idle is a fallback, not a time slice.
     if cpu_id() != 0 {
         #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
-        let levels = crate::secondary::priorities(cpu_id());
+        let levels = crate::primary::priorities(cpu_id());
         #[cfg(not(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp")))]
         let levels = [0u8; MAX_THREADS];
         let mut best = 0;
@@ -889,7 +889,7 @@ pub unsafe fn wake_mail() {
     for i in 1..MAX_THREADS {
         let t = addr_of_mut!((*local()).threads[i]);
         if let ThreadState::MailWait(source) = (*t).state {
-            if crate::secondary::can_wake(i, source) {
+            if crate::primary::can_wake(i, source) {
                 (*t).state = ThreadState::Runnable;
                 next.get_or_insert(i);
             }
@@ -941,5 +941,5 @@ unsafe fn account_static(old: usize, tick: bool) {
         }
     }
     let switch = l.current != old;
-    crate::secondary::stats::static_point(l.current == 0, switch, tick && switch, ready, blocked)
+    crate::primary::stats::static_point(l.current == 0, switch, tick && switch, ready, blocked)
 }
