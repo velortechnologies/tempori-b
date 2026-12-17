@@ -1,8 +1,9 @@
 # USB host · EL0 `usbd` + xHCI bring-up
 
 Shared **USB Host Controller API**, `usbinit` supervisor (`user=usb`), and
-`usbd` that binds `Device::Usb0`, then on XhciPci programs rings and Run/Stop.
-Enumeration / BOT READ(10) are **not** done.
+`usbd` that binds `Device::Usb0`, then on XhciPci programs rings, Run/Stop,
+port reset, Address Device, Configure Endpoint, and BOT READ(10) LBA0 against
+`TEMPORI-USB-SECTOR0` (success banner: `usbd: bot sector0 OK`).
 
 ## Layout
 
@@ -16,7 +17,7 @@ userspace/usb/          Host Controller API + class types (library)
 userspace/usbinit/      grants Usb0 → /sbin/usbd (Driver SDK ENABLE=1)
 userspace/usbd/         EL0 USB host daemon
   main.rs               map pool → UsbHost::bind → Xhci::bring_up | DWC2 stub
-  xhci.rs               halt/reset, DCBAAP/CRCR/ERST, Run/Stop, PORTSC read
+  xhci.rs               halt/reset, Run/Stop, port PED, Address Device, BOT READ(10)
   dwc2.rs               DWC2 HC trait stub (MMIO base 0x3f980000)
 ```
 
@@ -46,11 +47,11 @@ let host = UsbHost::bind(pool)?;
 - **Dwc2** — catalogue only; host channels not programmed; local HC stub.
 - **No grant** — `bind` returns 8; local `Dwc2` HC stub.
 
-## Remaining gaps (block guest BOT READ)
+## Remaining gaps
 
-1. **Port reset / Enable Slot / Address Device / Configure Endpoint**.
-2. **Doorbell + transfer/event completion** (MSI/ITS still missing; poll later).
-3. **BOT READ(10)** of LBA 0 → `TEMPORI-USB-SECTOR0` — explicit TODO in usbd.
+1. **MSI/ITS** — event ring is **polled** (`sleep_until`); no IRQ wake.
+2. **Hub / USB_HUB=1** — hard-coded QEMU root-port EP1 OUT + EP2 IN; hub route string not programmed.
+3. **Scratchpads > 0** — collide with BOT pool pages; qemu-xhci is 0.
 4. **DWC2 host channels** on Zero / `raspi3ap`.
 
 ## Build / pack / probe
@@ -59,6 +60,7 @@ let host = UsbHost::bind(pool)?;
 cargo test -p tempori --manifest-path userspace/Cargo.toml
 USB_XHCI=1 ./run smp=2 user=usb
 just test-usb-xhci-ops   # greps usbd: xhci caps + usbd: xhci run
+just test-usb-bot        # greps usbd: bot sector0 OK
 ```
 
 Aggregate host topology smoke: `just test-usb` (optional Zero HAL:

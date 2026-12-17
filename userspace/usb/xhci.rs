@@ -40,12 +40,36 @@ pub mod usbcmd {
 /// USBSTS bits.
 pub mod usbsts {
     pub const HCH: u32 = 1 << 0;
+    pub const EINT: u32 = 1 << 3;
+    pub const PCD: u32 = 1 << 4;
     pub const CNR: u32 = 1 << 11;
 }
 
 /// CRCR low-dword flags (ring pointer in bits 63:6).
 pub mod crcr {
     pub const RCS: u64 = 1 << 0;
+}
+
+/// PORTSC bits (xHCI §5.4.8).
+pub mod portsc {
+    pub const CCS: u32 = 1 << 0;
+    pub const PED: u32 = 1 << 1;
+    pub const PR: u32 = 1 << 4;
+    pub const PP: u32 = 1 << 9;
+    pub const CSC: u32 = 1 << 17;
+    pub const PEC: u32 = 1 << 18;
+    pub const WRC: u32 = 1 << 19;
+    pub const OCC: u32 = 1 << 20;
+    pub const PRC: u32 = 1 << 21;
+    pub const PLC: u32 = 1 << 22;
+    pub const CEC: u32 = 1 << 23;
+
+    /// RWS bits software may preserve across writes (neutral mask helpers).
+    pub const PRESERVE: u32 = 0x0e00_c3e0;
+
+    pub fn speed(portsc: u32) -> u32 {
+        (portsc >> 10) & 0xf
+    }
 }
 
 /// TRB type field (bits 15:10 of dword 3).
@@ -64,6 +88,19 @@ pub mod trb_type {
     pub const TRANSFER_EVENT: u32 = 32;
     pub const COMMAND_COMPLETION: u32 = 33;
     pub const PORT_STATUS_CHANGE: u32 = 34;
+}
+
+/// Command / transfer completion codes (xHCI §6.4.5).
+pub mod trb_cc {
+    pub const SUCCESS: u32 = 1;
+    pub const SHORT_PACKET: u32 = 13;
+}
+
+/// Endpoint context EP Type field values (xHCI §6.2.3).
+pub mod ep_type {
+    pub const BULK_OUT: u32 = 2;
+    pub const CONTROL: u32 = 4;
+    pub const BULK_IN: u32 = 6;
 }
 
 /// One 16-byte TRB (little-endian fields as four dwords).
@@ -113,12 +150,128 @@ impl Trb {
         t
     }
 
+    pub fn enable_slot(cycle: bool) -> Self {
+        let mut t = Self::zero();
+        let mut ctrl = trb_type::ENABLE_SLOT << 10;
+        if cycle {
+            ctrl |= 1;
+        }
+        t.d3 = ctrl;
+        t
+    }
+
+    /// Address Device; `input_ctx` must be 16-byte aligned bus address.
+    pub fn address_device(input_ctx: u64, slot_id: u8, cycle: bool) -> Self {
+        let mut t = Self::zero();
+        t.d0 = input_ctx as u32;
+        t.d1 = (input_ctx >> 32) as u32;
+        let mut ctrl = trb_type::ADDRESS_DEVICE << 10;
+        if cycle {
+            ctrl |= 1;
+        }
+        ctrl |= (slot_id as u32) << 24;
+        t.d3 = ctrl;
+        t
+    }
+
+    pub fn configure_endpoint(input_ctx: u64, slot_id: u8, cycle: bool) -> Self {
+        let mut t = Self::zero();
+        t.d0 = input_ctx as u32;
+        t.d1 = (input_ctx >> 32) as u32;
+        let mut ctrl = trb_type::CONFIGURE_ENDPOINT << 10;
+        if cycle {
+            ctrl |= 1;
+        }
+        ctrl |= (slot_id as u32) << 24;
+        t.d3 = ctrl;
+        t
+    }
+
+    /// Setup Stage with Immediate Data (`setup` is the 8-byte USB packet).
+    /// `trt`: 0=no data, 2=OUT data, 3=IN data.
+    pub fn setup_stage(setup: [u8; 8], trt: u32, cycle: bool) -> Self {
+        let mut t = Self::zero();
+        t.d0 = u32::from_le_bytes(setup[0..4].try_into().unwrap());
+        t.d1 = u32::from_le_bytes(setup[4..8].try_into().unwrap());
+        t.d2 = 8; // Transfer Length
+        let mut ctrl = trb_type::SETUP_STAGE << 10;
+        if cycle {
+            ctrl |= 1;
+        }
+        ctrl |= 1 << 6; // IDT
+        ctrl |= (trt & 3) << 16;
+        t.d3 = ctrl;
+        t
+    }
+
+    /// Data Stage TRB; `dir_in` sets DIR.
+    pub fn data_stage(buf: u64, len: u32, dir_in: bool, cycle: bool, ioc: bool) -> Self {
+        let mut t = Self::zero();
+        t.d0 = buf as u32;
+        t.d1 = (buf >> 32) as u32;
+        t.d2 = len & 0x1_ffff;
+        let mut ctrl = trb_type::DATA_STAGE << 10;
+        if cycle {
+            ctrl |= 1;
+        }
+        if ioc {
+            ctrl |= 1 << 5;
+        }
+        if dir_in {
+            ctrl |= 1 << 16;
+        }
+        t.d3 = ctrl;
+        t
+    }
+
+    /// Status Stage TRB; `dir_in` sets DIR (IN for no-data / OUT-data status).
+    pub fn status_stage(dir_in: bool, cycle: bool, ioc: bool) -> Self {
+        let mut t = Self::zero();
+        let mut ctrl = trb_type::STATUS_STAGE << 10;
+        if cycle {
+            ctrl |= 1;
+        }
+        if ioc {
+            ctrl |= 1 << 5;
+        }
+        if dir_in {
+            ctrl |= 1 << 16;
+        }
+        t.d3 = ctrl;
+        t
+    }
+
+    /// Normal transfer TRB (bulk / interrupt data).
+    pub fn normal(buf: u64, len: u32, cycle: bool, ioc: bool) -> Self {
+        let mut t = Self::zero();
+        t.d0 = buf as u32;
+        t.d1 = (buf >> 32) as u32;
+        t.d2 = len & 0x1_ffff;
+        let mut ctrl = trb_type::NORMAL << 10;
+        if cycle {
+            ctrl |= 1;
+        }
+        if ioc {
+            ctrl |= 1 << 5;
+        }
+        t.d3 = ctrl;
+        t
+    }
+
     pub fn cycle(&self) -> bool {
         self.d3 & 1 != 0
     }
 
     pub fn trb_type(&self) -> u32 {
         (self.d3 >> 10) & 0x3f
+    }
+
+    pub fn completion_code(&self) -> u32 {
+        (self.d2 >> 24) & 0xff
+    }
+
+    pub fn slot_id(&self) -> u8 {
+        ((self.d3 >> 24) & 0xff) as u8
     }
 
     pub fn encode(self) -> [u8; TRB_SIZE] {
@@ -170,7 +323,11 @@ impl ErstEntry {
     }
 }
 
-/// Fixed offsets inside the 16-page USB DMA pool for bring-up rings.
+/// Fixed offsets inside the 16-page USB DMA pool.
+///
+/// When MaxScratchpads == 0 (typical qemu-xhci), pages from [`pool::DEV_CTX_OFF`]
+/// hold device/input contexts, EP rings, and BOT buffers. Scratchpad pages
+/// reuse the same region when scratchpads are required — BOT then refuses.
 pub mod pool {
     /// Device Context Base Address Array (64-bit pointers).
     pub const DCBAA_OFF: usize = 0;
@@ -182,8 +339,29 @@ pub mod pool {
     pub const ERST_OFF: usize = 0x3000;
     /// Scratchpad buffer array (64-bit pointers) if HC requests buffers.
     pub const SCRATCH_ARRAY_OFF: usize = 0x4000;
-    /// First scratchpad / device-context page.
+    /// First scratchpad buffer page (only when scratchpads > 0).
     pub const SCRATCH_BUF0_OFF: usize = 0x5000;
+
+    /// Output Device Context for slot 1 (32-byte contexts × ~8 entries).
+    pub const DEV_CTX_OFF: usize = 0x4000;
+    /// Input Context (control + slot + EP contexts).
+    pub const INPUT_CTX_OFF: usize = 0x5000;
+    /// EP0 transfer ring.
+    pub const EP0_RING_OFF: usize = 0x6000;
+    /// Bulk OUT transfer ring (QEMU usb-storage EP2 OUT).
+    pub const EP_OUT_RING_OFF: usize = 0x7000;
+    /// Bulk IN transfer ring (QEMU usb-storage EP1 IN).
+    pub const EP_IN_RING_OFF: usize = 0x8000;
+    /// Transfer buffers: CBW / CSW / sector / control data.
+    pub const XFER_BUF_OFF: usize = 0x9000;
+}
+
+/// Intra-page offsets inside [`pool::XFER_BUF_OFF`].
+pub mod xfer_off {
+    pub const CBW: usize = 0;
+    pub const CSW: usize = 64;
+    pub const SECTOR: usize = 128;
+    pub const CTRL: usize = 128 + 512;
 }
 
 /// Interrupter 0 register offsets relative to Runtime base (xHCI §5.5.2).
@@ -217,9 +395,28 @@ pub fn max_scratchpads(hcsparams2: u32) -> u32 {
     (hi << 5) | lo
 }
 
+/// Context Size flag from HCCPARAMS1 (1 → 64-byte contexts).
+pub fn context_size_64(hccparams1: u32) -> bool {
+    hccparams1 & (1 << 2) != 0
+}
+
 /// PORTSC offset for 1-based port index.
 pub fn portsc_offset(op_base: u64, port: u8) -> u64 {
     op_base + op::PORTSC_BASE + (port as u64 - 1) * op::PORTSC_STRIDE
+}
+
+/// Doorbell register offset from BAR0 for doorbell index `n`.
+pub fn doorbell_offset(db_base: u64, n: u8) -> u64 {
+    db_base + (n as u64) * 4
+}
+
+/// Device Context Index for endpoint number + direction (xHCI §4.5.1).
+pub fn dci(ep_num: u8, dir_in: bool) -> u8 {
+    if ep_num == 0 {
+        1
+    } else {
+        ep_num * 2 + if dir_in { 1 } else { 0 }
+    }
 }
 
 #[cfg(test)]
@@ -250,5 +447,21 @@ mod tests {
         assert_eq!(cap_length(0x0100_0020), 0x20);
         assert_eq!(max_slots(0x0400_0040), 0x40);
         assert_eq!(max_ports(0x0400_0040), 4);
+        assert!(!context_size_64(0));
+        assert!(context_size_64(1 << 2));
+    }
+
+    #[test]
+    fn dci_layout() {
+        assert_eq!(dci(0, false), 1);
+        assert_eq!(dci(2, false), 4); // EP2 OUT (QEMU MSD)
+        assert_eq!(dci(1, true), 3); // EP1 IN (QEMU MSD)
+    }
+
+    #[test]
+    fn enable_slot_trb() {
+        let t = Trb::enable_slot(true);
+        assert_eq!(t.trb_type(), trb_type::ENABLE_SLOT);
+        assert!(t.cycle());
     }
 }

@@ -1,32 +1,59 @@
-//! qemu-xhci / VL805 operational bring-up via [`UsbHost`] mediated MMIO.
+//! qemu-xhci / VL805 operational bring-up + BOT READ(10) via [`UsbHost`].
 //!
-//! Stops after Halt → Reset → pagesize → DCBAAP/CRCR/ERST → Run/Stop and a
-//! PORTSC read. Enumeration, doorbells, and BOT READ(10) are TODO — do not
-//! claim Mass Storage success from this module.
+//! Path: Halt/Reset → rings → Run → port reset/PED → Enable Slot → Address
+//! Device → SET_CONFIGURATION → Configure Endpoint → BOT READ(10) LBA0.
+//! Progress is printed as serial banners; success ends with `usbd: bot sector0 OK`.
+//! Never prints that line unless SECTOR0_MARK matches.
 
 use tempori::driver::UsbHost;
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
+use tempori::usb::bot::{sector0_matches, Cbw, Csw, SECTOR_SIZE};
 use tempori::usb::hc::{
-    Completion, DeviceAddress, Endpoint, HostController, PortId, SetupPacket,
+    Completion, DeviceAddress, Endpoint, HostController, PortId, SetupPacket, TransferStatus,
+    DIR_HOST_TO_DEVICE,
 };
 use tempori::usb::xhci::{
-    cap, crcr, max_ports, max_scratchpads, max_slots, op, pool, portsc_offset, rt, usbcmd, usbsts,
+    cap, context_size_64, crcr, dci, doorbell_offset, ep_type, max_ports, max_scratchpads,
+    max_slots, op, pool, portsc, portsc_offset, rt, trb_cc, trb_type, usbcmd, usbsts, xfer_off,
     ErstEntry, Trb, RING_TRBS,
 };
 use tempori::write;
 
-/// xHCI HostController wrapper. Bring-up only; transfers return denied.
-#[allow(dead_code)]
+/// QEMU `usb-storage` (hw/usb/dev-storage.c high-speed): EP1 IN + EP2 OUT.
+const QEMU_MSC_PORT: u8 = 1;
+const QEMU_MSC_CONFIG: u16 = 1;
+const QEMU_MSC_EP_OUT: u8 = 2;
+const QEMU_MSC_EP_IN: u8 = 1;
+const QEMU_MSC_MPS: u16 = 512;
+const EP0_MPS_HS: u16 = 64;
+
+/// xHCI HostController with DMA pool state for rings and BOT buffers.
 pub struct Xhci {
     host: UsbHost,
+    pool_va: *mut u8,
     op_base: u64,
     rt_base: u64,
+    db_base: u64,
     max_ports: u8,
+    ctx64: bool,
+    cmd_cycle: bool,
+    cmd_idx: usize,
+    evt_cycle: bool,
+    evt_idx: usize,
+    ep0_cycle: bool,
+    ep0_idx: usize,
+    ep_out_cycle: bool,
+    ep_out_idx: usize,
+    ep_in_cycle: bool,
+    ep_in_idx: usize,
+    slot_id: u8,
+    addressed: bool,
+    configured: bool,
 }
 
 impl Xhci {
-    /// Halt/reset HC, program rings from the mapped DMA pool, set Run/Stop.
+    /// Halt/reset HC, program rings, Run/Stop, then attempt enum + BOT READ(10).
     ///
     /// `pool_va` must be the mapped `USB_POOL_PAGES` object already pinned by
     /// [`UsbHost::bind`]. Pool layout: [`tempori::usb::xhci::pool`].
@@ -34,13 +61,17 @@ impl Xhci {
         let cap0 = host.read(0, cap::CAPLENGTH)?;
         let hcs1 = host.read(0, cap::HCSPARAMS1)?;
         let hcs2 = host.read(0, cap::HCSPARAMS2)?;
+        let hcc1 = host.read(0, cap::HCCPARAMS1)?;
+        let db_off = host.read(0, cap::DBOFF)? as u64 & !0x3;
         let rts_off = host.read(0, cap::RTSOFF)? as u64 & !0x1f;
         let cap_len = (cap0 & 0xff) as u64;
         let op_base = cap_len;
         let rt_base = rts_off;
+        let db_base = db_off;
         let slots = max_slots(hcs1);
         let ports = max_ports(hcs1) as u8;
         let scratch = max_scratchpads(hcs2);
+        let ctx64 = context_size_64(hcc1);
 
         write(b"usbd: xhci caps caplen=0x");
         write_hex8(cap_len as u32);
@@ -58,7 +89,6 @@ impl Xhci {
             return Err(5);
         }
 
-        // Zero the bring-up pages; SHM create already zeroed, but re-clear rings.
         unsafe {
             core::ptr::write_bytes(pool_va.add(pool::DCBAA_OFF), 0, 0x1000);
             core::ptr::write_bytes(pool_va.add(pool::CMD_RING_OFF), 0, 0x1000);
@@ -67,10 +97,10 @@ impl Xhci {
         }
 
         if scratch > 0 {
-            // TODO(xhci): allocate one page per scratchpad beyond the array.
-            // qemu-xhci often reports 0; refuse rather than half-init.
+            // Scratchpad pages collide with DEV_CTX/INPUT/EP rings in the 16-page
+            // pool. qemu-xhci reports 0; refuse rather than half-init BOT.
+            write(b"usbd: xhci scratchpads block BOT pool layout\n");
             if scratch > 8 {
-                write(b"usbd: xhci scratchpads too many\n");
                 return Err(5);
             }
             let arr = host.bus_addr(pool::SCRATCH_ARRAY_OFF, 4096)?;
@@ -94,13 +124,8 @@ impl Xhci {
         let dcbaap = host.bus_addr(pool::DCBAA_OFF, 4096)?;
         write64(&host, op_base + op::DCBAAP, dcbaap)?;
 
-        // Command ring: Link TRB at last slot → head, Toggle Cycle.
         let cmd_bus = host.bus_addr(pool::CMD_RING_OFF, 4096)?;
-        let link = Trb::link(cmd_bus, true, true);
-        unsafe {
-            let slot = pool_va.add(pool::CMD_RING_OFF + (RING_TRBS - 1) * 16) as *mut Trb;
-            slot.write_volatile(link);
-        }
+        init_ring_link(pool_va, pool::CMD_RING_OFF, cmd_bus);
         write64(&host, op_base + op::CRCR, cmd_bus | crcr::RCS)?;
 
         let evt_bus = host.bus_addr(pool::EVT_RING_OFF, 4096)?;
@@ -117,11 +142,9 @@ impl Xhci {
         let max_slots_en = if slots == 0 { 1 } else { slots };
         host.write(0, op_base + op::CONFIG, max_slots_en)?;
 
-        // Run the HC (no INTE — MSI/ITS not wired).
         let cmd = host.read(0, op_base + op::USBCMD)?;
         host.write(0, op_base + op::USBCMD, (cmd & !usbcmd::INTE) | usbcmd::RS)?;
 
-        // Poll until not halted (or timeout).
         let mut ran = false;
         for _ in 0..100 {
             let sts = host.read(0, op_base + op::USBSTS)?;
@@ -137,51 +160,761 @@ impl Xhci {
         }
         write(b"usbd: xhci run\n");
 
+        let mut xhci = Self {
+            host,
+            pool_va,
+            op_base,
+            rt_base,
+            db_base,
+            max_ports: ports,
+            ctx64,
+            cmd_cycle: true,
+            cmd_idx: 0,
+            evt_cycle: true,
+            evt_idx: 0,
+            ep0_cycle: true,
+            ep0_idx: 0,
+            ep_out_cycle: true,
+            ep_out_idx: 0,
+            ep_in_cycle: true,
+            ep_in_idx: 0,
+            slot_id: 0,
+            addressed: false,
+            configured: false,
+        };
+
+        if scratch > 0 {
+            write(b"usbd: xhci BOT blocked (scratchpads>0)\n");
+            return Ok(xhci);
+        }
+
         if ports >= 1 {
-            let psc = host.read(0, portsc_offset(op_base, 1))?;
+            let psc = xhci.host.read(0, portsc_offset(op_base, QEMU_MSC_PORT))?;
             write(b"usbd: xhci PORTSC1=0x");
             write_hex8(psc);
             write(b"\n");
         }
 
-        // TODO(xhci): enable slot, address device, configure MSC eps, BOT READ(10).
-        write(b"usbd: xhci BOT READ(10) TODO (no enum/doorbell yet)\n");
+        if let Err(e) = xhci.enumerate_and_bot() {
+            write(b"usbd: xhci enum/BOT stopped err=");
+            write_dec(e as u32);
+            write(b"\n");
+            // Bring-up itself succeeded (Run bit); leave Xhci usable for debug.
+            let _ = e;
+        }
 
-        Ok(Self {
-            host,
-            op_base,
-            rt_base,
-            max_ports: ports,
-        })
+        Ok(xhci)
     }
 
+    fn enumerate_and_bot(&mut self) -> Result<(), u64> {
+        self.port_reset(PortId(QEMU_MSC_PORT))?;
+        write(b"usbd: xhci port PED\n");
+
+        self.enable_and_address()?;
+        write(b"usbd: xhci addressed slot=");
+        write_dec(self.slot_id as u32);
+        write(b"\n");
+
+        // SET_CONFIGURATION(1) — QEMU usb-storage single config.
+        let setup = SetupPacket {
+            bm_request_type: DIR_HOST_TO_DEVICE,
+            b_request: 9,
+            w_value: QEMU_MSC_CONFIG,
+            w_index: 0,
+            w_length: 0,
+        };
+        let mut empty: [u8; 0] = [];
+        self.control(DeviceAddress(self.slot_id), &setup, &mut empty)?;
+        write(b"usbd: xhci set_config\n");
+
+        self.configure_msc_endpoints()?;
+        write(b"usbd: xhci eps configured\n");
+
+        self.bot_read10_lba0()?;
+        Ok(())
+    }
+
+    fn enable_and_address(&mut self) -> Result<(), u64> {
+        // Drain any port-status events from the reset.
+        let _ = self.drain_events_until(trb_type::COMMAND_COMPLETION, 0, 5);
+
+        self.enqueue_cmd(Trb::enable_slot(self.cmd_cycle))?;
+        self.doorbell(0, 0)?;
+        let ev = self.wait_cmd_completion()?;
+        if ev.completion_code() != trb_cc::SUCCESS {
+            write(b"usbd: xhci Enable Slot cc=");
+            write_dec(ev.completion_code());
+            write(b"\n");
+            return Err(6);
+        }
+        let slot = ev.slot_id();
+        if slot == 0 {
+            return Err(6);
+        }
+        self.slot_id = slot;
+
+        let psc = self
+            .host
+            .read(0, portsc_offset(self.op_base, QEMU_MSC_PORT))?;
+        let speed = portsc::speed(psc);
+        if speed == 0 {
+            write(b"usbd: xhci port speed unknown\n");
+            return Err(6);
+        }
+
+        self.init_ep_ring(pool::EP0_RING_OFF)?;
+        self.build_address_input(speed)?;
+
+        let input_bus = self.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
+        let dev_bus = self.host.bus_addr(pool::DEV_CTX_OFF, 4096)?;
+        unsafe {
+            let dcbaa = self.pool_va.add(pool::DCBAA_OFF) as *mut u64;
+            dcbaa.add(slot as usize).write_volatile(dev_bus);
+            core::ptr::write_bytes(self.pool_va.add(pool::DEV_CTX_OFF), 0, 0x1000);
+        }
+
+        self.enqueue_cmd(Trb::address_device(input_bus, slot, self.cmd_cycle))?;
+        self.doorbell(0, 0)?;
+        let ev = self.wait_cmd_completion()?;
+        if ev.completion_code() != trb_cc::SUCCESS {
+            write(b"usbd: xhci Address Device cc=");
+            write_dec(ev.completion_code());
+            write(b"\n");
+            return Err(6);
+        }
+        self.addressed = true;
+        Ok(())
+    }
+
+    fn build_address_input(&mut self, speed: u32) -> Result<(), u64> {
+        let cs = self.ctx_stride();
+        unsafe {
+            core::ptr::write_bytes(self.pool_va.add(pool::INPUT_CTX_OFF), 0, 0x1000);
+        }
+        // Input Control: Add Slot + EP0.
+        self.write_ctx_u32(pool::INPUT_CTX_OFF, 0, 0)?; // Drop
+        self.write_ctx_u32(pool::INPUT_CTX_OFF, 4, (1 << 0) | (1 << 1))?; // Add
+
+        let slot_off = pool::INPUT_CTX_OFF + cs; // after Input Control Context
+        // Slot Context: Context Entries=1, Speed, Root Hub Port Number.
+        let dw0 = (1u32 << 27) | ((speed & 0xf) << 20);
+        let dw1 = (QEMU_MSC_PORT as u32) << 16;
+        self.write_ctx_u32(slot_off, 0, dw0)?;
+        self.write_ctx_u32(slot_off, 4, dw1)?;
+
+        let ep0_off = slot_off + cs;
+        let ep0_bus = self.host.bus_addr(pool::EP0_RING_OFF, 4096)?;
+        // EP0: Control Bi, CErr=3, Max Packet Size, dequeue | DCS=1.
+        let ep_dw1 = (3 << 1) | (ep_type::CONTROL << 3) | ((EP0_MPS_HS as u32) << 16);
+        self.write_ctx_u32(ep0_off, 0, 0)?;
+        self.write_ctx_u32(ep0_off, 4, ep_dw1)?;
+        self.write_ctx_u32(ep0_off, 8, (ep0_bus as u32) | 1)?; // DCS
+        self.write_ctx_u32(ep0_off, 12, (ep0_bus >> 32) as u32)?;
+        self.write_ctx_u32(ep0_off, 16, 8)?; // Average TRB Length
+        Ok(())
+    }
+
+    fn configure_msc_endpoints(&mut self) -> Result<(), u64> {
+        if !self.addressed {
+            return Err(8);
+        }
+        self.init_ep_ring(pool::EP_OUT_RING_OFF)?;
+        self.init_ep_ring(pool::EP_IN_RING_OFF)?;
+
+        let cs = self.ctx_stride();
+        unsafe {
+            core::ptr::write_bytes(self.pool_va.add(pool::INPUT_CTX_OFF), 0, 0x1000);
+        }
+        let dci_out = dci(QEMU_MSC_EP_OUT, false);
+        let dci_in = dci(QEMU_MSC_EP_IN, true);
+        // Add Slot (update Context Entries) + bulk EPs; keep EP0.
+        let add = (1 << 0) | (1 << dci_out) | (1 << dci_in);
+        self.write_ctx_u32(pool::INPUT_CTX_OFF, 0, 0)?;
+        self.write_ctx_u32(pool::INPUT_CTX_OFF, 4, add)?;
+
+        let slot_off = pool::INPUT_CTX_OFF + cs;
+        let entries = core::cmp::max(dci_out, dci_in) as u32;
+        let psc = self
+            .host
+            .read(0, portsc_offset(self.op_base, QEMU_MSC_PORT))?;
+        let speed = portsc::speed(psc);
+        let dw0 = (entries << 27) | ((speed & 0xf) << 20);
+        let dw1 = (QEMU_MSC_PORT as u32) << 16;
+        self.write_ctx_u32(slot_off, 0, dw0)?;
+        self.write_ctx_u32(slot_off, 4, dw1)?;
+
+        let out_bus = self.host.bus_addr(pool::EP_OUT_RING_OFF, 4096)?;
+        let in_bus = self.host.bus_addr(pool::EP_IN_RING_OFF, 4096)?;
+        self.write_ep_ctx(slot_off + cs * dci_out as usize, ep_type::BULK_OUT, out_bus)?;
+        self.write_ep_ctx(slot_off + cs * dci_in as usize, ep_type::BULK_IN, in_bus)?;
+
+        let input_bus = self.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
+        self.enqueue_cmd(Trb::configure_endpoint(input_bus, self.slot_id, self.cmd_cycle))?;
+        self.doorbell(0, 0)?;
+        let ev = self.wait_cmd_completion()?;
+        if ev.completion_code() != trb_cc::SUCCESS {
+            write(b"usbd: xhci Configure Endpoint cc=");
+            write_dec(ev.completion_code());
+            write(b"\n");
+            return Err(6);
+        }
+        self.configured = true;
+        Ok(())
+    }
+
+    fn write_ep_ctx(&mut self, off: usize, ty: u32, ring_bus: u64) -> Result<(), u64> {
+        let dw1 = (3 << 1) | (ty << 3) | ((QEMU_MSC_MPS as u32) << 16);
+        self.write_ctx_u32(off, 0, 0)?;
+        self.write_ctx_u32(off, 4, dw1)?;
+        self.write_ctx_u32(off, 8, (ring_bus as u32) | 1)?;
+        self.write_ctx_u32(off, 12, (ring_bus >> 32) as u32)?;
+        self.write_ctx_u32(off, 16, QEMU_MSC_MPS as u32)?;
+        Ok(())
+    }
+
+    fn bot_read10_lba0(&mut self) -> Result<(), u64> {
+        if !self.configured {
+            return Err(8);
+        }
+        // Clear unit attention / not-ready after first attach (QEMU SCSI).
+        let _ = self.bot_command(&Cbw::test_unit_ready(1), None);
+        let mut sense = [0u8; 18];
+        let _ = self.bot_command(&Cbw::request_sense(2, 18), Some((&mut sense, true)));
+        let _ = self.bot_command(&Cbw::test_unit_ready(3), None);
+
+        let mut sector = [0u8; SECTOR_SIZE];
+        let mut ok = false;
+        for attempt in 0..3u32 {
+            let tag = 10 + attempt;
+            match self.bot_command(&Cbw::read10(tag, 0, 1), Some((&mut sector, true))) {
+                Ok(csw) if csw.passed(tag) && sector0_matches(&sector) => {
+                    ok = true;
+                    break;
+                }
+                Ok(csw) => {
+                    write(b"usbd: xhci CSW status=");
+                    write_dec(csw.b_csw_status as u32);
+                    write(b" attempt=");
+                    write_dec(attempt);
+                    write(b"\n");
+                    let mut sense = [0u8; 18];
+                    let _ = self.bot_command(
+                        &Cbw::request_sense(20 + attempt, 18),
+                        Some((&mut sense, true)),
+                    );
+                }
+                Err(e) => {
+                    write(b"usbd: xhci BOT xfer err=");
+                    write_dec(e as u32);
+                    write(b"\n");
+                    return Err(e);
+                }
+            }
+        }
+        if !ok {
+            write(b"usbd: xhci sector0 mismatch or CSW fail\n");
+            return Err(6);
+        }
+        write(b"usbd: bot sector0 OK\n");
+        Ok(())
+    }
+
+    /// BOT transaction: CBW OUT → optional data → CSW IN.
+    fn bot_command(
+        &mut self,
+        cbw: &Cbw,
+        data: Option<(&mut [u8], bool)>,
+    ) -> Result<Csw, u64> {
+        let cbw_bytes = cbw.encode();
+        let xfer_page = self.host.bus_addr(pool::XFER_BUF_OFF, 4096)?;
+        let cbw_bus = xfer_page + xfer_off::CBW as u64;
+        let csw_bus = xfer_page + xfer_off::CSW as u64;
+        let data_bus = xfer_page + xfer_off::SECTOR as u64;
+
+        unsafe {
+            let base = self.pool_va.add(pool::XFER_BUF_OFF);
+            core::ptr::write_bytes(base, 0, 4096);
+            core::ptr::copy_nonoverlapping(cbw_bytes.as_ptr(), base.add(xfer_off::CBW), Cbw::LEN);
+        }
+
+        self.enqueue_ep_out(Trb::normal(cbw_bus, Cbw::LEN as u32, self.ep_out_cycle, true))?;
+        self.doorbell(self.slot_id, dci(QEMU_MSC_EP_OUT, false))?;
+        self.wait_transfer_ok()?;
+
+        if let Some((buf, dir_in)) = data {
+            let len = buf.len();
+            if len == 0 || len > 1024 {
+                return Err(3);
+            }
+            if !dir_in {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        buf.as_ptr(),
+                        self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::SECTOR),
+                        len,
+                    );
+                }
+            }
+            if dir_in {
+                self.enqueue_ep_in(Trb::normal(data_bus, len as u32, self.ep_in_cycle, true))?;
+                self.doorbell(self.slot_id, dci(QEMU_MSC_EP_IN, true))?;
+            } else {
+                self.enqueue_ep_out(Trb::normal(data_bus, len as u32, self.ep_out_cycle, true))?;
+                self.doorbell(self.slot_id, dci(QEMU_MSC_EP_OUT, false))?;
+            }
+            self.wait_transfer_ok()?;
+            if dir_in {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::SECTOR),
+                        buf.as_mut_ptr(),
+                        len,
+                    );
+                }
+            }
+        }
+
+        self.enqueue_ep_in(Trb::normal(csw_bus, Csw::LEN as u32, self.ep_in_cycle, true))?;
+        self.doorbell(self.slot_id, dci(QEMU_MSC_EP_IN, true))?;
+        self.wait_transfer_ok()?;
+
+        let mut csw_buf = [0u8; Csw::LEN];
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::CSW),
+                csw_buf.as_mut_ptr(),
+                Csw::LEN,
+            );
+        }
+        Csw::decode(&csw_buf)
+    }
+
+    fn ctx_stride(&self) -> usize {
+        if self.ctx64 {
+            64
+        } else {
+            32
+        }
+    }
+
+    fn write_ctx_u32(&mut self, base: usize, off: usize, val: u32) -> Result<(), u64> {
+        unsafe {
+            let p = self.pool_va.add(base + off) as *mut u32;
+            p.write_volatile(val);
+        }
+        Ok(())
+    }
+
+    fn init_ep_ring(&mut self, ring_off: usize) -> Result<(), u64> {
+        unsafe {
+            core::ptr::write_bytes(self.pool_va.add(ring_off), 0, 0x1000);
+        }
+        let bus = self.host.bus_addr(ring_off, 4096)?;
+        init_ring_link(self.pool_va, ring_off, bus);
+        match ring_off {
+            pool::EP0_RING_OFF => {
+                self.ep0_cycle = true;
+                self.ep0_idx = 0;
+            }
+            pool::EP_OUT_RING_OFF => {
+                self.ep_out_cycle = true;
+                self.ep_out_idx = 0;
+            }
+            pool::EP_IN_RING_OFF => {
+                self.ep_in_cycle = true;
+                self.ep_in_idx = 0;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn enqueue_cmd(&mut self, mut trb: Trb) -> Result<(), u64> {
+        if self.cmd_idx >= RING_TRBS - 1 {
+            return Err(5);
+        }
+        // Preserve type/flags from constructor; force cycle bit.
+        if self.cmd_cycle {
+            trb.d3 |= 1;
+        } else {
+            trb.d3 &= !1;
+        }
+        unsafe {
+            let p = self.pool_va.add(pool::CMD_RING_OFF + self.cmd_idx * 16) as *mut Trb;
+            p.write_volatile(trb);
+        }
+        self.cmd_idx += 1;
+        Ok(())
+    }
+
+    fn enqueue_ep0(&mut self, mut trb: Trb) -> Result<(), u64> {
+        if self.ep0_idx >= RING_TRBS - 1 {
+            return Err(5);
+        }
+        if self.ep0_cycle {
+            trb.d3 |= 1;
+        } else {
+            trb.d3 &= !1;
+        }
+        unsafe {
+            let p = self.pool_va.add(pool::EP0_RING_OFF + self.ep0_idx * 16) as *mut Trb;
+            p.write_volatile(trb);
+        }
+        self.ep0_idx += 1;
+        Ok(())
+    }
+
+    fn enqueue_ep_out(&mut self, mut trb: Trb) -> Result<(), u64> {
+        if self.ep_out_idx >= RING_TRBS - 1 {
+            return Err(5);
+        }
+        if self.ep_out_cycle {
+            trb.d3 |= 1;
+        } else {
+            trb.d3 &= !1;
+        }
+        unsafe {
+            let p = self.pool_va.add(pool::EP_OUT_RING_OFF + self.ep_out_idx * 16) as *mut Trb;
+            p.write_volatile(trb);
+        }
+        self.ep_out_idx += 1;
+        Ok(())
+    }
+
+    fn enqueue_ep_in(&mut self, mut trb: Trb) -> Result<(), u64> {
+        if self.ep_in_idx >= RING_TRBS - 1 {
+            return Err(5);
+        }
+        if self.ep_in_cycle {
+            trb.d3 |= 1;
+        } else {
+            trb.d3 &= !1;
+        }
+        unsafe {
+            let p = self.pool_va.add(pool::EP_IN_RING_OFF + self.ep_in_idx * 16) as *mut Trb;
+            p.write_volatile(trb);
+        }
+        self.ep_in_idx += 1;
+        Ok(())
+    }
+
+    fn doorbell(&self, slot: u8, target: u8) -> Result<(), u64> {
+        let off = doorbell_offset(self.db_base, slot);
+        self.host.write(0, off, target as u32)
+    }
+
+    fn wait_cmd_completion(&mut self) -> Result<Trb, u64> {
+        for _ in 0..500 {
+            if let Some(ev) = self.poll_event()? {
+                match ev.trb_type() {
+                    trb_type::COMMAND_COMPLETION => return Ok(ev),
+                    trb_type::PORT_STATUS_CHANGE => {
+                        self.clear_port_change(QEMU_MSC_PORT)?;
+                    }
+                    _ => {}
+                }
+            } else {
+                sleep_until(now() + 1_000_000);
+            }
+        }
+        write(b"usbd: xhci cmd completion timeout\n");
+        Err(6)
+    }
+
+    fn wait_transfer_ok(&mut self) -> Result<(), u64> {
+        for _ in 0..500 {
+            if let Some(ev) = self.poll_event()? {
+                match ev.trb_type() {
+                    trb_type::TRANSFER_EVENT => {
+                        let cc = ev.completion_code();
+                        if cc == trb_cc::SUCCESS || cc == trb_cc::SHORT_PACKET {
+                            return Ok(());
+                        }
+                        write(b"usbd: xhci transfer cc=");
+                        write_dec(cc);
+                        write(b"\n");
+                        return Err(6);
+                    }
+                    trb_type::PORT_STATUS_CHANGE => {
+                        self.clear_port_change(QEMU_MSC_PORT)?;
+                    }
+                    _ => {}
+                }
+            } else {
+                sleep_until(now() + 1_000_000);
+            }
+        }
+        write(b"usbd: xhci transfer timeout\n");
+        Err(6)
+    }
+
+    fn drain_events_until(
+        &mut self,
+        want: u32,
+        _slot: u8,
+        max_idle: u32,
+    ) -> Result<Option<Trb>, u64> {
+        let mut idle = 0u32;
+        while idle < max_idle {
+            if let Some(ev) = self.poll_event()? {
+                idle = 0;
+                if ev.trb_type() == want {
+                    return Ok(Some(ev));
+                }
+                if ev.trb_type() == trb_type::PORT_STATUS_CHANGE {
+                    self.clear_port_change(QEMU_MSC_PORT)?;
+                }
+            } else {
+                idle += 1;
+                sleep_until(now() + 500_000);
+            }
+        }
+        Ok(None)
+    }
+
+    fn poll_event(&mut self) -> Result<Option<Trb>, u64> {
+        let trb = unsafe {
+            let p = self.pool_va.add(pool::EVT_RING_OFF + self.evt_idx * 16) as *const Trb;
+            p.read_volatile()
+        };
+        if trb.cycle() != self.evt_cycle {
+            return Ok(None);
+        }
+        self.evt_idx += 1;
+        if self.evt_idx == RING_TRBS {
+            self.evt_idx = 0;
+            self.evt_cycle = !self.evt_cycle;
+        }
+        // Advance ERDP to next dequeue position (clear EHB).
+        let evt_bus = self.host.bus_addr(pool::EVT_RING_OFF, 4096)?;
+        let erdp = evt_bus + (self.evt_idx as u64) * 16;
+        write64(&self.host, self.rt_base + rt::ERDP, erdp)?;
+        // Clear USBSTS EINT if set (RW1C).
+        let sts = self.host.read(0, self.op_base + op::USBSTS)?;
+        if sts & usbsts::EINT != 0 {
+            self.host
+                .write(0, self.op_base + op::USBSTS, usbsts::EINT)?;
+        }
+        Ok(Some(trb))
+    }
+
+    fn clear_port_change(&self, port: u8) -> Result<(), u64> {
+        let off = portsc_offset(self.op_base, port);
+        let psc = self.host.read(0, off)?;
+        let clear = psc
+            & (portsc::CSC
+                | portsc::PEC
+                | portsc::WRC
+                | portsc::OCC
+                | portsc::PRC
+                | portsc::PLC
+                | portsc::CEC);
+        if clear != 0 {
+            let neutral = (psc & portsc::PRESERVE) | clear;
+            self.host.write(0, off, neutral)?;
+        }
+        Ok(())
+    }
 }
 
 impl HostController for Xhci {
     fn port_reset(&mut self, port: PortId) -> Result<(), u64> {
-        // TODO(xhci): write PORTSC PR, wait for PED; needs event ring / poll.
-        let _ = (self.op_base, self.rt_base, port, self.max_ports);
-        Err(8)
+        if port.0 == 0 || port.0 > self.max_ports {
+            return Err(3);
+        }
+        let off = portsc_offset(self.op_base, port.0);
+        let psc = self.host.read(0, off)?;
+        if psc & portsc::CCS == 0 {
+            write(b"usbd: xhci port no CCS\n");
+            return Err(6);
+        }
+        // Power on if needed, then assert PR (preserve RWS, clear RW1C).
+        let mut v = (psc & portsc::PRESERVE) | portsc::PP | portsc::PR;
+        v |= portsc::CSC
+            | portsc::PEC
+            | portsc::WRC
+            | portsc::OCC
+            | portsc::PRC
+            | portsc::PLC
+            | portsc::CEC;
+        self.host.write(0, off, v)?;
+
+        let mut ped = false;
+        for _ in 0..500 {
+            let s = self.host.read(0, off)?;
+            if s & portsc::PR == 0 && s & portsc::PED != 0 {
+                ped = true;
+                // Clear PRC / CSC.
+                let clear = s
+                    & (portsc::CSC
+                        | portsc::PEC
+                        | portsc::WRC
+                        | portsc::OCC
+                        | portsc::PRC
+                        | portsc::PLC
+                        | portsc::CEC);
+                self.host
+                    .write(0, off, (s & portsc::PRESERVE) | clear | portsc::PP)?;
+                break;
+            }
+            // Consume PSC events while waiting.
+            while let Some(ev) = self.poll_event()? {
+                if ev.trb_type() == trb_type::PORT_STATUS_CHANGE {
+                    // already clearing via PORTSC poll
+                }
+            }
+            sleep_until(now() + 1_000_000);
+        }
+        if !ped {
+            write(b"usbd: xhci port reset PED timeout PORTSC=0x");
+            let s = self.host.read(0, off).unwrap_or(0);
+            write_hex8(s);
+            write(b"\n");
+            return Err(6);
+        }
+        Ok(())
     }
 
     fn control(
         &mut self,
-        _addr: DeviceAddress,
-        _setup: &SetupPacket,
-        _data: &mut [u8],
+        addr: DeviceAddress,
+        setup: &SetupPacket,
+        data: &mut [u8],
     ) -> Result<Completion, u64> {
-        // TODO(xhci): Setup/Data/Status TRBs on EP0 transfer ring + doorbell.
-        Err(8)
+        if !self.addressed || addr.0 != self.slot_id {
+            return Err(8);
+        }
+        let pkt = setup.encode();
+        let len = setup.w_length as usize;
+        let dir_in = setup.bm_request_type & 0x80 != 0;
+        let has_data = len > 0;
+        if has_data && data.len() < len {
+            return Err(3);
+        }
+
+        let trt = if !has_data {
+            0
+        } else if dir_in {
+            3
+        } else {
+            2
+        };
+        self.enqueue_ep0(Trb::setup_stage(pkt, trt, self.ep0_cycle))?;
+
+        if has_data {
+            let xfer_page = self.host.bus_addr(pool::XFER_BUF_OFF, 4096)?;
+            let ctrl_bus = xfer_page + xfer_off::CTRL as u64;
+            if !dir_in {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        data.as_ptr(),
+                        self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::CTRL),
+                        len,
+                    );
+                }
+            } else {
+                unsafe {
+                    core::ptr::write_bytes(
+                        self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::CTRL),
+                        0,
+                        len,
+                    );
+                }
+            }
+            self.enqueue_ep0(Trb::data_stage(
+                ctrl_bus,
+                len as u32,
+                dir_in,
+                self.ep0_cycle,
+                false,
+            ))?;
+        }
+
+        // Status DIR: IN if no data or OUT data; OUT if IN data.
+        let status_in = !has_data || !dir_in;
+        self.enqueue_ep0(Trb::status_stage(status_in, self.ep0_cycle, true))?;
+        self.doorbell(self.slot_id, 1)?;
+        self.wait_transfer_ok()?;
+
+        if has_data && dir_in {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::CTRL),
+                    data.as_mut_ptr(),
+                    len,
+                );
+            }
+        }
+        Ok(Completion {
+            status: TransferStatus::Ok,
+            actual_len: if has_data { len } else { 0 },
+        })
     }
 
-    fn bulk_in(&mut self, _ep: Endpoint, _buf: &mut [u8]) -> Result<Completion, u64> {
-        // TODO(xhci): Normal TRBs for MSC bulk IN after Configure Endpoint.
-        Err(8)
+    fn bulk_in(&mut self, ep: Endpoint, buf: &mut [u8]) -> Result<Completion, u64> {
+        if !self.configured || ep.addr.0 != self.slot_id || !ep.dir_in {
+            return Err(8);
+        }
+        if buf.is_empty() || buf.len() > 1024 {
+            return Err(3);
+        }
+        let xfer_page = self.host.bus_addr(pool::XFER_BUF_OFF, 4096)?;
+        // Reuse SECTOR region for small bulk IN.
+        let bus = xfer_page + xfer_off::SECTOR as u64;
+        unsafe {
+            core::ptr::write_bytes(
+                self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::SECTOR),
+                0,
+                buf.len(),
+            );
+        }
+        self.enqueue_ep_in(Trb::normal(bus, buf.len() as u32, self.ep_in_cycle, true))?;
+        self.doorbell(self.slot_id, dci(ep.number, true))?;
+        self.wait_transfer_ok()?;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::SECTOR),
+                buf.as_mut_ptr(),
+                buf.len(),
+            );
+        }
+        Ok(Completion {
+            status: TransferStatus::Ok,
+            actual_len: buf.len(),
+        })
     }
 
-    fn bulk_out(&mut self, _ep: Endpoint, _buf: &[u8]) -> Result<Completion, u64> {
-        // TODO(xhci): Normal TRBs for MSC bulk OUT (CBW / data).
-        Err(8)
+    fn bulk_out(&mut self, ep: Endpoint, buf: &[u8]) -> Result<Completion, u64> {
+        if !self.configured || ep.addr.0 != self.slot_id || ep.dir_in {
+            return Err(8);
+        }
+        if buf.is_empty() || buf.len() > 1024 {
+            return Err(3);
+        }
+        let xfer_page = self.host.bus_addr(pool::XFER_BUF_OFF, 4096)?;
+        let bus = xfer_page + xfer_off::CBW as u64;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                buf.as_ptr(),
+                self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::CBW),
+                buf.len(),
+            );
+        }
+        self.enqueue_ep_out(Trb::normal(bus, buf.len() as u32, self.ep_out_cycle, true))?;
+        self.doorbell(self.slot_id, dci(ep.number, false))?;
+        self.wait_transfer_ok()?;
+        Ok(Completion {
+            status: TransferStatus::Ok,
+            actual_len: buf.len(),
+        })
+    }
+}
+
+fn init_ring_link(pool_va: *mut u8, ring_off: usize, ring_bus: u64) {
+    let link = Trb::link(ring_bus, true, true);
+    unsafe {
+        let slot = pool_va.add(ring_off + (RING_TRBS - 1) * 16) as *mut Trb;
+        slot.write_volatile(link);
     }
 }
 

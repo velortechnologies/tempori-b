@@ -66,6 +66,35 @@ impl Cbw {
         }
     }
 
+    /// TEST UNIT READY (no data stage).
+    pub fn test_unit_ready(tag: u32) -> Self {
+        Self {
+            d_cbw_signature: CBW_SIGNATURE,
+            d_cbw_tag: tag,
+            d_cbw_data_transfer_length: 0,
+            bm_cbw_flags: Self::FLAG_OUT,
+            b_cbw_lun: 0,
+            b_cbw_cb_length: 6,
+            cbw_cb: [0u8; 16],
+        }
+    }
+
+    /// REQUEST SENSE (data IN, typically 18 bytes).
+    pub fn request_sense(tag: u32, alloc_len: u8) -> Self {
+        let mut cb = [0u8; 16];
+        cb[0] = ScsiOpcode::RequestSense as u8;
+        cb[4] = alloc_len;
+        Self {
+            d_cbw_signature: CBW_SIGNATURE,
+            d_cbw_tag: tag,
+            d_cbw_data_transfer_length: alloc_len as u32,
+            bm_cbw_flags: Self::FLAG_IN,
+            b_cbw_lun: 0,
+            b_cbw_cb_length: 6,
+            cbw_cb: cb,
+        }
+    }
+
     pub fn encode(self) -> [u8; Self::LEN] {
         let mut b = [0u8; Self::LEN];
         b[0..4].copy_from_slice(&self.d_cbw_signature.to_le_bytes());

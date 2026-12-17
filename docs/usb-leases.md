@@ -81,20 +81,17 @@ Without `highmem-ecam=off`, bind returns **5** (ECAM walk sees empty config).
 Errors match the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
 8 denied, 12 no frames.
 
-## Gaps (honest) — guest BOT still blocked
+## Gaps (honest)
 
-1. **xHCI bring-up (partial)** — `user=usb` + `USB_XHCI=1` grants Usb0 via
-   `usbinit`, binds BAR0, programs DCBAAP/CRCR/ERST, sets Run/Stop, reads
-   PORTSC (`usbd: xhci caps` / `usbd: xhci run`). Port reset, Enable Slot,
-   Address Device, Configure Endpoint, and doorbells are still TODO.
-2. **MSI → GIC ITS** — no interrupt completion path; bring-up polls USBSTS only.
-3. **BOT READ(10)** — MSC bulk endpoints are not configured; LBA0 /
-   `TEMPORI-USB-SECTOR0` is **not** proven. Do not treat Run/Stop as storage OK.
+1. **xHCI + BOT (QEMU virt)** — `user=usb` + `USB_XHCI=1` → port PED, Address
+   Device, Configure Endpoint (QEMU MSD EP1 IN / EP2 OUT), BOT READ(10) LBA0
+   → `usbd: bot sector0 OK` (`just test-usb-bot`). Event ring is polled.
+2. **MSI → GIC ITS** — no IRQ wake; usbd polls the event ring with `sleep_until`.
+3. **Hub / USB_HUB=1** — root-port only; hub route string not programmed.
 4. **DWC2 activation** — constants and backend id exist for Zero / `raspi3ap`;
    this board profile still selects `XhciPci` only.
 5. **Noncoherent sync / IOMMU** — out of scope; QEMU virt is coherent identity.
 6. **Default `just test` machine** — unchanged (`highmem-ecam` stays on unless
    USB scripts / `USB_XHCI=1` add `highmem-ecam=off`).
 
-Guest probe: `just test-usb-xhci-ops` (or
-`USB_XHCI=1 ./run smp=2 user=usb`). Default `just test` is unchanged.
+Guest probes: `just test-usb-xhci-ops`, `just test-usb-bot`.

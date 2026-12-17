@@ -86,9 +86,7 @@ fn run() -> Result<(), u64> {
             announce_bound(&host);
             match host.backend() {
                 UsbBackend::XhciPci => {
-                    let xhci = Xhci::bring_up(host, pool_va)?;
-                    // Transfer path not ready — HostController methods still Err(8).
-                    let _ = xhci;
+                    let _xhci = Xhci::bring_up(host, pool_va)?;
                 }
                 UsbBackend::Dwc2 => {
                     write(b"usbd: Dwc2 - awaiting live MMIO + host channels\n");
