@@ -25,3 +25,8 @@ mod devfs;
 #[cfg(test)]
 #[path = "wifid/protocol.rs"]
 mod sdio_protocol;
+#[cfg(test)]
+mod ethercat;
+#[cfg(test)]
+#[path="ethercatd/frame.rs"]
+mod ec_frame;

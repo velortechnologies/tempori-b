@@ -1,39 +1,61 @@
-//! CPU0 view of the scheduled userspace device table. No PID disclosure.
 use super::{Backend, entry};
 pub struct Dev;
-fn node() -> Option<[u8; 4]> {
-    let v = tempori::bootctl::request(40) & 511;
-    if !(0x100..=0x109).contains(&v) {
-        return None;
+pub struct EthercatOnly;
+fn node(mut index: u64, only: bool, out: &mut [u8]) -> i64 {
+    let g = tempori::bootctl::request(40);
+    if g < 0 {
+        return 0;
     }
-    Some([b'i', b'2', b'c', b'0' + (v - 0x100) as u8])
+    if !only {
+        if g & 512 != 0 {
+            if index == 0 {
+                return entry(b"gpio0", false, out);
+            }
+            index -= 1
+        }
+        let v = g & 511;
+        if (256..=265).contains(&v) {
+            if index == 0 {
+                return entry(&[b'i', b'2', b'c', b'0' + (v - 256) as u8], false, out);
+            }
+            index -= 1;
+        }
+    }
+    let id = (g >> 10) & 15;
+    if index == 0 && (1..=10).contains(&id) {
+        let mut name = *b"ethercat0";
+        name[8] += id as u8 - 1;
+        return entry(&name, false, out);
+    }
+    0
 }
-impl Backend for Dev {
-    fn list(&self, p: &[u8], i: u64, out: &mut [u8]) -> i64 {
-        if p != b"/" {
-            return -2;
+macro_rules! backend {
+    ($t:ty,$only:expr) => {
+        impl Backend for $t {
+            fn list(&self, p: &[u8], i: u64, out: &mut [u8]) -> i64 {
+                if p != b"/" {
+                    return -2;
+                }
+                node(i, $only, out)
+            }
+            fn read(&self, p: &[u8], _: u64, _: &mut [u8]) -> i64 {
+                if p == b"/" {
+                    return -21;
+                }
+                let mut buf = [0; 16];
+                for i in 0..3 {
+                    let n = node(i, $only, &mut buf);
+                    if n <= 0 {
+                        break;
+                    }
+                    if p.strip_prefix(b"/") == Some(&buf[..n as usize]) {
+                        return -95;
+                    }
+                }
+                -2
+            }
         }
-        let g = tempori::bootctl::request(40);
-        let has = g >= 0 && g & 512 != 0;
-        if i == 0 && has {
-            return entry(b"gpio0", false, out);
-        }
-        if i != has as u64 {
-            return 0;
-        }
-        node().map_or(0, |n| entry(&n, false, out))
-    }
-    fn read(&self, p: &[u8], _off: u64, _out: &mut [u8]) -> i64 {
-        if p == b"/" {
-            return -21;
-        }
-        let g = tempori::bootctl::request(40);
-        if (p == b"/gpio0" && g >= 0 && g & 512 != 0)
-            || node().is_some_and(|n| p.strip_prefix(b"/") == Some(n.as_slice()))
-        {
-            -95
-        } else {
-            -2
-        }
-    }
+    };
 }
+backend!(Dev, false);
+backend!(EthercatOnly, true);

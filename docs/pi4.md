@@ -214,9 +214,9 @@ three consecutive relaunches, including the control reply on each.
 
 Read-only EtherCAT bench check (Pi devfs, dedicated direct cable):
 use ecprobe instead of start net, once per boot (GENET DMA quarantine).
-genetd sends eight BRD reads of AL Status 0x0130, no state writes,
+ecprobe now asks ethercatd for eight BRD reads of AL Status 0x0130, no state writes,
 PDOs or motor commands. Pi 4: PHY 100 full, 8/8 WKC=1 AL=0001.
-Test parser: rustc --edition 2024 --test userspace/genetd/ec.rs -o target/ec-test && target/ec-test
+Current service and SDK: see ethercat.md; standalone GENET probe superseded.
 
 Update: on this BCM4345 revision a one-word skew after warm restart
 was visible via alternating ChipCommon/EROM reads. A single conditional

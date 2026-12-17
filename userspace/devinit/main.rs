@@ -28,27 +28,65 @@ fn drain(p: Pid) {
 }
 #[derive(Default)]
 struct Registry {
+    ec: Option<(u8, Pid)>,
     net: Option<[Pid; 3]>,
     gpio: Option<Pid>,
     bus: Option<(u8, Pid)>,
 }
 impl Registry {
-    fn probe(&self, ec: bool) -> Result<(), u64> {
-        if ec && self.net.is_some() {
+    fn start_ec(&mut self, id: u8) -> Result<(), u64> {
+        if self.net.is_some() || self.ec.is_some() {
             return Err(2);
         }
-        let pid = if ec {
-            launch(2, b"/sbin/genetd", 0x88a4)?
-        } else {
-            launch(3, b"/sbin/wifid", 0)?
-        };
-        if let Err(e) = grant(pid, if ec { Device::Genet } else { Device::Wifi })
-            .and_then(|_| resume(pid).map(|_| ()))
-        {
+        let p = launch(2, b"/sbin/ethercatd", devfs::arg(id).ok_or(3u64)?)?;
+        let res = (|| {
+            grant(p, Device::Genet)?;
+            resume(p)?;
+            if recv(p, now() + 3_800_000_000)?
+                != devfs::REGISTER | (tempori::ethercat::BASE + id as u64)
+            {
+                return Err(8);
+            }
+            self.ec = Some((id, p));
+            Ok(())
+        })();
+        if res.is_err() {
+            drain(p)
+        }
+        res
+    }
+    fn ec_client(&self, id: u8) -> Result<(), u64> {
+        let p = launch(1, b"/sbin/ecprobe", devfs::arg(id).ok_or(3u64)?)?;
+        let res = (|| {
+            resume(p)?;
+            let req = recv(p, deadline())?;
+            let Some((_, server)) = self
+                .ec
+                .filter(|(i, _)| req == devfs::OPEN | (tempori::ethercat::BASE + *i as u64))
+            else {
+                send(p, u64::MAX)?;
+                return Err(3);
+            };
+            connect(p, server)?;
+            send(server, p)?;
+            send(p, server)?;
+            if wait(p, deadline())? != 0 {
+                return Err(5);
+            }
+            Ok(())
+        })();
+        if res.is_err() {
+            drain(p)
+        }
+        res
+    }
+    fn probe(&self) -> Result<(), u64> {
+        let pid = launch(3, b"/sbin/wifid", 0)?;
+        if let Err(e) = grant(pid, Device::Wifi).and_then(|_| resume(pid).map(|_| ())) {
             drain(pid);
             return Err(e);
         }
-        match wait(pid, now() + if ec { 9_000_000_000 } else { 3_500_000_000 }) {
+        match wait(pid, now() + 3_500_000_000) {
             Ok(0) => Ok(()),
             Ok(e) => Err(e),
             Err(e) => {
@@ -58,7 +96,7 @@ impl Registry {
         }
     }
     fn start_net(&mut self) -> Result<(), u64> {
-        if self.net.is_some() {
+        if self.net.is_some() || self.ec.is_some() {
             return Err(2);
         }
         let stack = launch(1, b"/sbin/netd", 0)?;
@@ -214,6 +252,9 @@ pub extern "C" fn _start() -> ! {
             if wifi == Some(p) {
                 wifi = None
             }
+            if devices.ec.is_some_and(|(_, pid)| pid == p) {
+                devices.ec = None
+            }
             if devices.gpio == Some(p) {
                 devices.gpio = None;
             }
@@ -263,10 +304,24 @@ pub extern "C" fn _start() -> ! {
                 }
                 res.err().unwrap_or(0)
             }
-            44 | 45 => devices.probe(cmd == 45).err().unwrap_or(0),
+            70..=79 => devices.start_ec((cmd - 70) as u8).err().unwrap_or(0),
+            80..=89 => devices.ec_client((cmd - 80) as u8).err().unwrap_or(0),
+            45 => {
+                let id = devices.ec.map_or(0, |(id, _)| id);
+                (if devices.ec.is_none() {
+                    devices.start_ec(id)
+                } else {
+                    Ok(())
+                })
+                .and_then(|_| devices.ec_client(id))
+                .err()
+                .unwrap_or(0)
+            }
+            44 => devices.probe().err().unwrap_or(0),
             43 => devices.start_net().err().unwrap_or(0),
             40 => {
                 devices.bus.map_or(0, |(id, _)| 256 + id as u64)
+                    | devices.ec.map_or(0, |(id, _)| ((id as u64) + 1) << 10)
                     | if devices.gpio.is_some() { 512 } else { 0 }
             }
             41 | 42 => devices.app(cmd == 42).err().unwrap_or(0),
@@ -276,6 +331,9 @@ pub extern "C" fn _start() -> ! {
                 devices.start((cmd - 60) as u8).err().unwrap_or(0)
             }
             255 => {
+                if let Some((_, p)) = devices.ec.take() {
+                    drain(p)
+                }
                 devices.stop_net();
                 devices.stop();
                 if let Some(p) = devices.gpio.take() {

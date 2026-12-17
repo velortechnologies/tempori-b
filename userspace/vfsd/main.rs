@@ -52,6 +52,15 @@ fn route(p: &[u8], list: bool, i: u64, out: &mut [u8], caller: u64) -> i64 {
         }
         return raw_dir(p, i - 1, out);
     }
+    if p == b"/dev" || p.starts_with(b"/dev/") {
+        return run(
+            &devfs::EthercatOnly,
+            if p.len() == 4 { b"/" } else { &p[4..] },
+            list,
+            i,
+            out,
+        );
+    }
     if p == b"/bird" {
         if !list {
             return -21;

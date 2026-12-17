@@ -126,6 +126,30 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         }
         return;
     }
+    if cfg!(pi_lab)
+        && ((cmd == b"start" && words.clone().next() == Some(b"ethercatd" as &[u8]))
+            || (cmd == b"ecprobe" && words.clone().next().is_some()))
+    {
+        let start = cmd == b"start";
+        if start {
+            words.next();
+        }
+        if let (Some(b"-i"), Some([d]), None) = (words.next(), words.next(), words.next())
+            && d.is_ascii_digit()
+        {
+            let code = if start { 70 } else { 80 };
+            write(
+                if tempori::bootctl::request(code + u64::from(d - b'0')) == 0 {
+                    b"ok\r\n"
+                } else {
+                    b"ethercat: unavailable\r\n"
+                },
+            )
+        } else {
+            write(b"usage: start ethercatd -i N | ecprobe -i N\r\n")
+        }
+        return;
+    }
     if cmd == b"ecprobe" && cfg!(pi_lab) && words.clone().next().is_none() {
         if tempori::bootctl::request(45) != 0 {
             write(b"ec: probe unavailable\r\n")
