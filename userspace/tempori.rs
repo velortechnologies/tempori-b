@@ -350,3 +350,6 @@ pub mod shm;
 
 #[path = "inspect.rs"]
 pub mod inspect;
+
+#[path = "driver.rs"]
+pub mod driver;

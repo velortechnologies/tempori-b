@@ -174,6 +174,8 @@ pub enum Kind {
     Heap,
     WorkerStack,
     Shared,
+    Mmio,
+    Dma,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Mapping {
@@ -211,6 +213,8 @@ impl Iterator for Mappings {
                 2 => Kind::Heap,
                 3 => Kind::WorkerStack,
                 4 => Kind::Shared,
+                5 => Kind::Mmio,
+                6 => Kind::Dma,
                 _ => return Some(Err(3)),
             };
             return Some(Ok(Mapping {

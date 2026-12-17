@@ -6,6 +6,11 @@ pub fn test(remote: u8) {
         core::arch::asm!("svc #26",in("x8")90u64,inlateout("x0")0u64=>_,inlateout("x1")0u64=>error,inlateout("x2")u64::MAX=>_);
     }
     check(error == 3, 196);
+    check(
+        tempori::driver::Uart1::bind().err() == Some(8)
+            && tempori::driver::DmaBuffer::alloc(1).err() == Some(8),
+        230,
+    );
     let s = system().unwrap();
     check(
         s.uptime_ns > 0

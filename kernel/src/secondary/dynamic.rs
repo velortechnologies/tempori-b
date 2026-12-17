@@ -13,12 +13,14 @@ use kernel::{
     mail::{Packet, Slot},
     runqueue::{EDF, IDLE, N, RR, Ready, inherit},
 };
+pub(crate) mod driver;
 mod inspect;
 mod shm;
 mod threads;
 pub(crate) use threads::drain;
 pub(crate) fn release_shm(i: usize) {
-    shm::cleanup(i)
+    shm::cleanup(i);
+    driver::cleanup(i)
 }
 use threads::{group, leader};
 const EMPTY: u64 = 0;
@@ -112,6 +114,7 @@ unsafe extern "C" {
 }
 #[derive(Clone, Copy)]
 enum Block {
+    Irq,
     No,
     Signal(u64),
     Join(usize),
@@ -311,7 +314,7 @@ extern "C" fn worker() -> ! {
     };
     unsafe { asm!("msr daifset,#0xf", options(nostack)) }
     if leader(i) && status == 5 {
-        shm::cleanup(i);
+        release_shm(i);
     }
     if stopping(i) {
         r.result.store(2 << 32, Release)
@@ -349,6 +352,7 @@ fn arm(when: u64) {
 }
 fn ready(i: usize, b: Block) -> bool {
     match b {
+        Block::Irq => driver::ready(),
         Block::No => true,
         Block::Signal(mask) => DIR[i].signals.load(Acquire) & mask != 0,
         Block::Join(j) => DIR[j].state.load(Acquire) == DONE,
@@ -730,6 +734,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         }
         82 => Ok(sched::cpu_id() as u64),
         83..=89 => shm::call(i, op, a, b, c),
+        100..=108 => driver::call(i, op, a, b),
         90..=98 => inspect::call(i, op, a, b, c),
         68 => Ok(TICK[sched::cpu_id()].load(Relaxed)),
         69 if i == 0 && j != 0 => {

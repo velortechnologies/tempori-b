@@ -183,3 +183,5 @@ See [dynamic EL0](docs/dynamic.md), [native threads SDK](docs/threads.md), [shar
 [Independent bare CPU role and boot payloads](docs/bare.md) (QEMU virt SMP).
 
 [Scheduler and IRQ accounting](docs/accounting.md) via `tempori::inspect`.
+
+[Driver SDK v1: EL0 PL011, IRQ and coherent DMA tests](docs/drivers.md).

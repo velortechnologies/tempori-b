@@ -23,8 +23,8 @@ fn system() -> Row {
     ]
 }
 
-fn mapping(root: u64, cursor: u64) -> Result<Row, u64> {
-    if cursor >= 48 * 512 {
+fn mapping(root: u64, cursor: u64, pid: u64) -> Result<Row, u64> {
+    if cursor >= 49 * 512 {
         return Err(3);
     }
     let bank = cursor as usize / 512;
@@ -33,11 +33,16 @@ fn mapping(root: u64, cursor: u64) -> Result<Row, u64> {
         1 => 2,
         2..=17 => 3,
         32..=47 => 4,
+        48 => match driver::device(pid) {
+            Some(kernel::driver_policy::UART) => 5,
+            Some(kernel::driver_policy::FW) => 6,
+            _ => return Ok([0; 8]),
+        },
         _ => return Err(3),
     };
     let next = match bank {
         17 => 32 * 512,
-        47 => 0,
+        48 => 0,
         _ => (bank + 1) * 512,
     } as u64;
     let mut row = [0; 8];
@@ -144,7 +149,7 @@ fn query(i: usize, op: u64, p: u64, k: u64, lock: &mut Guard) -> Result<Row, u64
             }
             let root = unsafe { el0::inspect_root(j) }.ok_or(2u64)?;
             if op == 95 {
-                return mapping(root, k);
+                return mapping(root, k, p);
             }
             if k != 0 {
                 return Err(3);

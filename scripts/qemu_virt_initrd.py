@@ -22,6 +22,7 @@ def merge_virt_dtb_initrd_chosen(
     initrd: Path,
     *,
     cpus: int = 1,
+    uart1: bool = False,
     mem_mb: int = 64,
     load_addr: int = INITRD_PHYS_LOAD,
 ) -> None:
@@ -35,6 +36,7 @@ def merge_virt_dtb_initrd_chosen(
             "-M",
             machine,
             "-smp", str(cpus),
+            *(["-serial", "null", "-serial", "null"] if uart1 else []),
             "-cpu", "cortex-a72",
             "-m", str(mem_mb),
             "-display",

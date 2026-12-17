@@ -175,3 +175,6 @@ pub mod runqueue;
 
 #[cfg(any(test, all(feature = "smp", board = "qemu_virt")))]
 pub mod accounting;
+
+#[cfg(any(test, all(feature = "smp", board = "qemu_virt")))]
+pub mod driver_policy;

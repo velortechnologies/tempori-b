@@ -355,7 +355,7 @@ pub unsafe fn shared_remove(root: u64, slot: usize, asid: usize) {
 /// # Safety
 /// Caller pins the live root and serializes leaf updates including SHM.
 pub unsafe fn inspect_range(root: u64, bank: usize, start: usize) -> Option<(usize, usize, u64)> {
-    if !matches!(bank,0..=17|32..=47) || start >= 512 {
+    if !matches!(bank,0..=17|32..=48) || start >= 512 {
         return None;
     }
     let d = unsafe { ((root + 4096) as *const u64).add(bank).read_volatile() };
@@ -374,4 +374,41 @@ pub unsafe fn inspect_range(root: u64, bank: usize, start: usize) -> Option<(usi
     let f = flags(first);
     let end = (first + 1..512).find(|&k| flags(k) != f).unwrap_or(512);
     Some((first, end, f))
+}
+
+/// # Safety
+/// Caller owns the private L3 and the current process's reserved L2 slot.
+/// None means the fixed UART page, never a caller-provided device address.
+#[cfg(feature = "smp")]
+pub unsafe fn driver_install(root: u64, l3: usize, run: Option<(usize, usize)>) -> u64 {
+    unsafe {
+        let d = ((root + 4096) as *mut u64).add(48);
+        assert_eq!(d.read_volatile(), 0);
+        (l3 as *mut u8).write_bytes(0, 4096);
+        if let Some((pa, pages)) = run {
+            assert!((1..=64).contains(&pages));
+            for k in 0..pages {
+                (l3 as *mut u64)
+                    .add(k)
+                    .write(super::mmu::user_leaf((pa + k * 4096) as u64, false));
+            }
+        } else {
+            (l3 as *mut u64).write(super::mmu::driver_uart_leaf())
+        }
+        core::arch::asm!("dsb ishst");
+        d.write_volatile(pte_l1_table_for_pa(l3 as u64));
+        core::arch::asm!("dsb ishst", "isb");
+    }
+    USER_GIB4_BASE + (48 << 21)
+}
+/// # Safety
+/// Live root and ASID, exclusive device owner with mapping installed.
+#[cfg(feature = "smp")]
+pub unsafe fn driver_remove(root: u64, asid: usize) {
+    unsafe {
+        let d = ((root + 4096) as *mut u64).add(48);
+        assert_ne!(d.read_volatile(), 0);
+        d.write_volatile(0);
+        core::arch::asm!("dsb ishst","tlbi aside1is, {}","dsb ish","isb",in(reg)(asid as u64)<<48,options(nostack));
+    }
 }

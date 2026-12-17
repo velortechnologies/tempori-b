@@ -503,7 +503,12 @@ pub unsafe fn prepare_jobs(
     user: Option<&[u8]>,
     fs: &kernel::ramfs::RamFs<'_>,
 ) {
-    if user == Some(b"user=dynamic")
+    let drivers = user == Some(b"user=drivers");
+    let device_profile = boot
+        .split(|b| b.is_ascii_whitespace() || *b == 0)
+        .any(|s| s == b"drivers=virt");
+    if drivers
+        || user == Some(b"user=dynamic")
         || boot
             .split(|b| b.is_ascii_whitespace() || *b == 0)
             .any(|s| s.starts_with(b"dynroot="))
@@ -512,9 +517,20 @@ pub unsafe fn prepare_jobs(
             .split(|b| b.is_ascii_whitespace() || *b == 0)
             .find_map(|s| s.strip_prefix(b"dynroot="))
             .unwrap_or(b"/sbin/dyninit");
+        let root = if drivers { &b"/sbin/drvinit"[..] } else { root };
+        if device_profile || drivers {
+            dynamic::driver::ENABLE.store(1, Release)
+        }
         assert!(plan.count > 1 && plan.roles[1] == Role::Shared);
         unsafe { dynamic::boot(fs, root) };
-        DEMO.store(if user == Some(b"user=dynamic") { 17 } else { 0 }, Release);
+        DEMO.store(
+            if drivers || user == Some(b"user=dynamic") {
+                17
+            } else {
+                0
+            },
+            Release,
+        );
         return;
     }
     let (demo, args): (u64, &[u8]) = match user {

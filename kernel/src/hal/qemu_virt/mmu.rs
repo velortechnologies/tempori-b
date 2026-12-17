@@ -404,3 +404,9 @@ pub unsafe fn configure_ram(bytes: u64) {
     }
     super::RAM_BYTES.store(bytes, core::sync::atomic::Ordering::Release);
 }
+
+#[cfg(feature = "smp")]
+pub(super) fn driver_uart_leaf() -> u64 {
+    // Match the EL1 identity alias: Device, non-shareable. User RW, nG, NX.
+    (pte_l3_page(0x0904_0000, ATTR_DEVICE, 1 << 6, 1, 1) & !(3 << 8)) | (1 << 11)
+}

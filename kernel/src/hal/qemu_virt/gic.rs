@@ -126,3 +126,48 @@ pub fn send_mail(cpu: usize) {
         asm!("dsb ishst","msr ICC_SGI1R_EL1, {}","isb",in(reg)value,options(nostack));
     }
 }
+
+/// Only the opt-in virt PL011#1. Group1, level high, one shared PE.
+#[cfg(feature = "smp")]
+pub mod uart1 {
+    use super::*;
+    pub const IRQ: u32 = 40;
+    const BIT: u32 = 1 << 8;
+    fn sync() {
+        while mmio::read32(GICD_BASE) & (1 << 31) != 0 {
+            core::hint::spin_loop()
+        }
+        unsafe { asm!("dsb sy", "isb", options(nostack)) }
+    }
+    pub fn mask() {
+        mmio::write32(GICD_BASE + 0x184, BIT);
+        sync()
+    }
+    pub fn unmask() {
+        unsafe { asm!("dsb sy", options(nostack)) }
+        mmio::write32(GICD_BASE + 0x104, BIT);
+        sync()
+    }
+    pub fn clear() {
+        mmio::write32(GICD_BASE + 0x284, BIT);
+        sync()
+    }
+    pub fn route(cpu: usize) {
+        assert!((1..8).contains(&cpu));
+        mask();
+        let set = |off, clear: u32, set: u32| {
+            let reg = GICD_BASE + off;
+            mmio::write32(reg, (mmio::read32(reg) & !clear) | set);
+        };
+        set(0x84u64, 0, BIT);
+        set(0x428, 255, 0x60);
+        set(0xc08, 3 << 16, 0);
+        unsafe {
+            core::ptr::write_volatile(
+                (GICD_BASE + 0x6000 + 8 * IRQ as u64) as *mut u64,
+                cpu as u64,
+            )
+        };
+        clear();
+    }
+}

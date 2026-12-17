@@ -39,7 +39,7 @@ or bad buffer), 8 (denied). Eight little-endian u64 words; spare words zero.
 * 94 space: PID, small heap free bytes, live extent pages, SHM grants
   including owner, mapped SHM data pages. An unmapped grant is not a map.
 * 95 mapping by cursor: next cursor, VA, bytes, ELF flags (R4/W2/X1),
-  kind (0 hole, 1 image/main stack, 2 heap, 3 worker stack, 4 SHM).
+  kind (0 hole, 1 image/main stack, 2 heap, 3 worker stack, 4 SHM, 5 MMIO, 6 DMA).
   Start at zero, process current row then stop on next=0. One L3 per
   call at most; SDK skips holes. Ranges merge contiguous equal permissions
   within a bank. Not allocation boundaries. Guard holes are never reported

@@ -51,6 +51,9 @@ def main() -> int:
     if len(counts)>1 or count not in ("probe", *map(str, range(1,9))):
         raise SystemExit("use smp=1..8 or smp=probe")
     cpus = 2 if count == "probe" else int(count)
+    uart1 = "user=drivers" in words or "drivers=virt" in words
+    if uart1 and (count=="probe" or cpus<2 or not ("user=drivers" in words or any(w.startswith("dynroot=") for w in words))):
+        raise SystemExit("use smp=2..8 and user=drivers or drivers=virt dynroot=/...")
     users = [w for w in words if w.startswith("user=")]
     if any(w in ("user=dynamic", "user=aspace", "user=bird", "user=proc", "user=caps", "user=heap", "user=heap-fault", "user=load", "user=contract", "user=cycle", "user=donate", "user=pi", "user=pi-fault", "user=quad", "user=gone") for w in users):
         if cpus < 3 or len(users) != 1 or any(w.startswith("mode=") for w in words):
@@ -107,7 +110,7 @@ def main() -> int:
             base_dtb,
             merged_dtb,
             initrd_path,
-            load_addr=INITRD_PHYS_LOAD, cpus=cpus, mem_mb=mem_mb,
+            load_addr=INITRD_PHYS_LOAD, cpus=cpus, mem_mb=mem_mb, uart1=uart1,
         )
         if os.environ.get("TEMPORI_AS_OOM") == "1" and "user=aspace" in users:
             length = (mem_mb << 20) - 48 * 4096
@@ -143,6 +146,8 @@ def main() -> int:
         "-kernel",
         str(elf),
     ]
+    if uart1:
+        cmd.extend(["-serial","mon:stdio","-serial",os.environ.get("TEMPORI_UART1","null")])
     append = " ".join(sys.argv[1:]).strip()
     if append:
         cmd.extend(["-append", append])

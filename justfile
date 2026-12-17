@@ -161,3 +161,6 @@ test-dynamic:
 
 test-bare:
     python3 scripts/bare-smoke.py
+
+test-drivers:
+    python3 scripts/driver-smoke.py 3
