@@ -174,3 +174,17 @@ The device cannot be re-granted for DMA after failure until reboot.
 No hot reset, unplug recovery, throughput or RT guarantees. This is not
 the QEMU zero-copy transport. Frames up to 1514 use a separate checked
 two-page private copy; normal syscall payloads remain capped at 256.
+
+## Wi-Fi bring-up: SDIO identification only (not hardware validated)
+
+The Pi 4 devfs image includes an opt-in wifiprobe command. It launches
+a held wifid with the dedicated Arasan capability; no automatic radio
+probe and no Ethernet start. The probe cycles WL_ON, sets alternate
+function 3 on GPIO34..39 and reads OCR and ChipCommon over CMD52/53.
+No boot eMMC2 access. Use only on an isolated bench with motion inhibited.
+No firmware upload, association, credentials or motor control in this probe.
+
+For a matching local Pi 4 Model B firmware set, prepare assets separately:
+python3 scripts/pi4-wifi-assets.py /path/to/firmware/brcm target/pi4-wifi
+The generated files are not tracked or included in the probe. Resolve
+the unique device MAC before enabling networking.

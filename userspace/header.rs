@@ -11,6 +11,7 @@ pub enum Device {
     Gpio = 0,
     I2c1 = 1,
     Genet = 2,
+    Wifi = 3,
 }
 pub fn grant(pid: Pid, d: Device) -> Result<(), u64> {
     invoke(126, pid, d as u64, 0).map(|_| ())
@@ -174,5 +175,21 @@ pub mod genet {
     }
     pub fn send(frame: &[u8]) -> Result<u64, u64> {
         invoke(130, 5, frame.as_ptr() as u64, frame.len() as u64)
+    }
+}
+
+pub mod sdio {
+    use super::invoke;
+    pub fn read(off: u64) -> Result<u32, u64> {
+        invoke(131, 0, off, 0).map(|v| v as u32)
+    }
+    pub fn write(off: u64, v: u32) -> Result<(), u64> {
+        invoke(131, 1, off, v.into()).map(|_| ())
+    }
+    pub fn power(on: bool) -> Result<(), u64> {
+        invoke(131, 2, 0, on as u64).map(|_| ())
+    }
+    pub fn pins() -> Result<(), u64> {
+        invoke(131, 2, 1, 0).map(|_| ())
     }
 }

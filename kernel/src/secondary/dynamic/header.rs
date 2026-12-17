@@ -1,8 +1,9 @@
 //! Pi 4 header. Mediate shared GPIO words; neither owner gets a whole MMIO page.
 use super::*;
 mod genet;
+mod sdio;
 pub(crate) static ENABLE: A = A::new(0);
-static OWN: [A; 3] = [const { A::new(NONE) }; 3];
+static OWN: [A; 4] = [const { A::new(NONE) }; 4];
 const GPIO: usize = 0xfe20_0000;
 const BSC: usize = 0xfe80_4000;
 fn read(a: usize) -> u32 {
@@ -39,8 +40,12 @@ pub(super) fn cleanup(i: usize) {
             continue;
         }
         #[cfg(board = "rpi4")]
-        lines::disarm(k);
-        if k == 2 {
+        if k < 3 {
+            lines::disarm(k)
+        }
+        if k == 3 {
+            sdio::stop()
+        } else if k == 2 {
             genet::stop()
         } else if k == 0 {
             edge(0);
@@ -73,7 +78,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             || stopping(j)
             || shm::closed(a)
             || DIR[j].held.load(Acquire) == 0
-            || b > 2
+            || b > 3
         {
             return Err(3);
         }
@@ -84,6 +89,12 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             .compare_exchange(NONE, a, AcqRel, Acquire)
             .map_err(|_| 2u64)?;
         return Ok(0);
+    }
+    if op == 131 {
+        if OWN[3].load(Acquire) != DIR[i].pid.load(Acquire) {
+            return Err(8);
+        }
+        return sdio::call(a, b, c);
     }
     if op == 130 {
         if OWN[2].load(Acquire) != DIR[i].pid.load(Acquire) {

@@ -33,6 +33,21 @@ struct Registry {
     bus: Option<(u8, Pid)>,
 }
 impl Registry {
+    fn wifi_probe(&self) -> Result<(), u64> {
+        let pid = launch(3, b"/sbin/wifid", 0)?;
+        if let Err(e) = grant(pid, Device::Wifi).and_then(|_| resume(pid).map(|_| ())) {
+            drain(pid);
+            return Err(e);
+        }
+        match wait(pid, now() + 3_500_000_000) {
+            Ok(0) => Ok(()),
+            Ok(e) => Err(e),
+            Err(e) => {
+                drain(pid);
+                Err(e)
+            }
+        }
+    }
     fn start_net(&mut self) -> Result<(), u64> {
         if self.net.is_some() {
             return Err(2);
@@ -199,6 +214,7 @@ pub extern "C" fn _start() -> ! {
                 .and_then(|_| devices.start(0))
                 .err()
                 .unwrap_or(0),
+            44 => devices.wifi_probe().err().unwrap_or(0),
             43 => devices.start_net().err().unwrap_or(0),
             40 => {
                 devices.bus.map_or(0, |(id, _)| 256 + id as u64)

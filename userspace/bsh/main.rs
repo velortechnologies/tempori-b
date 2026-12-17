@@ -94,6 +94,12 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         });
         return;
     }
+    if cmd == b"wifiprobe" && cfg!(pi_lab) && words.clone().next().is_none() {
+        if tempori::bootctl::request(44) != 0 {
+            write(b"wifi: probe failed\r\n")
+        }
+        return;
+    }
     if cmd == b"gpiotest" && words.clone().next().is_none() {
         if tempori::bootctl::request(42) != 0 {
             write(b"gpio: unavailable\r\n")

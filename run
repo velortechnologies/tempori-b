@@ -18,11 +18,11 @@ if [ "${1:-}" = --pi4-ramfs ]; then
     mkdir -p target
 fi
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/devinit" "$tmp/genetd" "$tmp/imuread" "$tmp/imud" "$tmp/ioinit" "$tmp/gpiod" "$tmp/i2cd" "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd" "$tmp/udpd" "$tmp/bareio" "$tmp/bclient" "$tmp/broot" "$tmp/vfsd" "$tmp/barectl" "$tmp/bareignore" "$tmp/beacon"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/devinit" "$tmp/wifid" "$tmp/genetd" "$tmp/imuread" "$tmp/imud" "$tmp/ioinit" "$tmp/gpiod" "$tmp/i2cd" "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd" "$tmp/udpd" "$tmp/bareio" "$tmp/bclient" "$tmp/broot" "$tmp/vfsd" "$tmp/barectl" "$tmp/bareignore" "$tmp/beacon"; rmdir "$tmp"' EXIT
 opts=""; case " $* " in *" user=devfs "*) opts="--cfg pi_lab";; esac
 rustc $opts --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes userspace/lib.rs -o "$tmp/libtempori.rlib"
 apps="init bsh ls env cat capd procd"
-case " $* " in *" user=devfs "*) apps="$apps devinit genetd netd udpd imuread imud gpiod i2cd vfsd";; *" dynroot=/sbin/ioinit "*) apps="$apps ioinit gpiod i2cd";; esac
+case " $* " in *" user=devfs "*) apps="$apps devinit wifid genetd netd udpd imuread imud gpiod i2cd vfsd";; *" dynroot=/sbin/ioinit "*) apps="$apps ioinit gpiod i2cd";; esac
 case " $* " in *" user=unified "*) apps="$apps vfsd virtio-netd netd udpd beacon";; *" user=bsh "*|"  ") apps="$apps vfsd";; esac
 for word do case "$word" in user=dynamic|dynroot=*) apps="$apps dyninit dynchild";; user=aspace) apps="$apps ascheck aschild";; user=bird) apps="$apps bird pltest";; user=proc) apps="$apps pltest";; user=caps) apps="$apps captest";; esac; done
 case " $* " in *" user=net "*|*" user=nettest "*) apps="$apps netinit virtio-netd netd udpd";; esac

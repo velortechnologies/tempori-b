@@ -1,0 +1,172 @@
+#![no_std]
+#![no_main]
+mod protocol;
+use tempori::{
+    dynamic::sleep_until,
+    exit,
+    header::sdio::{self, read as r, write as w},
+    process::now,
+    write,
+};
+type R<T> = Result<T, u64>;
+fn log(prefix: &[u8], x: u32) {
+    let mut m = *b"00000000\n";
+    for i in 0..8 {
+        m[7 - i] = b"0123456789abcdef"[((x >> (4 * i)) & 15) as usize]
+    }
+    write(prefix);
+    write(&m)
+}
+fn pause(ms: u64) {
+    sleep_until(now() + ms * 1_000_000)
+}
+fn until(off: u64, mask: u32, want: u32) -> R<()> {
+    let end = now() + 100_000_000;
+    loop {
+        let v = r(off)?;
+        if off == 0x30 && v & 0xffff8000 != 0 {
+            log(b"sdio: error ", v);
+            return Err(10);
+        }
+        if v & mask == want {
+            return Ok(());
+        }
+        if now() >= end {
+            log(b"sdio: timeout ", v);
+            return Err(6);
+        }
+    }
+}
+fn cmd(idx: u32, arg: u32, flags: u32) -> R<u32> {
+    until(0x24, if idx == 53 { 3 } else { 1 }, 0)?;
+    w(0x30, !0)?;
+    w(8, arg)?;
+    w(12, (idx << 24) | flags)?;
+    until(0x30, 1, 1)?;
+    w(0x30, 1)?;
+    let res = r(0x10)?;
+    if matches!(idx, 52 | 53) && res & 0xcb00 != 0 {
+        log(b"sdio: R5 ", res);
+        return Err(11);
+    }
+    Ok(res)
+}
+fn rd(f: u8, a: u32) -> R<u8> {
+    Ok(cmd(52, protocol::direct(false, f, a, 0)?, 0x1a0000)? as u8)
+}
+fn wr(f: u8, a: u32, b: u8) -> R<()> {
+    cmd(52, protocol::direct(true, f, a, b)?, 0x1a0000)?;
+    Ok(())
+}
+fn xfer(f: u8, a: u32, buf: &mut [u8], tx: bool, inc: bool) -> R<()> {
+    let arg = protocol::extended(tx, f, a, buf.len(), inc)?;
+    w(4, 0x10000 | buf.len() as u32)?;
+    cmd(53, arg, 0x3a0000 | if tx { 0 } else { 16 })?;
+    let event = if tx { 16 } else { 32 };
+    until(0x30, event, event)?;
+    w(0x30, event)?;
+    for b in buf.chunks_mut(4) {
+        if tx {
+            let mut p = [0; 4];
+            p[..b.len()].copy_from_slice(b);
+            w(32, u32::from_le_bytes(p))?
+        } else {
+            b.copy_from_slice(&r(32)?.to_le_bytes()[..b.len()])
+        }
+    }
+    until(0x30, 2, 2)?;
+    w(0x30, 2)
+}
+fn backplane(mut addr: u32, mut bytes: &mut [u8], tx: bool) -> R<()> {
+    let mut window = None;
+    while !bytes.is_empty() {
+        if window != Some(addr >> 15) {
+            for (i, b) in (addr & 0xffff8000).to_le_bytes()[1..].iter().enumerate() {
+                wr(1, 0x1000a + i as u32, *b)?
+            }
+            window = Some(addr >> 15)
+        }
+        let n = protocol::chunk(addr, bytes.len());
+        let (here, rest) = bytes.split_at_mut(n);
+        xfer(1, 0x8000 | (addr & 0x7fff), here, tx, true)?;
+        addr = addr.checked_add(n as u32).ok_or(3u64)?;
+        bytes = rest;
+    }
+    Ok(())
+}
+fn probe() -> R<()> {
+    sdio::pins()?;
+    sdio::power(false)?;
+    pause(20);
+    sdio::power(true)?;
+    pause(180);
+    w(0x2c, 1 << 24)?;
+    until(0x2c, 1 << 24, 0)?;
+    w(0x28, 0xf00)?;
+    w(0x34, 0x17f80ff)?;
+    // Conservative identification clock, divider 800.
+    w(0x2c, 0xe9041)?;
+    until(0x2c, 2, 2)?;
+    w(0x2c, 0xe9045)?;
+    pause(5);
+    cmd(0, 0, 0)?;
+    let card = cmd(5, 0, 0x20000)?;
+    log(b"sdio: OCR ", card);
+    let voltage = card & 0xff8000;
+    if voltage == 0 || card >> 28 & 7 < 2 {
+        return Err(12);
+    }
+    let end = now() + 1_000_000_000;
+    while cmd(5, voltage, 0x20000)? >> 31 == 0 {
+        if now() >= end {
+            return Err(6);
+        }
+        pause(5)
+    }
+    let rca = cmd(3, 0, 0x1a0000)? & 0xffff0000;
+    if rca == 0 {
+        return Err(13);
+    }
+    cmd(7, rca, 0x1b0000)?;
+    until(0x24, 2, 0)?;
+    wr(0, 2, 2)?;
+    let end = now() + 500_000_000;
+    while rd(0, 3)? & 2 == 0 {
+        if now() >= end {
+            return Err(6);
+        }
+        pause(2)
+    }
+    wr(1, 0x1000e, 0x28)?;
+    let end = now() + 300_000_000;
+    while rd(1, 0x1000e)? & 0x40 == 0 {
+        if now() >= end {
+            return Err(6);
+        }
+        pause(1)
+    }
+    wr(1, 0x1000e, 0x21)?;
+    let mut b = [0; 4];
+    backplane(0x18000000, &mut b, false)?;
+    let chip = u32::from_le_bytes(b);
+    log(b"wifid: ChipCommon ", chip);
+    if chip & 0xffff != 0x4345 {
+        return Err(14);
+    }
+    write(b"wifid: BCM4345 family SDIO F1 OK\n");
+    Ok(())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+    match probe() {
+        Ok(()) => exit(0),
+        Err(e) => {
+            log(b"wifid: failed ", e as u32);
+            exit(e)
+        }
+    }
+}
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    exit(224)
+}

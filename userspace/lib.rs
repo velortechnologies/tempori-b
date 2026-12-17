@@ -21,3 +21,7 @@ mod bare;
 
 #[cfg(test)]
 mod devfs;
+
+#[cfg(test)]
+#[path = "wifid/protocol.rs"]
+mod sdio_protocol;
