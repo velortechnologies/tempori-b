@@ -5,6 +5,7 @@ type Mac = [u8; 6];
 pub struct Offer {
     pub ip: Ip,
     pub server: Ip,
+    pub dns: Ip,
     pub seconds: u32,
     pub t1: u32,
     pub t2: u32,
@@ -49,7 +50,7 @@ pub fn request(f: &mut [u8], m: Mac, x: [u8; 4], offer: Option<Offer>) -> usize 
             i += 6;
         }
     }
-    b[i..i + 8].copy_from_slice(&[55, 5, 1, 3, 51, 58, 59, 255]);
+    b[i..i + 9].copy_from_slice(&[55, 6, 1, 3, 6, 51, 58, 59, 255]);
     342
 }
 pub fn reply(f: &[u8], m: Mac, x: Ip) -> Option<(u8, Offer)> {
@@ -89,6 +90,7 @@ pub fn reply(f: &[u8], m: Mac, x: Ip) -> Option<(u8, Offer)> {
     let mut o = Offer {
         ip: b[16..20].try_into().ok()?,
         server: [0; 4],
+        dns: [0; 4],
         seconds: 0,
         t1: 0,
         t2: 0,
@@ -115,6 +117,7 @@ pub fn reply(f: &[u8], m: Mac, x: Ip) -> Option<(u8, Offer)> {
             3 if len >= 4 && len % 4 == 0 => o.gateway = v[..4].try_into().ok()?,
             3 => return None,
             1 => o.mask = v.try_into().ok()?,
+            6 if len >= 4 && len % 4 == 0 => o.dns = v[..4].try_into().ok()?,
             58 => o.t1 = u32::from_be_bytes(v.try_into().ok()?),
             59 => o.t2 = u32::from_be_bytes(v.try_into().ok()?),
             51 => o.seconds = u32::from_be_bytes(v.try_into().ok()?),

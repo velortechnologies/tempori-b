@@ -2,9 +2,9 @@
 use super::{IP, Mac, valid};
 
 #[path = "udp.rs"]
-mod udp;
+pub mod udp;
 
-fn checksum(bytes: &[u8]) -> u16 {
+pub fn checksum(bytes: &[u8]) -> u16 {
     finish(sum(bytes))
 }
 fn sum(bytes: &[u8]) -> u32 {

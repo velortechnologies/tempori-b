@@ -36,7 +36,7 @@ case " $* " in *" user=net "*|*" user=nettest "*) apps="$apps netinit virtio-net
 case " $* " in *" user=drivers "*|*" drivers=virt "*) apps="$apps drvinit uartd dmad";; esac
 case " $* " in *" bare="*) apps="$apps barecheck barefault bareio"; case " $* " in *" user=bsh "*) apps="$apps barectl bareignore";; *"dynroot=/sbin/broot "*) apps="$apps broot bclient";; esac;; esac
 if [ "${TEMPORI_MOTOR_SIM:-0}" = 1 ] && [ -z "$opts" ]; then apps="$apps motor-demo"; fi
-commands="ps ip start restart enable imu gpiotest"
+commands="ping nslookup nc ps ip start restart enable imu gpiotest"
 if [ -n "$opts" ]; then commands="$commands wifiprobe wifijoin ecprobe ecat-ctl encoder"; fi
 for cmd in $commands; do
     rustc $opts --edition 2024 --target aarch64-unknown-none-softfloat -C panic=abort -C opt-level=z -C lto=fat \
@@ -45,6 +45,12 @@ for cmd in $commands; do
 done
 for app in $apps; do
     extra=""
+    if [ "$app" = netd ]; then
+        target=aarch64-unknown-none-softfloat
+        CARGO_PROFILE_RELEASE_LTO=fat cargo build --quiet --locked --release --target "$target" -p bird-transport
+        dir=target/$target/release
+        extra="-C link-arg=-Tuserspace/netd/stack.ld -Ldependency=$dir/deps --extern bird_transport=$dir/libbird_transport.rlib"
+    fi
     if [ "$app" = cyw43455 ] && [ -n "${BIRD_WIFI_ASSETS:-}" ]; then extra="--cfg wifi_fw"; fi
     case "$app" in barefault) extra="--cfg bare_fault";; esac
     case "$app" in ethercatd) extra="-C link-arg=-Tuserspace/ethercatd/stack.ld -Ldependency=$tmp --extern tempori_tgz=$tmp/libtempori_tgz.rlib";; encoder|motor-demo|motor-mode) extra="-Ldependency=$tmp --extern tempori_tgz=$tmp/libtempori_tgz.rlib";; esac

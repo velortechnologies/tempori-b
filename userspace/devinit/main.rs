@@ -403,7 +403,7 @@ pub extern "C" fn _start() -> ! {
             97 | 98 => 2,
             91 if reader.is_some() => 2,
 
-            92 | 93 | 144..=159 | 180..=254 => bridge.call(
+            92 | 93 | 100..=123 | 144..=159 | 180..=254 => bridge.call(
                 devices
                     .net
                     .map(|a| a[0])

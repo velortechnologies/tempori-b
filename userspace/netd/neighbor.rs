@@ -80,6 +80,9 @@ impl Neighbor {
             }
             return 0;
         }
+        self.ask(local, mac, ip, out)
+    }
+    pub fn ask(&mut self, local: Ip, mac: Mac, ip: Ip, out: &mut [u8]) -> usize {
         if self.query.is_some() {
             return 0;
         }

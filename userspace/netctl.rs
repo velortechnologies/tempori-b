@@ -22,11 +22,54 @@ pub fn attach(pid: Pid, wifi: bool, nic: Pid, app: Pid, dhcp: Pid) -> Result<(),
 }
 #[derive(Default)]
 pub struct Bridge {
+    tool: [[u8; 8]; 32],
+    n: usize,
+    read: usize,
     buf: [u8; 12],
     used: usize,
 }
 impl Bridge {
     pub fn call(&mut self, pid: Pid, cmd: u64) -> u64 {
+        // The console gate carries one byte. Assemble arguments locally;
+        // the stack receives a bounded length and packed IPC words.
+        match cmd {
+            100 => {
+                self.n = 0;
+                self.read = 0;
+                return 0;
+            }
+            108..=123 if self.n < 512 => {
+                let i = self.n / 2;
+                let b = &mut self.tool[i / 8][i % 8];
+                *b = (*b << 4) | (cmd as u8 - 108);
+                self.n += 1;
+                return 0;
+            }
+            103..=106 if self.n % 2 == 0 => {
+                let mut words = [0; 33];
+                let len = self.n / 2;
+                let m = len.div_ceil(8);
+                words[0] = len as u64;
+                for i in 0..m {
+                    words[i + 1] = u64::from_le_bytes(self.tool[i]);
+                }
+                self.read = 0;
+                return request(pid, cmd << 56, &words[..=m]).unwrap_or(u64::MAX);
+            }
+            101 | 107 => {
+                let reply = request(pid, cmd << 56, &[]).unwrap_or(u64::MAX);
+                if cmd == 101 && reply == 0 {
+                    tempori::dynamic::sleep_until(now() + 2_000_000);
+                }
+                return reply;
+            }
+            102 if self.read < 1024 => {
+                let at = self.read;
+                self.read += 7;
+                return request(pid, cmd << 56 | at as u64, &[]).unwrap_or(u64::MAX);
+            }
+            _ => (),
+        }
         let (word, extra) = match cmd {
             92 => {
                 self.used = 0;

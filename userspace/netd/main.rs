@@ -4,6 +4,7 @@ mod clients;
 mod ether;
 mod neighbor;
 mod routes;
+mod tools;
 mod wireless;
 use routes::*;
 use tempori::{
@@ -50,6 +51,7 @@ impl Nic {
         i: usize,
         t: &Table,
         c: &mut clients::Clients,
+        job: &mut tools::Job,
         f: &[u8],
         out: &mut [u8],
     ) -> usize {
@@ -67,6 +69,9 @@ impl Nic {
             return 0;
         }
         self.rx += 1;
+        if job.input(i, self.mac, f) {
+            return 0;
+        }
         if f[12..14] == [8, 0] {
             return ether::ipv4::local(
                 local,
@@ -153,14 +158,15 @@ impl Nic {
     }
 }
 #[derive(Default)]
-struct Stack {
+struct Stack<'a> {
+    job: Option<tools::Job<'a>>,
     n: [Nic; 2],
     c: clients::Clients,
     t: Table,
     dhcp: Option<wireless::Dhcp>,
     client: Pid,
 }
-impl Stack {
+impl Stack<'_> {
     fn configure(&mut self, i: usize, a: Address) {
         if self.t.addr[i] != a {
             self.t.addr[i] = a;
@@ -211,7 +217,15 @@ impl Stack {
         let mut replies = 0;
         loop {
             let peers = core::array::from_fn(|i| (self.n[i].pid != 0).then_some(self.n[i].pid));
-            let until = self.n.iter().map(|n| n.arp.deadline()).min().unwrap();
+            let job = self.job.as_mut().unwrap();
+            job.tick(&self.t, &self.n);
+            let until = self
+                .n
+                .iter()
+                .map(|n| n.arp.deadline())
+                .min()
+                .unwrap()
+                .min(job.deadline());
             let bits = match wait_any(peers, 28, Interrupt::None, until) {
                 Err(6) => 0,
                 b => b?,
@@ -222,7 +236,7 @@ impl Stack {
             if bits & SIGNAL != 0 {
                 let sig = poll_signal(28)?;
                 if sig & 8 != 0 {
-                    self.c.register()
+                    self.c.register(self.job.as_ref().unwrap().reserved())
                 }
                 if sig & 16 != 0
                     && let Ok(cmd) = recv(0, 0)
@@ -241,7 +255,9 @@ impl Stack {
             for i in 0..2 {
                 let n = &mut self.n[i];
                 if n.arp.deadline() <= now() {
-                    if let Some(s) = self.c.get(n.owner) {
+                    if n.owner < 4
+                        && let Some(s) = self.c.get(n.owner)
+                    {
                         s.discard()
                     }
                     n.arp = neighbor::Neighbor::default();
@@ -295,7 +311,17 @@ impl Stack {
                 }
                 let n = &mut self.n[i];
                 if size == 0 && len > 0 {
-                    size = n.input(i, &self.t, &mut self.c, &packet[..len], out)
+                    size = n.input(
+                        i,
+                        &self.t,
+                        &mut self.c,
+                        self.job.as_mut().unwrap(),
+                        &packet[..len],
+                        out,
+                    )
+                }
+                if size == 0 {
+                    size = self.job.as_mut().unwrap().output(i, n, out);
                 }
                 if size == 0 && (i == 1 || event == 3 && !initial) {
                     size = n.output(i, &self.t, &mut self.c, out)
@@ -318,11 +344,16 @@ impl Stack {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start(args: *const u64) -> ! {
+    let mut storage = bird_transport::Storage::default();
+    let tcp = bird_transport::Tcp::new(&mut storage, now());
     exit(
-        Stack::default()
-            .run(unsafe { args.read_unaligned() })
-            .err()
-            .unwrap_or(0),
+        Stack {
+            job: Some(tools::Job::new(tcp)),
+            ..Stack::default()
+        }
+        .run(unsafe { args.read_unaligned() })
+        .err()
+        .unwrap_or(0),
     )
 }
 #[panic_handler]

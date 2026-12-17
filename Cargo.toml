@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kernel", "userspace", "tempori-bare-sdk", "tempori-tgz", "tempori-cia402", "userspace/motor-demo"]
+members = ["kernel", "userspace", "tempori-bare-sdk", "tempori-tgz", "tempori-cia402", "userspace/motor-demo", "userspace/transport"]
 
 [profile.dev]
 panic = "abort"

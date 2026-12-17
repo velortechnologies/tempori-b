@@ -1,12 +1,46 @@
 use super::*;
-impl Stack {
+impl Stack<'_> {
     fn rpc(&mut self, cmd: u64) -> Result<u64, u64> {
         let op = cmd >> 56;
         let i = ((cmd >> 48) & 1) as usize;
         let bits = (cmd >> 40) as u8;
         let ip = (cmd as u32).to_be_bytes();
+        if (101..=106).contains(&op) {
+            return self
+                .job
+                .as_mut()
+                .unwrap()
+                .call(cmd, &self.t, &self.c, &self.n);
+        }
+        if op == 107 {
+            if !self.t.static_ip[1]
+                && let Some(d) = &self.dhcp
+                && d.bound.is_some()
+                && d.dns != ZERO
+            {
+                return Ok(u32::from_be_bytes(d.dns) as u64);
+            }
+            return Ok(if cfg!(pi_lab) { 0 } else { 0x0a000203 });
+        }
         if op == 11 || op == 12 {
             let pid = recv(0, now() + 500_000_000)?;
+            if (101..=106).contains(&op) {
+                return self
+                    .job
+                    .as_mut()
+                    .unwrap()
+                    .call(cmd, &self.t, &self.c, &self.n);
+            }
+            if op == 107 {
+                if !self.t.static_ip[1]
+                    && let Some(d) = &self.dhcp
+                    && d.bound.is_some()
+                    && d.dns != ZERO
+                {
+                    return Ok(u32::from_be_bytes(d.dns) as u64);
+                }
+                return Ok(if cfg!(pi_lab) { 0 } else { 0x0a000203 });
+            }
             if op == 11 {
                 let slot = self.c.remove(pid)?;
                 for n in &mut self.n {

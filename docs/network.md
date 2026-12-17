@@ -152,3 +152,41 @@ Success drops unread RX and clears the local address. The old handle
 reports port zero and rejects data operations (8), but bind_more works
 even when this was the last binding. Drop alone does not close a port.
 Closing cannot recall a packet already handed to a link.
+
+## Foreground network clients (unified and devfs)
+
+    ping HOST
+    nslookup NAME [SERVER]
+    nc HOST PORT [TEXT]
+    nc -u HOST PORT [TEXT]
+
+These are separate /bin executables. Use a matching kernel and archive.
+The kernel authorizes each command by executable identity. The bridge
+uses 100 to reset its argument buffer, 108..123 for nibbles, 103..106
+for ICMP/DNS/UDP/TCP, 107 for default DNS, 101 for status and 102 for
+seven-byte result chunks. PID 0 forwards bounded operations; no device
+rights or raw packets are exposed to the shell.
+
+netd/tools.rs advances one active transaction alongside the existing
+socket service. The route and local address are pinned; changing them
+invalidates a pending request. Timer-driven TCP polling, receive frames
+and driver output slots advance the same socket. Each operation has a
+five-second limit. UDP and DNS reserve a port while active. ICMP reports
+elapsed time including ARP. DNS is IPv4 A only with bounded in-answer
+CNAME handling; no TCP fallback, cache, authentication or DNSSEC.
+Default server: DHCP option 6 when active, otherwise 10.0.2.3 in QEMU.
+The isolated QEMU fixture supplies its own DNS replies.
+
+nc is a one-shot text client, not a terminal or listener. TCP uses
+smoltcp 0.13.1 (0BSD, no_std, medium-ip) via userspace/transport.
+Only netd uses this endpoint. No general TCP socket ABI or TLS yet.
+No TCP text means a connect check. With text, send one request, close
+the transmit side on first reply and wait for peer close. UDP expects
+one reply. Up to 250 request bytes subject to shell limits; 1024 reply
+bytes, nonprintable output replaced by dots. Do not rely on transaction
+IDs or ports as cryptographic randomness.
+
+The first network build needs Cargo registry access or a populated
+cache (cargo fetch --locked). run links the locked transport rlib and
+reserves a 64 KiB stack for netd. See scripts/active_peer.py, called
+from scripts/unified-smoke.py, for deterministic isolated frame tests.

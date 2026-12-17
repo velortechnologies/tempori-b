@@ -14,6 +14,7 @@ fn show(ip: [u8; 4]) {
 pub struct Dhcp {
     client: Pid,
     page: *mut u8,
+    pub dns: Ip,
     pub bound: Option<Address>,
     expires: u64,
     refresh: u64,
@@ -38,6 +39,7 @@ impl Dhcp {
         Ok(Self {
             client,
             page,
+            dns: ZERO,
             bound: None,
             expires: 0,
             refresh: 0,
@@ -50,6 +52,7 @@ impl Dhcp {
         })
     }
     pub fn reset(&mut self) {
+        self.dns = ZERO;
         self.bound = None;
         self.expires = 0;
         self.refresh = 0;
@@ -164,6 +167,9 @@ impl Dhcp {
                 self.rebind = self.started.saturating_add(rebind);
                 self.server = server;
                 self.peer = peer;
+                self.dns = unsafe {
+                    core::ptr::read_unaligned(self.page.add(lease::META + 18).cast::<Ip>())
+                };
                 self.bound = Some(a);
                 self.acquiring = false;
                 show(ip)

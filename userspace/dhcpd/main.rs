@@ -76,11 +76,15 @@ fn run(peer: u64) -> Result<(), u64> {
                                 o.gateway = a.gateway;
                             }
                         }
+                        if o.dns == [0; 4] {
+                            o.dns = a.dns;
+                        }
                         server_mac.copy_from_slice(&buf[6..12]);
                         offer = Some(o);
                         phase = 0;
                         unsafe {
                             let meta = p.add(lease::META);
+                            core::ptr::copy_nonoverlapping(o.dns.as_ptr(), meta.add(18), 4);
                             core::ptr::write_unaligned(meta.cast::<u32>(), o.t1);
                             core::ptr::write_unaligned(meta.add(4).cast::<u32>(), o.t2);
                             core::ptr::copy_nonoverlapping(o.server.as_ptr(), meta.add(8), 4);
