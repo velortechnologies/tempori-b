@@ -30,3 +30,12 @@ mod ethercat;
 #[cfg(test)]
 #[path="ethercatd/frame.rs"]
 mod ec_frame;
+#[cfg(test)]
+#[path="ethercatd/coe.rs"]
+mod coe;
+#[cfg(test)]
+mod ec_cli;
+
+#[cfg(test)]
+#[path="ethercatd/fixed.rs"]
+mod fixed;

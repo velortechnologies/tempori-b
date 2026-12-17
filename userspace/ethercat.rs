@@ -11,9 +11,9 @@ pub fn instance(path: &str) -> Option<u8> {
     };
     n.is_ascii_digit().then(|| n - b'0')
 }
-pub fn valid(cmd: u8, n: usize) -> bool {
-    (1..=14).contains(&cmd) && (1..=MAX_DATA).contains(&n)
-}
+#[path = "ec_api.rs"]
+mod api;
+pub use api::*;
 #[cfg(target_os = "none")]
 mod client {
     use super::super::{
@@ -48,10 +48,74 @@ mod client {
                 live: true,
             })
         }
-        /// Lower 16 address bits go on the wire first. Result is the working counter.
-        pub fn exchange(&mut self, cmd: u8, address: u32, data: &mut [u8]) -> Result<u16, u64> {
-            if !self.live || !valid(cmd, data.len()) {
+        pub fn scan(&mut self) -> Result<u16, u64> {
+            let mut b = [0; 2];
+            self.exchange(SCAN, 0, &mut b)
+        }
+        pub fn state(&mut self, pos: u8) -> Result<Status, u64> {
+            let mut b = [0; 6];
+            self.exchange(STATUS, pos as u32, &mut b)?;
+            Ok(Status {
+                raw: u16::from_le_bytes([b[0], b[1]]),
+                code: u16::from_le_bytes([b[4], b[5]]),
+            })
+        }
+        pub fn device(&mut self, position: u8) -> Result<Device, u64> {
+            let mut b = [0; 24];
+            self.exchange(INFO, position as u32, &mut b)?;
+            let w = |i: usize| u16::from_le_bytes(b[i..i + 2].try_into().unwrap());
+            let d = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+            Ok(Device {
+                position,
+                station: w(0),
+                alias: w(2),
+                vendor: d(4),
+                product: d(8),
+                revision: d(12),
+                serial: d(16),
+                protocols: w(20),
+                features: w(22),
+            })
+        }
+        pub fn set_state(&mut self, state: BusState) -> Result<u16, u64> {
+            self.exchange(SET, state as u32, &mut [0])
+        }
+        pub fn sdo_read(
+            &mut self,
+            pos: u8,
+            index: u16,
+            sub: u8,
+            out: &mut [u8; 4],
+        ) -> Result<usize, u64> {
+            let mut b = [0; 5];
+            self.exchange(
+                UPLOAD,
+                pos as u32 | ((index as u32) << 8) | ((sub as u32) << 24),
+                &mut b,
+            )?;
+            if !(1..=4).contains(&b[0]) {
                 return Err(3);
+            }
+            out.copy_from_slice(&b[1..]);
+            Ok(b[0] as usize)
+        }
+        pub fn sdo_write(&mut self, pos: u8, index: u16, sub: u8, data: &[u8]) -> Result<(), u64> {
+            if !(1..=4).contains(&data.len()) {
+                return Err(3);
+            }
+            let mut b = [0; 4];
+            b[..data.len()].copy_from_slice(data);
+            self.exchange(
+                DOWNLOAD,
+                pos as u32 | ((index as u32) << 8) | ((sub as u32) << 24),
+                &mut b[..data.len()],
+            )?;
+            Ok(())
+        }
+        /// Restricted device ABI. Only raw BRD AL Status remains for ecprobe.
+        pub fn exchange(&mut self, cmd: u8, address: u32, data: &mut [u8]) -> Result<u16, u64> {
+            if !self.live || !allowed(cmd, address, data.len()) {
+                return Err(8);
             }
             self.live = false;
             unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.page, data.len()) }
@@ -60,7 +124,7 @@ mod client {
                 self.pid,
                 cmd as u64 | (address as u64) << 8 | (data.len() as u64) << 40,
             )?;
-            let res = recv(self.pid, now() + 200_000_000)?;
+            let res = recv(self.pid, now() + 2_500_000_000)?;
             self.live = true;
             if res >> 32 != 0 {
                 return Err(res >> 32);
@@ -93,8 +157,4 @@ fn paths() {
     ] {
         assert_eq!(instance(p), None)
     }
-    assert!(valid(7, 1486));
-    assert!(!valid(7, 1487));
-    assert!(!valid(7, 0));
-    assert!(!valid(15, 1));
 }

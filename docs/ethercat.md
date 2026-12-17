@@ -21,20 +21,15 @@ Scheduled EL0 client (see userspace/ecprobe/main.rs):
     let mut al = [0u8; 2];
     let wkc = ec.exchange(7, 0x0130_0000, &mut al)?;
 
-The supervisor must service OPEN and authorize the client. Currently this
-is wired for ecprobe; not every process may issue raw bus commands. Treat
-access as privileged: it permits writes, not just status queries. One client
-process at a time; exit closes its session. Do not unmap or revoke the
-session page while using the client. Restart the client on IPC failure.
-
-One datagram per Ethernet frame. Command 1..14, lower 16 address bits
-first (ADP then ADO), payload 1..1486 bytes in/out. IPC packs command,
-address and length starting at bits 0, 8 and 40. Per-client driver-owned
-SHM page: TX offset 0, RX 2048. Response is WKC (zero is valid), or error
-in upper 32 bits. 80 ms receive poll limit, 200 ms client wait. No automatic
-retries; timeout does not imply a write was not executed. No RT guarantees.
-Core does not implement CoE, CiA 402, PDO mapping or drive state machines.
-
-Pi 4 validation: two successive client processes, 16/16 BRD AL Status reads
-with WKC=1, AL=1. Wrong ID, duplicate owner and concurrent IP start rejected.
-No AL Control or output writes. SDK host tests include frame and path cases.
+Device control v2 via ecat-ctl [-i N] (default 0); positions zero-based.
+scan, list, status POS, state, state init|preop|safeop, sdo-read POS IDX SUB,
+sdo-write POS IDX SUB HEXBYTES. Integers decimal or 0x-prefixed; write
+one to four bytes in wire order, no automatic retries. Expedited CoE only.
+Use INIT to acknowledge a transition fault; inspect status on failure.
+Multi-device transitions are sequential, not transactional. CLI supervisor
+timeout 4 s; large chains may require per-device queries. OP not exposed
+by this version. Device ABI restricted to typed commands plus ecprobe BRD.
+Only trusted clients: SDO writes can change equipment configuration.
+No cyclic outputs. PDO sizes from CoE/SII or exact fixed layout metadata.
+TGZD 0666:0009 rev A: PRE-OP and SAFE-OP verified with fixed 1721/1b21
+and SM2/3 lengths 44/44, identity SDO matched SII, returned to INIT.

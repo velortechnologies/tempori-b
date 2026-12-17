@@ -68,11 +68,35 @@ fn search(cmd: &[u8], args: &[u8; 256], env: &[u8; 256]) -> i64 {
     }
     -2
 }
+#[path = "../ec_cli.rs"]
+mod ec_cli;
 fn execute(line: &[u8], env: &mut [u8; 256]) {
     let mut words = line
         .split(|b| b.is_ascii_whitespace())
         .filter(|s| !s.is_empty());
     let Some(cmd) = words.next() else { return };
+    if cmd == b"ecat-ctl" && cfg!(pi_lab) {
+        let tail = &line[(cmd.as_ptr() as usize - line.as_ptr() as usize) + cmd.len()..];
+        let Some(packet) = ec_cli::parse(tail) else {
+            write(ec_cli::HELP);
+            return;
+        };
+        if tempori::bootctl::request(90) != 0 {
+            return;
+        }
+        for v in packet {
+            for n in [v >> 4, v & 15] {
+                if tempori::bootctl::request(160 + n as u64) != 0 {
+                    write(b"ecat-ctl: control failed\n");
+                    return;
+                }
+            }
+        }
+        if tempori::bootctl::request(91) != 0 {
+            write(b"ecat-ctl: failed\n")
+        }
+        return;
+    }
     if cmd == b"cd" {
         let path = words.next().unwrap_or(b"/");
         if words.next().is_some() {

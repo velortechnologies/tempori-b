@@ -56,9 +56,15 @@ impl Registry {
         res
     }
     fn ec_client(&self, id: u8) -> Result<(), u64> {
-        let p = launch(1, b"/sbin/ecprobe", devfs::arg(id).ok_or(3u64)?)?;
+        self.ec_launch(b"/sbin/ecprobe", devfs::arg(id).ok_or(3u64)?, None)
+    }
+    fn ec_launch(&self, path: &[u8], arg: u64, value: Option<u64>) -> Result<(), u64> {
+        let p = launch(1, path, arg)?;
         let res = (|| {
             resume(p)?;
+            if let Some(v) = value {
+                send(p, v)?;
+            }
             let req = recv(p, deadline())?;
             let Some((_, server)) = self
                 .ec
@@ -70,7 +76,7 @@ impl Registry {
             connect(p, server)?;
             send(server, p)?;
             send(p, server)?;
-            if wait(p, deadline())? != 0 {
+            if wait(p, now() + 4_000_000_000)? != 0 {
                 return Err(5);
             }
             Ok(())
@@ -224,6 +230,8 @@ impl Registry {
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
     let mut devices = Registry::default();
+    let mut ctl = [0u8; 12];
+    let mut used = 25usize;
     let mut key = [0u64; 4];
     let mut k = 65usize;
     let mut wifi = None;
@@ -303,6 +311,28 @@ pub extern "C" fn _start() -> ! {
                     unsafe { core::ptr::write_volatile(v, 0) }
                 }
                 res.err().unwrap_or(0)
+            }
+            90 => {
+                ctl.fill(0);
+                used = 0;
+                0
+            }
+            160..=175 if used < 24 => {
+                ctl[used / 2] = (ctl[used / 2] << 4) | (cmd as u8 & 15);
+                used += 1;
+                0
+            }
+            91 if used == 24 => {
+                used = 25;
+                devices
+                    .ec_launch(
+                        b"/sbin/ecat-ctl",
+                        u64::from_le_bytes(ctl[..8].try_into().unwrap()),
+                        (ctl[1] == 9)
+                            .then(|| u32::from_le_bytes(ctl[8..].try_into().unwrap()) as u64),
+                    )
+                    .err()
+                    .unwrap_or(0)
             }
             70..=79 => devices.start_ec((cmd - 70) as u8).err().unwrap_or(0),
             80..=89 => devices.ec_client((cmd - 80) as u8).err().unwrap_or(0),
