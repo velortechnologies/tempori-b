@@ -206,9 +206,11 @@ is NOT proof of physical presence. Keep unattended deployment unarmed.
   disabled hold images in SAFE-OP and checks the ESC watchdog. It is
   not a passive diagnostic. Never requests OP.
 * stroke: a separate explicit local request, rejected (32) by default.
-  Deployment profile TEMPORI_TGZD_COMMISSIONED is build-time only:
-  expected serial, period ns, current allowance in permille of independently
-  verified M-Ipeak, separated by colons. A zero serial cannot uniquely
+  The daemon selects a unique typed DRIVES entry by SII serial.
+  Missing or duplicate entries are rejected. The table is compiled into
+  the daemon and empty by default; no environment variable is used.
+  Profiles constrain period (ns) and current (permille of independently
+  verified M-Ipeak). A zero serial cannot uniquely
   identify a physical unit. No approved physical profile supplied here.
   Do not commission without validating unit identity, current-limit
   semantics, feedback polarity/scale, actual timing, drive watchdog and

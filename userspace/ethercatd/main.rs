@@ -16,6 +16,8 @@ mod coe;
 mod cycle;
 use tempori_tgz as fixed;
 mod master;
+// Only independently verified physical units belong here.
+const DRIVES: &[fixed::bench::Profile] = &[];
 fn run(arg: u64) -> Result<(), u64> {
     let id = devfs::parse(arg).ok_or(3u64)?;
     phy::up()?;
@@ -30,14 +32,7 @@ fn run(arg: u64) -> Result<(), u64> {
         let peer = tag & !(BENCH_SESSION | BENCH_STROKE);
         if tag & BENCH_SESSION != 0 {
             let permit = if tag & BENCH_STROKE != 0 {
-                // Deployment policy is immutable for this ELF. No CLI/SDO override.
-                let Some(profile) =
-                    option_env!("TEMPORI_TGZD_COMMISSIONED").and_then(fixed::bench::Profile::parse)
-                else {
-                    let _ = send(peer, BENCH_REPLY | (32 << 32));
-                    continue;
-                };
-                Some(profile)
+                Some(DRIVES)
             } else {
                 None
             };

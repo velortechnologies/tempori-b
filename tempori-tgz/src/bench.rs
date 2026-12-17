@@ -16,14 +16,9 @@ impl Profile {
     // Bind to the exact SII serial (including an explicitly specified zero).
     // No implicit current allowance. Ceiling in permille of independently
     // verified M-Ipeak; never round the allowance upward.
-    pub fn parse(spec: &str) -> Option<Self> {
-        let mut f = spec.split(':');
-        let serial = f.next()?.parse().ok()?;
-        let period = f.next()?.parse().ok()?;
-        let permille: u32 = f.next()?.parse().ok()?;
-        if f.next().is_some()
+    pub const fn new(serial: u32, period: u32, permille: u32) -> Option<Self> {
+        if permille == 0 || permille > 10
             || !matches!(period, 500000 | 1000000 | 2000000)
-            || !(1..=10).contains(&permille)
         {
             return None;
         }

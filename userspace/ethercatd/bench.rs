@@ -21,7 +21,7 @@ impl Master {
     fn bench_run(
         &mut self,
         c: &mut Chain,
-        permit: Option<fixed::bench::Profile>,
+        permit: Option<&[fixed::bench::Profile]>,
         alive: &mut impl FnMut(u64, u64) -> bool,
     ) -> R<i32> {
         use fixed::{
@@ -33,6 +33,17 @@ impl Master {
             return Err(13);
         }
         let serial = u32::from_le_bytes(self.sii(0, 14)?);
+        let permit = match permit {
+            None => None,
+            Some(profiles) => {
+                let mut matching = profiles.iter().filter(|p| p.serial == serial);
+                let profile = *matching.next().ok_or(32u64)?;
+                if matching.next().is_some() {
+                    return Err(32);
+                }
+                Some(profile)
+            }
+        };
         if self.fixed_sizes(0)? != Some([40, 40])
             || self.scalar(0, 0x2303, 0)? != 3
             || self.scalar(0, 0x6060, 0)? != 8
@@ -127,9 +138,12 @@ impl Master {
     }
     pub fn bench(
         &mut self,
-        permit: Option<fixed::bench::Profile>,
+        permit: Option<&[fixed::bench::Profile]>,
         mut alive: impl FnMut(u64, u64) -> bool,
     ) -> R<i32> {
+        if matches!(permit, Some([])) {
+            return Err(32);
+        }
         let mut c = Chain::new();
         let result = self.bench_run(&mut c, permit, &mut alive);
         if c.count != 0 {
