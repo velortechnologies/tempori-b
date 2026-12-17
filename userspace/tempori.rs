@@ -417,3 +417,6 @@ pub mod header;
 pub mod devfs;
 #[path = "ethercat.rs"]
 pub mod ethercat;
+
+#[path = "usb/mod.rs"]
+pub mod usb;

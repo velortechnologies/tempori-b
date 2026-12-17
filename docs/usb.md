@@ -6,6 +6,9 @@ is Mass Storage (BOT + SCSI); class drivers later talk to `usbd` over IPC/SHM.
 Expose the block node via native **devfs** (`/bird/dev/…`) and useful state via
 **sysfs** (`/bird/sys/…`). See `docs/vfs.md`.
 
+EL0 scaffolding for this slice (HC API, DWC2 stub, BOT types, missing grant):
+[`docs/usb-usbd.md`](usb-usbd.md).
+
 ## Smoke disk image
 
 ```sh
