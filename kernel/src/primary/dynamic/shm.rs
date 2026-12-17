@@ -71,7 +71,7 @@ impl Object {
             self.remove(slot, j)
         }
         #[cfg(board = "qemu_virt")]
-        let reclaim = !virtio::quarantined(self.pa);
+        let reclaim = !virtio::quarantined(self.pa) && !usb::quarantined(self.pa);
         #[cfg(board = "rpi4")]
         let reclaim = true;
         if reclaim {

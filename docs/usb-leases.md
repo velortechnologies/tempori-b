@@ -1,0 +1,79 @@
+# USB host leases · Driver SDK
+
+Extends the exclusive Device grant path (`Device::Usb0`) used by UART, fw_cfg
+and VirtIO. One controller lease per process; the supervisor grants before
+resume. No EL0-supplied physical addresses, IOVA or IRQ numbers.
+
+See also [drivers](drivers.md), [usb](usb.md), [network](network.md) (VirtIO DMA).
+
+## Grant
+
+```text
+tempori::driver::grant(pid, Device::Usb0)?;
+```
+
+Requires the Driver SDK profile (`user=drivers` / `drivers=virt`, `ENABLE=1`).
+The net profile (`ENABLE=2`) remains VirtIO-only. Ownership is exclusive: a
+process may hold at most one of UART1 / FwCfg / Virtio0 / Usb0.
+
+## Bind and DMA pool
+
+```text
+let pool = shm::create(USB_POOL_PAGES)?;
+let host = UsbHost::bind(pool)?; // backend = XhciPci on qemu_virt today
+let bus = host.bus_addr(0, 4096)?; // identity PA on QEMU virt (no IOMMU)
+```
+
+The kernel pins a **private** 16-page SHM object for command/event/transfer
+rings and device contexts. `bus_addr` resolves a page-aligned span to a bus
+address; EL0 never learns an arbitrary PA. On QEMU `virt` DMA is coherent and
+identity-mapped — not a general IOMMU API.
+
+## Resource catalogue
+
+| Backend | Window | Size | MMIO live on qemu_virt |
+|---|---|---|---|
+| `XhciPci` (1) | BAR0 composite (CAP/OP/RT/doorbell offsets) | 0 until PCI | no |
+| `Dwc2` (2) | core @ `0x3f98_0000` / 64 KiB | fixed | not selected here |
+
+`window_count` / `window(i)` publish the closed catalogue. Mediated
+`read`/`write` return **5** (device error) until a BAR or fixed window is
+programmed by the kernel.
+
+## IRQ and reset
+
+- `wait` uses the same absolute-ns sleep path as VirtIO. **No GIC SPI/MSI is
+  wired for qemu-xhci yet**; the event latch stays clear until a PCI/MSI path
+  lands.
+- `reset` / process teardown soft-quiesce the lease (clear event, unpin). They
+  **cannot** halt HC DMA without a live MMIO window. A failed hard reset would
+  quarantine the pool (VirtIO pattern); that path is reserved, not exercised.
+
+## SVC 26 ops (Usb0 owner)
+
+| Op | Role |
+|---|---|
+| 100 | `grant(pid, Usb0=4)` |
+| 132 | `bind(pool_token)` → backend id |
+| 133 | window count |
+| 134 | window info (size, kind, flags) |
+| 135/136 | mediated MMIO read/write |
+| 137 | `bus_addr(offset, len)` |
+| 138 | wait (absolute ns) → event |
+| 139 | reset / unbind |
+
+Errors match the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
+8 denied, 12 no frames.
+
+## Gaps (honest)
+
+1. **PCI for qemu-xhci** — BAR0 size/base and MSI → GIC are not mediated; MMIO
+   stays stubbed on `virt`.
+2. **Async rings** — the pool and bus addresses exist; TRB/event ring scheduling
+   and doorbell kicks belong in EL0 `usbd` once MMIO is live.
+3. **DWC2 activation** — constants and backend id exist for Zero / `raspi3ap`;
+   this board profile still selects `XhciPci` only.
+4. **Noncoherent sync / IOMMU** — out of scope; QEMU virt is coherent identity.
+5. **Multiple IRQs / windows** — catalogue can grow; today one logical BAR0.
+
+Default `just test` / qemu-virt boot is unchanged: Usb0 is opt-in via grant.

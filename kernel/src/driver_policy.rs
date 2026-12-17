@@ -12,7 +12,7 @@ pub fn grant(
     if issuer != 0 || child == 0 || !held {
         return Err(8);
     }
-    if !matches!(device, UART | FW | VIRTIO) {
+    if !matches!(device, UART | FW | VIRTIO | USB) {
         return Err(3);
     }
     if occupied {
@@ -83,4 +83,49 @@ fn dma_bounds() {
         assert_eq!(dma_slot(q, id, n), Err(3))
     }
     assert_eq!(dma_slot(1, 7, 2048).unwrap() + 2048, 9 * PAGE);
+}
+
+/// Host-controller lease (xHCI PCI stand-in or DWC2 fixed MMIO). One exclusive
+/// Usb0 owner; DMA arena is a private SHM pool, never an EL0-supplied PA.
+pub const USB: u64 = 4;
+/// Pages pinned for command/event/transfer rings and device contexts.
+pub const USB_POOL_PAGES: usize = 16;
+/// qemu-xhci on `virt` — BAR/MSI require PCI (not yet mediated).
+pub const USB_BACKEND_XHCI_PCI: u64 = 1;
+/// Synopsys DWC2 fixed window (Zero 2 W / raspi3ap). Not live on qemu_virt.
+pub const USB_BACKEND_DWC2: u64 = 2;
+/// Composite xHCI BAR0 (CAP + OP + runtime + doorbell live at offsets).
+pub const USB_WIN_BAR0: u64 = 0;
+/// DWC2 core register window.
+pub const USB_WIN_DWC2: u64 = 0;
+/// BCM283x DWC2 host MMIO (raspi3 / Zero 2 W). Documented for the DWC2 path.
+pub const USB_DWC2_MMIO: u64 = 0x3f98_0000;
+pub const USB_DWC2_SIZE: u64 = 0x1_0000;
+
+/// Offset into the USB DMA pool must be page-aligned and in-range.
+pub fn usb_bus_offset(pages: u64, offset: u64, len: u64) -> Result<usize, u64> {
+    if pages != USB_POOL_PAGES as u64
+        || len == 0
+        || offset % PAGE as u64 != 0
+        || offset
+            .checked_add(len)
+            .is_none_or(|end| end > pages * PAGE as u64)
+    {
+        return Err(3);
+    }
+    Ok(offset as usize)
+}
+
+#[test]
+fn usb_catalogue() {
+    assert_eq!(grant(0, 17, true, USB, false), Ok(()));
+    assert_eq!(grant(0, 17, true, 5, false), Err(3));
+    assert_eq!(usb_bus_offset(USB_POOL_PAGES as u64, 0, 4096), Ok(0));
+    assert_eq!(usb_bus_offset(USB_POOL_PAGES as u64, 4096, 4096), Ok(4096));
+    assert_eq!(usb_bus_offset(USB_POOL_PAGES as u64, 1, 4096), Err(3));
+    assert_eq!(
+        usb_bus_offset(USB_POOL_PAGES as u64, (USB_POOL_PAGES as u64) * 4096, 1),
+        Err(3)
+    );
+    assert_eq!(usb_bus_offset(8, 0, 4096), Err(3));
 }

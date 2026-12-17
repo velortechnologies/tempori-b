@@ -1,11 +1,13 @@
 //! Driver SDK v1. One exclusive device assigned before resume. No PA API.
-use super::{caps::invoke, process::Pid};
+use super::{caps::invoke, process::Pid, shm::Handle};
 #[repr(u64)]
 #[derive(Clone, Copy)]
 pub enum Device {
     Uart1 = 1,
     FwCfg = 2,
     Virtio0 = 3,
+    /// USB host controller (qemu-xhci PCI stand-in or DWC2 catalogue).
+    Usb0 = 4,
 }
 pub fn grant(pid: Pid, device: Device) -> Result<(), u64> {
     invoke(100, pid, device as u64, 0).map(|_| ())
@@ -72,5 +74,82 @@ impl DmaBuffer {
     }
     pub fn free(self) -> Result<(), u64> {
         invoke(108, 0, 0, 0).map(|_| ())
+    }
+}
+
+/// Pages the USB host lease expects in the private DMA pool (rings + contexts).
+pub const USB_POOL_PAGES: usize = 16;
+
+#[repr(u64)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UsbBackend {
+    /// qemu-xhci / VL805 path — BAR0 + MSI once PCI lands.
+    XhciPci = 1,
+    /// Synopsys DWC2 fixed MMIO (Zero 2 W / raspi3ap).
+    Dwc2 = 2,
+}
+
+/// One window descriptor from the closed USB resource catalogue.
+#[derive(Clone, Copy)]
+pub struct UsbWindow {
+    pub index: u64,
+    /// Byte length; zero means unknown until BAR discovery.
+    pub size: u32,
+    /// 1 = xHCI BAR0 composite, 2 = DWC2 core (see docs/usb-leases.md).
+    pub kind: u8,
+    pub fixed_pa: bool,
+    pub mmio_live: bool,
+}
+
+/// Bound USB host-controller lease. MMIO may stay mediated/stubbed until PCI.
+pub struct UsbHost {
+    backend: UsbBackend,
+}
+impl UsbHost {
+    /// Pin a private SHM pool (`USB_POOL_PAGES`) for rings and device contexts.
+    pub fn bind(pool: Handle) -> Result<Self, u64> {
+        let b = invoke(132, pool.token(), 0, 0)?;
+        let backend = match b {
+            1 => UsbBackend::XhciPci,
+            2 => UsbBackend::Dwc2,
+            _ => return Err(5),
+        };
+        Ok(Self { backend })
+    }
+    pub fn backend(&self) -> UsbBackend {
+        self.backend
+    }
+    pub fn window_count(&self) -> Result<u64, u64> {
+        invoke(133, 0, 0, 0)
+    }
+    pub fn window(&self, index: u64) -> Result<UsbWindow, u64> {
+        let w = invoke(134, index, 0, 0)?;
+        Ok(UsbWindow {
+            index,
+            size: w as u32,
+            kind: ((w >> 32) & 0xff) as u8,
+            fixed_pa: (w >> 40) & 1 != 0,
+            mmio_live: (w >> 41) & 1 != 0,
+        })
+    }
+    /// Mediated register read. Returns 5 until a live BAR/window exists.
+    pub fn read(&self, window: u64, offset: u64) -> Result<u32, u64> {
+        invoke(135, window, offset, 0).map(|v| v as u32)
+    }
+    /// Mediated register write. Returns 5 until a live BAR/window exists.
+    pub fn write(&self, window: u64, offset: u64, value: u32) -> Result<(), u64> {
+        invoke(136, window, offset, value as u64).map(|_| ())
+    }
+    /// Identity bus address for a page-aligned span inside the pinned pool.
+    pub fn bus_addr(&self, offset: usize, len: usize) -> Result<u64, u64> {
+        invoke(137, offset as u64, len as u64, 0)
+    }
+    /// Wait for a host-controller edge. No IRQ is wired for qemu-xhci yet.
+    pub fn wait(&self, deadline_ns: u64) -> Result<u64, u64> {
+        invoke(138, deadline_ns, 0, 0)
+    }
+    /// Soft quiesce + unpin. Hardware HC halt needs a live MMIO window.
+    pub fn reset(self) -> Result<(), u64> {
+        invoke(139, 0, 0, 0).map(|_| ())
     }
 }

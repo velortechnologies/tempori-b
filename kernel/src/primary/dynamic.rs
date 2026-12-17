@@ -23,6 +23,8 @@ mod inspect;
 mod shm;
 mod threads;
 #[cfg(board = "qemu_virt")]
+pub(crate) mod usb;
+#[cfg(board = "qemu_virt")]
 pub(crate) mod virtio;
 pub(crate) use threads::drain;
 pub(crate) fn release_shm(i: usize) {
@@ -30,6 +32,8 @@ pub(crate) fn release_shm(i: usize) {
     header::cleanup(i);
     #[cfg(board = "qemu_virt")]
     virtio::cleanup(i);
+    #[cfg(board = "qemu_virt")]
+    usb::cleanup(i);
     shm::cleanup(i);
     #[cfg(board = "qemu_virt")]
     driver::cleanup(i)
@@ -132,6 +136,8 @@ enum Block {
     Virtio,
     #[cfg(board = "qemu_virt")]
     Irq,
+    #[cfg(board = "qemu_virt")]
+    Usb,
     No,
     Signal(u64),
     Join(usize),
@@ -457,6 +463,8 @@ fn ready(i: usize, b: Block) -> bool {
         Block::Virtio => virtio::pending(),
         #[cfg(board = "qemu_virt")]
         Block::Irq => driver::ready(),
+        #[cfg(board = "qemu_virt")]
+        Block::Usb => usb::pending(),
         Block::No => true,
         Block::Signal(mask) => DIR[i].signals.load(Acquire) & mask != 0,
         Block::Join(j) => DIR[j].state.load(Acquire) == DONE,
@@ -858,6 +866,8 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         83..=89 | 119 => shm::call(i, op, a, b, c),
         #[cfg(board = "qemu_virt")]
         109..=115 => virtio::call(i, op, a, b, c),
+        #[cfg(board = "qemu_virt")]
+        132..=139 => usb::call(i, op, a, b, c),
         #[cfg(board = "qemu_virt")]
         100..=108 => driver::call(i, op, a, b),
         90..=98 => inspect::call(i, op, a, b, c),
