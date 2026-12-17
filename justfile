@@ -188,6 +188,38 @@ test-usb-virt:
 boot-usb-virt:
     python3 scripts/qemu-virt-xhci-usb.py run
 
+# Aggregate USB smoke: smoke image + raspi3ap DWC2 topology + virt xHCI topology.
+# Optional Zero HAL boot probe: USB_TEST_ZERO2W=1 just test-usb
+# Prints PASS/FAIL per step; exits non-zero if any required step fails.
+test-usb:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    FAILED=0
+    run_step() {
+        local name="$1"
+        shift
+        echo "==> ${name}"
+        if "$@"; then
+            echo "PASS: ${name}"
+        else
+            echo "FAIL: ${name}"
+            FAILED=1
+        fi
+    }
+    run_step usb-image just usb-image
+    run_step test-usb-qemu just test-usb-qemu
+    run_step test-usb-virt just test-usb-virt
+    if [[ "${USB_TEST_ZERO2W:-}" == "1" || "${USB_TEST_ZERO2W:-}" == "true" || "${USB_TEST_ZERO2W:-}" == "yes" ]]; then
+        run_step test-zero2w just test-zero2w
+    else
+        echo "SKIP: test-zero2w (set USB_TEST_ZERO2W=1 to enable)"
+    fi
+    if [[ "${FAILED}" -ne 0 ]]; then
+        echo "test-usb: FAILED"
+        exit 1
+    fi
+    echo "test-usb: PASS"
+
 # Build RTOS_BOARD=rpi-zero2w → target/zero2w-kernel.img and boot on QEMU raspi3ap.
 boot-zero2w:
     python3 scripts/qemu-zero2w-boot.py run

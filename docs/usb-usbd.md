@@ -1,7 +1,8 @@
-# USB host · EL0 `usbd` scaffolding (DWC2)
+# USB host · EL0 `usbd` scaffolding
 
-This slice adds the shared **USB Host Controller API** and a stub EL0 daemon
-for the Zero / QEMU `raspi3ap` DWC2 path. No live MMIO or enumeration yet.
+This slice adds the shared **USB Host Controller API** and an EL0 daemon that
+attempts the Driver SDK `Device::Usb0` lease, then falls back to a DWC2 HC stub
+when bind fails. No live MMIO, IRQ, or enumeration yet.
 
 ## Layout
 
@@ -10,27 +11,51 @@ userspace/usb/          Host Controller API + BOT/SCSI types (library)
   hc.rs                 port reset, EP0 control, bulk IN/OUT, completion
   bot.rs                CBW/CSW + SCSI READ(10); markers TEMPORI-USB-SECTOR*
 userspace/usbd/         EL0 binary that will own the controller
-  main.rs               stub banner + BOT self-check
-  dwc2.rs               DWC2 backend stub (MMIO base 0x3f980000)
+  main.rs               grant → UsbHost::bind; XhciPci vs Dwc2; stub fallback
+  dwc2.rs               DWC2 HC trait stub (MMIO base 0x3f980000)
 ```
 
 Class drivers (`usb-storage`, …) sit above `usbd` later. For v1, Mass Storage
 BOT may live inside `usbd` until IPC/SHM is ready. QEMU profiles and the smoke
-disk image stay in [`docs/usb.md`](usb.md).
+disk image stay in [`docs/usb.md`](usb.md). Lease ops:
+[`docs/usb-leases.md`](usb-leases.md).
 
-## Missing Driver SDK grant
+## Grant and bind
 
-`tempori::driver::Device` today is only `Uart1`, `FwCfg`, and `Virtio0`. There
-is no DWC2 (or generic MMIO) grant for BCM283x USB at `0x3f980000`, and no IRQ
-binding for the OTG controller.
+`Device::Usb0` exists. A supervisor grants before resume:
 
-Until the kernel assigns an exclusive lease to the `usbd` process:
+```text
+tempori::driver::grant(usbd_pid, Device::Usb0)?;
+```
 
-- `usbd` builds and packs into RAMFS when launched with `./run … user=usb`
-- `Dwc2` implements [`HostController`] but returns error `8` (denied) for
-  port reset / transfers
-- Real channel programming (HPRT0, host channels, FIFO) remains TODO in
-  `userspace/usbd/dwc2.rs`
+`usbd` then:
+
+```text
+let pool = shm::create(USB_POOL_PAGES)?;
+let host = UsbHost::bind(pool)?; // backend = XhciPci | Dwc2
+```
+
+- **XhciPci** — qemu-virt / Pi 4 path: pool + identity `bus_addr` work; mediated
+  MMIO returns device error until PCI BAR0 / MSI land.
+- **Dwc2** — Zero / `raspi3ap` catalogue: fixed core window; host channels not
+  programmed yet.
+- **No grant** — `bind` returns 8; `usbd` keeps the local `Dwc2` HC stub
+  (`port_reset` / transfers → denied).
+
+`usbd` builds and packs into RAMFS when launched with `./run … user=usb`.
+
+## Remaining gaps (block guest BOT READ)
+
+1. **Live MMIO** — PCI BAR mediation for qemu-xhci, or DWC2 fixed-window
+   programming on Zero / `raspi3ap`.
+2. **IRQ** — MSI → GIC (xHCI) or OTG SPI (DWC2); `UsbHost::wait` stays quiet.
+3. **DWC2 host channels** — HPRT0, channel FIFO, bulk/control completion in
+   `userspace/usbd/dwc2.rs`.
+4. **xHCI rings** — TRB/event ring + doorbell once BAR is live (EL0 on the
+   pinned pool).
+
+Until those land, a guest BOT `READ(10)` of LBA 0 cannot match
+`TEMPORI-USB-SECTOR0`.
 
 ## Build / pack
 
@@ -59,9 +84,12 @@ Interactive / initrd packaging: `./run user=usb` (or combine with other
 `user=` modes). `scripts/usermode1_common.py` includes `sbin/usbd` when the
 binary exists in the bindir.
 
-## Next (out of this slice)
+Aggregate host topology smoke: `just test-usb` (optional Zero HAL:
+`USB_TEST_ZERO2W=1`).
 
-1. Kernel Driver SDK: grant DWC2 MMIO window + IRQ to one EL0 process.
+## Next
+
+1. Wire live MMIO + IRQ for the selected backend.
 2. Implement DWC2 host channels on `raspi3ap` against `target/usb-smoke.img`.
 3. BOT `READ(10)` of LBA 0 → match `TEMPORI-USB-SECTOR0` byte-for-byte.
-4. Optional xHCI backend behind the same HC API for Pi 4 / `qemu-xhci`.
+4. xHCI ring path on qemu-virt once BAR/MSI are mediated.

@@ -1,28 +1,80 @@
 //! EL0 USB host daemon (`usbd`). Owns the Host Controller backend and will
 //! later enumerate devices and serve Mass Storage / class clients.
 //!
-//! Driver SDK grant for DWC2 MMIO/IRQ is not available yet (`Device` only
-//! lists Uart1 / FwCfg / Virtio0). This binary builds and runs as a stub.
+//! # Grant path (supervisor, before resume)
+//!
+//! ```ignore
+//! tempori::driver::grant(usbd_pid, Device::Usb0)?;
+//! resume(usbd_pid)?;
+//! ```
+//!
+//! Requires the Driver SDK profile (`user=drivers` / `ENABLE=1`). With the
+//! lease, this process creates a private DMA pool and binds:
+//!
+//! ```ignore
+//! let pool = shm::create(USB_POOL_PAGES)?;
+//! let host = UsbHost::bind(pool)?; // XhciPci on qemu_virt; Dwc2 when selected
+//! ```
+//!
+//! Without a grant, `UsbHost::bind` returns 8 and we keep the DWC2 HC stub.
 #![no_std]
 #![no_main]
 
 mod dwc2;
 
 use dwc2::{Dwc2, MMIO_BASE};
+use tempori::driver::{UsbBackend, UsbHost, USB_POOL_PAGES};
+use tempori::shm::create;
 use tempori::usb::bot::{sector0_matches, Cbw, SECTOR0_MARK, SECTOR_SIZE};
 use tempori::usb::hc::{HostController, PortId};
 use tempori::{exit, write};
 
-fn run() -> Result<(), u64> {
-    write(b"usbd: USB host scaffolding (DWC2 stub)\n");
-    write(b"usbd: missing Driver SDK grant for DWC2 MMIO/IRQ - see docs/usb-usbd.md\n");
+/// Attempt the granted lease path: private pool → [`UsbHost::bind`].
+fn try_bind_host() -> Result<UsbHost, u64> {
+    let pool = create(USB_POOL_PAGES)?;
+    UsbHost::bind(pool)
+}
 
+fn announce_bound(host: &UsbHost) {
+    match host.backend() {
+        UsbBackend::XhciPci => write(b"usbd: UsbHost bound backend=XhciPci\n"),
+        UsbBackend::Dwc2 => write(b"usbd: UsbHost bound backend=Dwc2\n"),
+    }
+    match host.window_count() {
+        Ok(_) => write(b"usbd: catalogue window_count OK\n"),
+        Err(_) => write(b"usbd: window_count failed\n"),
+    }
+    // Identity bus address for the first pool page (qemu_virt coherent DMA).
+    match host.bus_addr(0, 4096) {
+        Ok(_) => write(b"usbd: bus_addr(0,4096) OK\n"),
+        Err(_) => write(b"usbd: bus_addr failed\n"),
+    }
+    // Mediated MMIO stays stubbed until PCI BAR / DWC2 window is live (err 5).
+    match host.read(0, 0) {
+        Err(5) => write(b"usbd: MMIO stubbed (device err) — expected until live window\n"),
+        Ok(_) => write(b"usbd: unexpected live MMIO read\n"),
+        Err(8) => write(b"usbd: MMIO denied\n"),
+        Err(_) => write(b"usbd: MMIO probe failed\n"),
+    }
+}
+
+/// Local HC trait stub used when the lease is missing or DWC2 channels are not
+/// programmed yet. Does not touch hardware.
+fn run_dwc2_hc_stub() -> Result<(), u64> {
     let mut hc = Dwc2::new();
     if hc.mmio_base != MMIO_BASE {
         return Err(5);
     }
 
-    // Prove BOT packing + marker constant stay aligned with qemu_usb.py.
+    match hc.port_reset(PortId(1)) {
+        Err(8) => write(b"usbd: DWC2 port_reset stub (no channels) OK\n"),
+        Ok(()) => write(b"usbd: unexpected port_reset success\n"),
+        Err(_) => return Err(5),
+    }
+    Ok(())
+}
+
+fn bot_self_check() -> Result<(), u64> {
     let cbw = Cbw::read10(1, 0, 1);
     if cbw.d_cbw_data_transfer_length != SECTOR_SIZE as u32 {
         return Err(3);
@@ -32,12 +84,33 @@ fn run() -> Result<(), u64> {
     if !sector0_matches(&sector) {
         return Err(3);
     }
+    Ok(())
+}
 
-    // Stub: port reset fails until the kernel grants the controller.
-    match hc.port_reset(PortId(1)) {
-        Err(8) => write(b"usbd: DWC2 port_reset stub (no grant) OK\n"),
-        Ok(()) => write(b"usbd: unexpected port_reset success\n"),
-        Err(_) => return Err(5),
+fn run() -> Result<(), u64> {
+    write(b"usbd: USB host daemon\n");
+    bot_self_check()?;
+
+    match try_bind_host() {
+        Ok(host) => {
+            announce_bound(&host);
+            match host.backend() {
+                UsbBackend::XhciPci => {
+                    // Rings/pool are pinned; TRB/doorbell need a live BAR + MSI.
+                    write(b"usbd: XhciPci — awaiting PCI BAR/MSI for rings\n");
+                }
+                UsbBackend::Dwc2 => {
+                    // Fixed MMIO catalogue exists; host channels still stubbed.
+                    write(b"usbd: Dwc2 — awaiting live MMIO + host channels\n");
+                    run_dwc2_hc_stub()?;
+                }
+            }
+            let _ = host.reset();
+        }
+        Err(_) => {
+            write(b"usbd: UsbHost::bind failed (grant Device::Usb0?) — HC stub\n");
+            run_dwc2_hc_stub()?;
+        }
     }
 
     write(b"usbd: ready (stub)\n");

@@ -1,8 +1,9 @@
 //! DWC2 (Synopsys DesignWare USB 2.0 OTG) host backend stub for BCM283x /
 //! QEMU `raspi3ap`. No real channel programming yet.
 //!
-//! MMIO base is the SoC USB controller window. Driver SDK must eventually
-//! grant this range (+ IRQ) to the `usbd` process — see `docs/usb-usbd.md`.
+//! `Device::Usb0` + `UsbHost::bind` exist (see `docs/usb-leases.md`). Live
+//! mediated MMIO / IRQ for this fixed window and host-channel programming
+//! remain TODO — see `docs/usb-usbd.md`.
 
 use tempori::usb::hc::{
     Completion, DeviceAddress, Endpoint, HostController, PortId, SetupPacket,
