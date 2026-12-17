@@ -105,13 +105,13 @@ impl Master {
             self.check_watchdogs(c)?;
             return Ok(origin);
         };
-        let mut stroke = Stroke::new(profile, origin).ok_or(31u64)?;
+        let mut stroke = Stroke::new(profile, origin, limits::DISTANCE, limits::TICKS).ok_or(31u64)?;
         if c.image[..40] != initial || c.late as u64 > c.period / 4 {
             return Err(27);
         }
         self.checked_op(c)?;
         self.bench_tick(c, initial, alive)?;
-        for _ in 0..512 {
+        for _ in 0..limits::TICKS + 256 {
             let (out, done) = stroke.sample(Sample {
                 seq: c.seq,
                 stamp: c.stamp,
@@ -121,7 +121,7 @@ impl Master {
             })?;
             self.bench_tick(c, out, alive)?;
             if done {
-                let pos = origin.checked_add(120).ok_or(31u64)?;
+                let pos = stroke.goal();
                 if !stationary(&c.image[40..80], pos) {
                     return Err(31);
                 }

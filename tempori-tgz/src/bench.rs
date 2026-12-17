@@ -56,20 +56,26 @@ pub struct Stroke {
     axis: Axis,
     origin: i32,
     goal: i32,
+    ticks: u32,
+    elapsed: u32,
     profile: Profile,
     settled: u8,
     stopping: bool,
 }
 impl Stroke {
-    pub fn new(profile: Profile, origin: i32) -> Option<Self> {
+    pub fn new(profile: Profile, origin: i32, distance: i32, ticks: u32) -> Option<Self> {
+        if !(1..=14564).contains(&distance) || !(1..=1200).contains(&ticks) {
+            return None;
+        }
+        let step = (distance as u32).div_ceil(ticks) as i32;
         let axis = Axis::new(
             ID,
             CSP,
             [40; 2],
             Limits {
                 period_ns: profile.period as u64,
-                step: 1,
-                travel: 144,
+                step,
+                travel: distance as u32 + 24,
                 tracking: 16,
                 transitions: 64,
             },
@@ -78,18 +84,24 @@ impl Stroke {
         Some(Self {
             axis,
             origin,
-            goal: origin.checked_add(120)?,
+            goal: origin.checked_add(distance)?,
+            ticks,
+            elapsed: 0,
             profile,
             settled: 0,
             stopping: false,
         })
     }
+    pub fn goal(&self) -> i32 {
+        self.goal
+    }
     pub fn sample(&mut self, s: Sample<'_>) -> Result<([u8; 40], bool), u64> {
         let a = feedback(s.input).ok_or(31u64)?[0];
-        if a.position.abs_diff(self.origin) > 144 || a.status & 0x2000 != 0 {
+        if a.position.abs_diff(self.origin) > self.goal.abs_diff(self.origin) + 24 || a.status & 0x2000 != 0 {
             return Err(31);
         }
-        if self.axis.phase() == Phase::Running && a.position.abs_diff(self.goal) <= 2 {
+        let running = self.axis.phase() == Phase::Running;
+        if running && self.elapsed == self.ticks && a.position.abs_diff(self.goal) <= 2 {
             self.settled = self.settled.saturating_add(1);
             if self.settled >= 8 {
                 self.stopping = true;
@@ -97,9 +109,15 @@ impl Stroke {
         } else {
             self.settled = 0;
         }
+        if running && self.elapsed < self.ticks {
+            self.elapsed += 1;
+        }
+        // Absolute interpolation keeps rounding error below half a count.
+        let distance = self.goal.abs_diff(self.origin);
+        let target = self.origin + ((distance * self.elapsed + self.ticks / 2) / self.ticks) as i32;
         let mut out = self
             .axis
-            .update(s, self.goal, self.stopping)
+            .update(s, target, self.stopping)
             .map_err(|_| 31u64)?;
         out[16..18].copy_from_slice(&self.profile.current_limit.to_le_bytes());
         out[36..38].copy_from_slice(&32767u16.to_le_bytes());

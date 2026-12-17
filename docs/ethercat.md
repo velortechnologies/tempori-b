@@ -234,7 +234,11 @@ is NOT proof of physical presence. Keep unattended deployment unarmed.
 
 One station, 40/40, LRW WKC 3, disabled initial axis, fresh absolute
 position matched to SDO, bounded warmup, survivor heartbeat per exchange.
-Axis 1 advances at most one count per sample toward +120 counts, then
+Axis 1 requests +5 degrees at 2.5 degrees/s. The demo defines 25 logical
+0.2-degree intervals of 80 ms, each interpolated over 40 CSP cycles.
+No separate demo sleep drives the bus. At the assumed 1,048,576 counts
+per turn, the target advances 14 or 15 counts per cycle, 14,564 total.
+Verify this scale on the installed axis before use. After settling it
 requests disable and checks feedback. No reset or retry. Loss of peer,
 deadline, WKC or state requests INIT on a prepared chain. An unavailable
 link can prevent that request reaching the drive. A preflight refusal

@@ -46,6 +46,7 @@ struct Bus {
     op_seen: bool,
     frozen: bool,
     bench_first: bool,
+    targets: Vec<i32>,
     qualified: bool,
 }
 fn identity(i: usize) -> Expected {
@@ -275,6 +276,7 @@ impl Bus {
                             }
                             // Synthetic servo consumes only the mapped wire bytes.
                             if self.tgzd && node[0x130] == 8 {
+                                self.targets.push(i32::from_le_bytes(node[0x1200..0x1204].try_into().unwrap()));
                                 let cw = u(&node[0x120c..]);
                                 node[0x130c] = match (node[0x130c], cw) {
                                     (_, 0) => 64,
@@ -804,10 +806,26 @@ fn bench_one_stroke() {
             n += 1;
             seq == n
         }),
-        Ok(772952)
+        Ok(787396)
     );
     with(|s| {
         assert!(s.op_seen);
+        let mut last = 772832;
+        let mut ticks = 0;
+        for &target in &s.targets {
+            if target == last {
+                assert!(ticks == 0 || ticks == 1000);
+                continue;
+            }
+            assert!(matches!(target - last, 14 | 15));
+            ticks += 1;
+            if ticks % 40 == 0 {
+                let degrees = (target - 772832) as f64 * 360.0 / 1048576.0;
+                assert!((degrees - (ticks / 40) as f64 * 0.2).abs() < 0.00035);
+            }
+            last = target;
+        }
+        assert_eq!((ticks, last), (1000, 787396));
         let r = &s.nodes[0];
         assert_eq!(r[0x130], 1);
         assert_eq!(u(&r[0x120c..]), 0);
