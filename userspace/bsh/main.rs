@@ -86,7 +86,12 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         }
         return;
     }
-    if cmd == b"imu" && words.clone().next().is_none() {
+    if cmd == b"gpiotest" && words.clone().next().is_none() {
+        if tempori::bootctl::request(42) != 0 {
+            write(b"gpio: unavailable\r\n")
+        }
+        return;
+    } else if cmd == b"imu" && words.clone().next().is_none() {
         if tempori::bootctl::request(41) != 0 {
             write(b"imu: unavailable\r\n")
         }

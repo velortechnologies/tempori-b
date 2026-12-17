@@ -131,3 +131,16 @@ client, not a sensor read by the shell. Its argument carries no driver PID.
 v1: one controller and one serialized, authorized client per launch.
 The client opens once and exits to release its channel. Restart requires
 a new open by a new client. GPIO and network are not registered here.
+
+## Header IRQ v2 (supersedes polling above)
+The devfs profile now also registers /bird/dev/gpio0. Only use gpiotest
+with GPIO17 wired to GPIO27, no other drivers attached, and GPIO22 high.
+It checks both pull directions before driving 17, then verifies 16 rising
+and 16 falling interrupts on 27. wait_edge is one-shot (20 ms).
+The imu command runs a single-shot imud process, checking ID 0x6b on
+0x6a, enabling XL and gyro temporarily, printing signed raw XYZ samples,
+and restoring CTRL1..3 on normal completion. Interrupts 145/149 are
+masked on delivery. Combined transfers use TXW then read START and DONE;
+the SDK retains its 6/7 byte limits. Recovery releases SDA/SCL, uses at
+most nine open-drain clocks and fails on held SCL. Physical checks cover
+normal sampling and restart, not stuck lines or waveform timing.

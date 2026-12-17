@@ -40,6 +40,30 @@ impl Peer {
 }
 pub struct Gpio(Peer);
 impl Gpio {
+    pub fn open(path: &str) -> Result<Self, u64> {
+        if path != "/bird/dev/gpio0" {
+            return Err(3);
+        }
+        send(0, super::devfs::OPEN | 16)?;
+        let p = recv(0, now() + 500_000_000)?;
+        if p == 0 || p == u64::MAX {
+            return Err(3);
+        }
+        Ok(Self::new(p))
+    }
+    pub fn arm_edge(&mut self, pin: u8, rise: bool, fall: bool) -> Result<(), u64> {
+        self.0
+            .rpc(3 | (pin as u64) << 8 | (rise as u64) << 16 | (fall as u64) << 17)
+            .map(|_| ())
+    }
+    pub fn wait_edge(&mut self, pin: u8) -> Result<(), u64> {
+        if self.0.rpc(4 | (pin as u64) << 8)? == 1 {
+            Ok(())
+        } else {
+            Err(11)
+        }
+    }
+
     pub fn new(pid: Pid) -> Self {
         Self(Peer(pid, false))
     }
@@ -94,7 +118,7 @@ impl I2c {
     pub fn write(&mut self, addr: u8, tx: &[u8]) -> Result<(), u64> {
         self.transfer(addr, tx, &mut [])
     }
-    /// STOP between the register pointer and read, not repeated START.
+    /// Combined transaction (repeated START) on Pi 4.
     pub fn read_reg(&mut self, addr: u8, reg: u8, rx: &mut [u8]) -> Result<(), u64> {
         if rx.is_empty() {
             return Err(3);
@@ -106,6 +130,9 @@ pub mod controller {
     use super::*;
     pub fn gpio(pin: u64, mode: u64, value: u64) -> Result<u64, u64> {
         invoke(127, pin, mode, value)
+    }
+    pub fn line(off: u64) -> Result<u64, u64> {
+        invoke(128, 0, off, 0)
     }
     pub fn bsc_init() -> Result<(), u64> {
         invoke(128, 0, 256, 0).map(|_| ())

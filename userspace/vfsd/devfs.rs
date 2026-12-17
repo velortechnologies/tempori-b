@@ -2,7 +2,7 @@
 use super::{Backend, entry};
 pub struct Dev;
 fn node() -> Option<[u8; 4]> {
-    let v = tempori::bootctl::request(40);
+    let v = tempori::bootctl::request(40) & 511;
     if !(0x100..=0x109).contains(&v) {
         return None;
     }
@@ -13,7 +13,12 @@ impl Backend for Dev {
         if p != b"/" {
             return -2;
         }
-        if i != 0 {
+        let g = tempori::bootctl::request(40);
+        let has = g >= 0 && g & 512 != 0;
+        if i == 0 && has {
+            return entry(b"gpio0", false, out);
+        }
+        if i != has as u64 {
             return 0;
         }
         node().map_or(0, |n| entry(&n, false, out))
@@ -22,7 +27,10 @@ impl Backend for Dev {
         if p == b"/" {
             return -21;
         }
-        if node().is_some_and(|n| p.strip_prefix(b"/") == Some(n.as_slice())) {
+        let g = tempori::bootctl::request(40);
+        if (p == b"/gpio0" && g >= 0 && g & 512 != 0)
+            || node().is_some_and(|n| p.strip_prefix(b"/") == Some(n.as_slice()))
+        {
             -95
         } else {
             -2

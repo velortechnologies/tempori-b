@@ -10,59 +10,119 @@ fn clear() -> Result<(), u64> {
     write(CONTROL, 0x30)?;
     write(STATUS, 0x302)
 }
-fn phase(addr: u8, data: &mut [u8], rx: bool) -> Result<(), u64> {
-    clear()?;
-    write(ADDRESS, addr as u64)?;
-    write(LENGTH, data.len() as u64)?;
-    if !rx {
-        for &v in data.iter() {
-            write(FIFO, v as u64)?
-        }
+use tempori::dynamic::{Interrupt, wait_any};
+fn irq(end: u64) -> Result<u64, u64> {
+    wait_any([None, None], 0, Interrupt::I2c, end)?;
+    let s = read(STATUS)?;
+    if s & 0x100 != 0 {
+        return Err(10);
     }
-    let end = now() + 20_000_000;
-    write(CONTROL, 0x8080 | rx as u64)?;
-    loop {
-        let s = read(STATUS)?;
-        if s & 0x100 != 0 {
-            return Err(10);
+    if s & 0x200 != 0 {
+        return Err(6);
+    }
+    Ok(s)
+}
+fn pause() {
+    let t = now() + 6000;
+    while now() < t {
+        core::hint::spin_loop()
+    }
+}
+fn recover() -> Result<(), u64> {
+    clear()?;
+    let result = (|| {
+        write(0x110, 0)?;
+        pause();
+        for _ in 0..9 {
+            let levels = line(0x10c)?;
+            if levels & 2 == 0 {
+                return Err(6);
+            }
+            if levels & 1 != 0 {
+                break;
+            }
+            write(0x110, 2)?;
+            pause();
+            write(0x110, 0)?;
+            pause();
         }
-        if s & 0x200 != 0 || now() >= end {
+        if line(0x10c)? != 3 {
             return Err(6);
         }
-        if s & 2 != 0 {
-            break;
+        for mask in [2, 3, 1, 0] {
+            write(0x110, mask)?;
+            pause();
         }
+        if line(0x10c)? != 3 {
+            return Err(6);
+        }
+        Ok(())
+    })();
+    bsc_init()?;
+    result
+}
+fn transaction(addr: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), u64> {
+    clear()?;
+    if line(0x10c)? != 3 {
+        recover()?
     }
-    if rx {
-        for v in data {
-            if read(STATUS)? & 32 == 0 {
+    write(ADDRESS, addr as u64)?;
+    let end = now() + 20_000_000;
+    let combined = !tx.is_empty() && !rx.is_empty();
+    line(0x104)?;
+    if !tx.is_empty() {
+        write(LENGTH, tx.len() as u64)?;
+        if combined {
+            write(CONTROL, 0x8280)?;
+            let status = irq(end)?;
+            if status & 5 != 5 || status & 2 != 0 {
                 return Err(11);
             }
-            *v = read(FIFO)? as u8
         }
+        for &x in tx {
+            write(FIFO, x as u64)?
+        }
+        if !combined {
+            write(CONTROL, 0x8180)?
+        }
+    }
+    if !rx.is_empty() {
+        write(LENGTH, rx.len() as u64)?;
+        write(CONTROL, 0x8181)?;
+        if combined {
+            line(0x104)?;
+        }
+    }
+    if irq(end)? & 2 == 0 {
+        return Err(11);
+    }
+    for v in rx {
+        if read(STATUS)? & 32 == 0 {
+            return Err(11);
+        }
+        *v = read(FIFO)? as u8
     }
     Ok(())
 }
 fn handle(r: u64) -> Result<u64, u64> {
-    let mut b = r.to_le_bytes();
+    let b = r.to_le_bytes();
     let addr = b[0];
     let n = (b[1] & 15) as usize;
     let m = (b[1] >> 4) as usize;
     if !(8..=119).contains(&addr) || n > 6 || m > 7 || n + m == 0 {
         return Err(3);
     }
-    if n > 0 {
-        phase(addr, &mut b[2..2 + n], false)?
-    }
     let mut out = [0; 8];
-    if m > 0 {
-        phase(addr, &mut out[..m], true)?
-    }
+    transaction(addr, &b[2..2 + n], &mut out[..m])?;
     Ok(u64::from_le_bytes(out))
 }
 fn transfer(r: u64) -> Result<u64, u64> {
     let v = handle(r);
+    line(0x108)?;
     clear()?;
+    if v == Err(6) && line(0x10c)? != 3 {
+        recover()?
+    }
     v
 }
 #[unsafe(no_mangle)]

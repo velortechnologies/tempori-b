@@ -37,7 +37,10 @@ pub(super) fn cleanup(i: usize) {
         if o.load(Acquire) != pid {
             continue;
         }
+        #[cfg(board = "rpi4")]
+        lines::disarm(k);
         if k == 0 {
+            edge(0);
             for p in [17, 27] {
                 mode(p, 0);
                 pull(p, 2)
@@ -88,6 +91,15 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
         }
         let p = a as usize;
         match b {
+            #[cfg(board = "rpi4")]
+            3 if p == 27 && c <= 3 => {
+                lines::disarm(0);
+                edge(c);
+                if c != 0 {
+                    lines::arm(0)
+                }
+            }
+            4 if p == 27 => return Ok((read(GPIO + 0x40) & EDGE != 0) as u64),
             0 => return Ok(((read(GPIO + 0x34) >> p) & 1) as u64),
             1 if c <= 2 => {
                 mode(p, 0);
@@ -101,14 +113,25 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             _ => return Err(8),
         }
     } else {
-        // BSC1 register window, interrupt enables and DMA inaccessible.
+        // BSC1 register window, only DONE/TX interrupts, no DMA.
         match (a, b) {
+            #[cfg(board = "rpi4")]
+            (0, 0x104) => lines::arm(1),
+            #[cfg(board = "rpi4")]
+            (0, 0x108) => lines::disarm(1),
+            (0, 0x10c) => return Ok(((read(GPIO + 0x34) >> 2) & 3) as u64),
+            (1, 0x110) if c < 4 => {
+                // Open drain: release to external pullups, never drive a high.
+                write(GPIO + 0x28, 12);
+                mode(2, (c & 1) as u32);
+                mode(3, ((c >> 1) & 1) as u32);
+            }
             (0, 0x100) => {
                 mode(2, 4);
                 mode(3, 4)
             }
             (0, 4 | 0x10) => return Ok(read(BSC + b as usize) as u64),
-            (1, 0) if c & !0x80b1 == 0 => write(BSC, c as u32),
+            (1, 0) if c & !0x83b1 == 0 => write(BSC, c as u32),
             (1, 4) if c & !0x302 == 0 => write(BSC + 4, c as u32),
             (1, 8) if (1..=16).contains(&c) => write(BSC + 8, c as u32),
             (1, 12) if (8..=119).contains(&c) => write(BSC + 12, c as u32),
@@ -118,4 +141,59 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
         }
     }
     Ok(0)
+}
+
+#[cfg(board = "rpi4")]
+pub(crate) mod lines {
+    use super::*;
+    const D: usize = 0xff841000;
+    const IDS: [usize; 2] = [145, 149];
+    static READY: [A; 2] = [const { A::new(0) }; 2];
+    fn bit(k: usize, reg: usize) {
+        let id = IDS[k];
+        write(D + reg + 4 * (id / 32), 1 << (id % 32))
+    }
+    pub(super) fn disarm(k: usize) {
+        bit(k, 0x180);
+        READY[k].store(0, Release);
+    }
+    pub(super) fn arm(k: usize) {
+        let id = IDS[k];
+        disarm(k);
+        unsafe {
+            ((D + 0x800 + id) as *mut u8).write_volatile(1 << sched::cpu_id());
+            ((D + 0x400 + id) as *mut u8).write_volatile(0xa0);
+            asm!("dsb sy", options(nostack));
+        }
+        bit(k, 0x280);
+        bit(k, 0x100);
+    }
+    pub(crate) fn interrupt(id: u32) -> bool {
+        let Some(k) = IDS.iter().position(|&n| n == id as usize) else {
+            return false;
+        };
+        bit(k, 0x180);
+        READY[k].store(1, Release);
+        true
+    }
+    pub(crate) fn allowed(i: usize, line: u64) -> bool {
+        matches!(line, 3 | 4)
+            && leader(i)
+            && OWN[line as usize - 3].load(Acquire) == DIR[i].pid.load(Acquire)
+    }
+    pub(crate) fn ready(i: usize, line: u64) -> bool {
+        allowed(i, line) && READY[line as usize - 3].load(Acquire) != 0
+    }
+}
+const EDGE: u32 = 1 << 27;
+fn edge(v: u64) {
+    field(GPIO + 0x4c, EDGE, 0);
+    field(GPIO + 0x58, EDGE, 0);
+    write(GPIO + 0x40, EDGE);
+    if v & 1 != 0 {
+        field(GPIO + 0x4c, EDGE, EDGE)
+    }
+    if v & 2 != 0 {
+        field(GPIO + 0x58, EDGE, EDGE)
+    }
 }

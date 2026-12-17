@@ -99,7 +99,7 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
     #[cfg(all(board = "qemu_virt", feature = "smp"))]
     let device_irq = id == kernel::bsp::gic::uart1::IRQ || id == kernel::bsp::gic::virtio0::IRQ;
     #[cfg(all(board = "rpi4", feature = "smp"))]
-    let device_irq = false;
+    let device_irq = secondary::dynamic::header::lines::interrupt(id);
     #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
     let _irq = secondary::stats::Interrupt::start(irq_start, id);
     if id == 1023 {

@@ -28,6 +28,7 @@ fn drain(p: Pid) {
 }
 #[derive(Default)]
 struct Registry {
+    gpio: Option<Pid>,
     bus: Option<(u8, Pid)>,
 }
 impl Registry {
@@ -57,20 +58,46 @@ impl Registry {
         }
         result
     }
-    fn app(&self) -> Result<(), u64> {
-        let client = launch(2, b"/sbin/imuread", 0)?;
+    fn start_gpio(&mut self) -> Result<(), u64> {
+        let p = launch(2, b"/sbin/gpiod", devfs::arg(0).unwrap())?;
+        let res = (|| {
+            grant(p, Device::Gpio)?;
+            resume(p)?;
+            if recv(p, deadline())? != devfs::REGISTER | 16 {
+                return Err(8);
+            }
+            self.gpio = Some(p);
+            Ok(())
+        })();
+        if res.is_err() {
+            drain(p)
+        }
+        res
+    }
+    fn app(&self, gpio: bool) -> Result<(), u64> {
+        let client = launch(
+            1,
+            if gpio {
+                b"/sbin/imuread"
+            } else {
+                b"/sbin/imud"
+            },
+            gpio as u64,
+        )?;
         let result = (|| {
             resume(client)?;
             let req = recv(client, deadline())?;
-            // The supervisor authorizes this specific executable and only I2C.
-            let Some((id, pid)) = self
-                .bus
-                .filter(|(id, _)| req == (devfs::OPEN | u64::from(*id)))
-            else {
+            let found = if gpio {
+                self.gpio.filter(|_| req == (devfs::OPEN | 16))
+            } else {
+                self.bus
+                    .filter(|(id, _)| req == (devfs::OPEN | *id as u64))
+                    .map(|(_, p)| p)
+            };
+            let Some(pid) = found else {
                 send(client, u64::MAX)?;
                 return Err(3);
             };
-            let _ = id;
             connect(client, pid)?;
             send(pid, client)?;
             send(client, pid)?;
@@ -93,6 +120,9 @@ pub extern "C" fn _start() -> ! {
         let cmd = bootctl::next().unwrap();
         if cmd >> 63 != 0 {
             let p = cmd & !(1 << 63);
+            if devices.gpio == Some(p) {
+                devices.gpio = None;
+            }
             if devices.bus.is_some_and(|(_, pid)| pid == p) {
                 devices.bus = None
             }
@@ -100,9 +130,16 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         let value = match cmd {
-            1 => devices.start(0).err().unwrap_or(0),
-            40 => devices.bus.map_or(0, |(id, _)| 256 + id as u64),
-            41 => devices.app().err().unwrap_or(0),
+            1 => devices
+                .start_gpio()
+                .and_then(|_| devices.start(0))
+                .err()
+                .unwrap_or(0),
+            40 => {
+                devices.bus.map_or(0, |(id, _)| 256 + id as u64)
+                    | if devices.gpio.is_some() { 512 } else { 0 }
+            }
+            41 | 42 => devices.app(cmd == 42).err().unwrap_or(0),
             50..=59 => devices.start((cmd - 50) as u8).err().unwrap_or(0),
             60..=69 => {
                 devices.stop();
@@ -110,6 +147,9 @@ pub extern "C" fn _start() -> ! {
             }
             255 => {
                 devices.stop();
+                if let Some(p) = devices.gpio.take() {
+                    drain(p)
+                }
                 bootctl::reply(0).unwrap();
                 exit(0)
             }

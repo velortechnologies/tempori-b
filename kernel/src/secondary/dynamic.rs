@@ -406,14 +406,20 @@ fn events(i: usize, spec: [u64; 4]) -> u64 {
     if (irq == 1 && virtio::pending()) || (irq == 2 && driver::ready()) {
         mask |= 8
     }
+    #[cfg(board = "rpi4")]
+    if header::lines::ready(i, irq) {
+        mask |= 8
+    }
     mask
 }
 fn wait_any(i: usize, spec: [u64; 4], deadline: u64) -> Result<u64, u64> {
     let [a, b, signals, irq] = spec;
-    if cfg!(board = "rpi4") && irq != 0 {
+    #[cfg(board = "rpi4")]
+    if irq != 0 && !header::lines::allowed(i, irq) {
         return Err(8);
     }
-    if (a == b && (a != NONE || signals == 0 && irq == 0)) || irq > 2 {
+    if (a == b && (a != NONE || signals == 0 && irq == 0)) || (cfg!(board = "qemu_virt") && irq > 2)
+    {
         return Err(3);
     }
     {
