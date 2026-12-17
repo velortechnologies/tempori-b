@@ -1,5 +1,5 @@
 use super::*;
-use tempori::socket::Server;
+use tempori::socket::{Server, UNBIND};
 struct Client {
     pid: Pid,
     s: Server,
@@ -52,6 +52,18 @@ impl Clients {
             };
             let pid = c.pid;
             let Ok(req) = recv(pid, 0) else { continue };
+            if req & !0xffff == UNBIND {
+                let port = req as u16;
+                let c = self.a[i].as_mut().unwrap();
+                let mut reply = 0;
+                if port != 0 && let Some(slot) = c.ports.iter_mut().find(|p| **p == port)
+                    && c.s.release_port(port) {
+                    *slot = 0;
+                    reply = port;
+                }
+                c.s.ack(reply);
+                continue;
+            }
             let used = |p| self.a.iter().flatten().any(|a| a.ports.contains(&p));
             let port = if req == 0 {
                 (49152..=49408).find(|p| !used(*p)).unwrap_or(0)

@@ -127,7 +127,7 @@ client; 64 bindings per process; ports unique stack-wide, 0 ephemeral,
 one shared TX slot, one RX slot per binding, no burst buffering. Full RX
 drops; busy returns 2, bad length 3, timeout 6. Max 1472 bytes.
 send_to means queued, not delivered; no route or ARP timeout can drop TX.
-Keep stack alive during socket use. Bindings last until process teardown.
+Keep stack alive during socket use. Explicit close releases one port; process teardown releases the rest.
 PID 0 detaches a dead client by full generation PID; the Pi does not
 automatically respawn the demo. Demo ports 7026 wired and 17026 Wi-Fi,
 test-only second client 18026. Avoid exposing echo profiles publicly.
@@ -136,3 +136,12 @@ net-smoke.py uses VirtIO and an EL0 test transport for link two, a
 real dhcpd with synthetic /23 replies, client replacement and stale PID
 rejection. unified-smoke.py exercises on-wire next-hop MAC with off-link
 IP, configuration rejection, sysfs, shell and group restart.
+
+UdpSocket::close(&mut self) sends UNBIND | port to netd and waits for
+acknowledgment on the existing control lane. Keep one thread per client
+and the stack alive. The server checks its caller-specific registration.
+A pending TX from this binding returns busy (2); retry after it drains.
+Success drops unread RX and clears the local address. The old handle
+reports port zero and rejects data operations (8), but bind_more works
+even when this was the last binding. Drop alone does not close a port.
+Closing cannot recall a packet already handed to a link.

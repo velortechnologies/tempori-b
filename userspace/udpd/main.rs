@@ -28,7 +28,15 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     let mut extra = if test {
         assert!(matches!(socket.bind_more(PORT), Err(2)));
         assert!(matches!(socket.bind_more(18026), Err(2)));
-        let second = socket.bind_more(0).unwrap();
+        let mut old = socket.bind_more(0).unwrap();
+        assert_eq!(old.local_port(), 49152);
+        old.close().unwrap();
+        let second = old.bind_more(49152).unwrap();
+        assert_eq!(old.close(), Err(8));
+        assert_eq!(old.try_recv_from(&mut [0; 1]), Err(8));
+        assert_eq!(old.bind_addr([0; 4]), Err(8));
+        assert_eq!(old.send_to(b"old", (HOST, 9000)), Err(8));
+        assert_eq!(UdpSocket::poll(&[&old, &second], 0), Err(8));
         assert_eq!(second.local_port(), 49152);
         Some(second)
     } else {

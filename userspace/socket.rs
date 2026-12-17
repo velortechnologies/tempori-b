@@ -6,6 +6,8 @@ use super::{
     shm::{Access, Handle, create},
 };
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::*};
+/// Bind requests are 16-bit ports; the next bit selects explicit release.
+pub const UNBIND: u64 = 1 << 16;
 pub const MAX: usize = 1472;
 #[cfg(pi_lab)]
 pub const HOST: [u8; 4] = [198, 18, 0, 2];
@@ -95,6 +97,19 @@ impl Slot {
     fn find(&self, p: u16) -> Option<Slot> {
         (0..SOCKETS).map(|i| self.lane(i)).find(|x| x.port() == p)
     }
+    // Called only by the stack after checking the caller's port table.
+    fn release(&self, port: u16) -> bool {
+        if !allowed(port) || (self.state().load(Acquire) != 0 && self.port() == port) {
+            return false;
+        }
+        let Some(rx) = self.find(port) else {
+            return false;
+        };
+        rx.state().store(0, Release);
+        rx.config(0).store(0, Release);
+        rx.config(1).store(0, Release);
+        true
+    }
     fn reserve(&self, mut port: u16) -> Result<Slot, u64> {
         if port == 0 {
             port = (49152..=49216)
@@ -137,7 +152,7 @@ impl UdpSocket {
 
     /// # Safety
     /// Trusted stack must keep the mapping live. One single-threaded client;
-    /// call bind once, then bind_more. Bindings live until process exit.
+    /// call bind once, then bind_more. Explicitly close bindings or let process exit reclaim them.
     pub unsafe fn bind(stack: Pid, port: u16, deadline: u64) -> Result<Self, u64> {
         if port != 0 && !allowed(port) {
             return Err(8);
@@ -164,10 +179,33 @@ impl UdpSocket {
             rx,
         })
     }
+    /// Release one binding, dropping unread RX. Busy while its TX is pending.
+    /// The closed handle can still call bind_more on the same client mapping.
+    pub fn close(&mut self) -> Result<(), u64> {
+        if self.port == 0 {
+            return Err(8);
+        }
+        send(self.stack, UNBIND | u64::from(self.port))?;
+        // Never allow this handle to access a reused lane after an ambiguous error.
+        let port = core::mem::take(&mut self.port);
+        super::process::signal(self.stack, 8)?;
+        super::process::wait_signal(8, u64::MAX)?;
+        if self.tx.config(4).load(Acquire) != u64::from(port) {
+            self.port = port;
+            return Err(2);
+        }
+        Ok(())
+    }
     pub fn bound(&self) -> [u8; 4] {
+        if self.port == 0 {
+            return [0; 4];
+        }
         self.rx.local()
     }
     pub fn bind_addr(&mut self, ip: [u8; 4]) -> Result<(), u64> {
+        if self.port == 0 {
+            return Err(8);
+        }
         if ip != [0; 4]
             && ip != self.tx.local()
             && u32::from_be_bytes(ip) as u64 != self.tx.config(3).load(Acquire)
@@ -183,11 +221,17 @@ impl UdpSocket {
         self.port
     }
     pub fn try_recv_from(&mut self, out: &mut [u8]) -> Result<(usize, Endpoint), u64> {
+        if self.port == 0 {
+            return Err(8);
+        }
         self.rx.take(out)
     }
     /// Wait for any readable socket from one stack. Returns slice index.
     pub fn poll(set: &[&Self], deadline: u64) -> Result<usize, u64> {
         let first = set.first().ok_or(3u64)?;
+        if set.iter().any(|s| s.port == 0) {
+            return Err(8);
+        }
         if set.iter().any(|s| s.tx.0 != first.tx.0) {
             return Err(3);
         }
@@ -202,6 +246,9 @@ impl UdpSocket {
     }
     /// Success means queued, not delivered. 2 busy, 3 invalid, 8 off-link.
     pub fn send_to(&mut self, data: &[u8], to: Endpoint) -> Result<usize, u64> {
+        if self.port == 0 {
+            return Err(8);
+        }
         if self.tx.local()[0] == 0 || !matches!(to.0[0],1..=126|128..=223) {
             return Err(8);
         }
@@ -219,6 +266,9 @@ impl UdpSocket {
     /// Absolute monotonic ns. Too-small buffer consumes the datagram.
     pub fn recv_from(&mut self, out: &mut [u8], deadline: u64) -> Result<(usize, Endpoint), u64> {
         Self::poll(&[self], deadline)?;
+        if self.port == 0 {
+            return Err(8);
+        }
         self.rx.take(out)
     }
 }
@@ -232,6 +282,9 @@ pub struct Server {
 impl Server {
     pub fn close(self) -> Result<(), u64> {
         self.page.close()
+    }
+    pub fn release_port(&self, port: u16) -> bool {
+        self.tx.release(port)
     }
     pub fn ack(&self, p: u16) {
         self.tx.config(4).store(p as u64, Release);
@@ -295,6 +348,28 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_is_scoped_and_resets_receive_state() {
+        let mut p = [0u64; PAGES * 512];
+        let mut table = Slot(p.as_mut_ptr().cast());
+        let mut a = table.reserve(7026).unwrap();
+        let mut b = table.reserve(7027).unwrap();
+        a.put(b"old", (HOST, 22)).unwrap();
+        a.config(0).store(42, Release);
+        b.put(b"other", (HOST, 23)).unwrap();
+        table.config(1).store(7027, Release);
+        table.put(b"pending", (HOST, 24)).unwrap();
+        assert!(!table.release(7027));
+        assert!(!table.release(0));
+        assert!(table.release(7026));
+        assert!(!table.release(7026));
+        let mut next = table.reserve(7026).unwrap();
+        assert_eq!(next.local(), [0; 4]);
+        assert_eq!(next.take(&mut [0; 8]), Err(2));
+        assert_eq!(b.take(&mut [0; 8]), Ok((5, (HOST, 23))));
+        assert_eq!(table.take(&mut [0; 8]), Ok((7, (HOST, 24))));
+        assert!(table.release(7027));
+    }
     #[test]
     fn bindings() {
         let mut p = [0u64; PAGES * 512];
