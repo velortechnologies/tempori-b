@@ -79,7 +79,11 @@ impl Registry {
                 return Err(3);
             };
             connect(p, server)?;
-            send(server, p)?;
+            let tag=if path==b"/sbin/motor-bench" {
+                tempori::ethercat::BENCH_SESSION | if arg==1 {tempori::ethercat::BENCH_STROKE} else {0}
+            }else{0};
+            if p>>62!=0{return Err(3)}
+            send(server,p|tag)?;
             send(p, server)?;
             if wait(p, now() + 4_000_000_000)? != 0 {
                 return Err(5);
@@ -394,6 +398,9 @@ pub extern "C" fn _start() -> ! {
             96 if reader.is_none() && matches!(devices.ec, Some((0,_))) =>
                 devices.ec_launch(b"/sbin/motor-mode",0,None).err().unwrap_or(0),
             96 => 2,
+            97 | 98 if reader.is_none() && matches!(devices.ec, Some((0,_))) =>
+                devices.ec_launch(b"/sbin/motor-bench",cmd-97,None).err().unwrap_or(0),
+            97 | 98 => 2,
             91 if reader.is_some() => 2,
 
             92 | 93 | 144..=159 | 180..=254 => bridge.call(

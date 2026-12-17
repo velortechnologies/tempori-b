@@ -303,6 +303,9 @@ impl Master {
         if c.seq != 1 || c.measured != c.expected || c.pending.iter().any(|&v| v != 0) {
             return Err(28);
         }
+        self.checked_op(c)
+    }
+    fn check_watchdogs(&mut self, c: &mut Chain) -> R<()> {
         self.end = c.next.min(c.expires);
         for i in 0..c.count {
             let p = i as u8;
@@ -320,6 +323,11 @@ impl Master {
                 }
             }
         }
+        c.position = 255;
+        Ok(())
+    }
+    fn checked_op(&mut self, c: &mut Chain) -> R<()> {
+        self.check_watchdogs(c)?;
         for i in 0..c.count {
             c.position = i as u8;
             self.write(i as u8, 0x120, &mut [8, 0])?

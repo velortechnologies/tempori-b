@@ -82,6 +82,18 @@ fn execute(line: &[u8], env: &mut [u8; 256]) {
         }
         return;
     }
+    if cfg!(pi_lab) && cmd == b"motor-demo" {
+        let mut tail=words.clone();
+        let code=match (tail.next(),tail.next(),tail.next()){
+            (Some(b"check-csp"),None,None)=>Some(97),
+            (Some(b"stroke"),Some(b"confirm-local"),None)=>Some(98),
+            _=>None,
+        };
+        if let Some(code)=code{
+            if tempori::bootctl::request(code)!=0 {write(b"motor-demo: session failed\r\n")}
+            return;
+        }
+    }
     if cfg!(pi_lab) && cmd == b"motor-demo" && words.clone().next()==Some(&b"set-csp"[..]) {
         if words.count()!=1 {write(b"usage: motor-demo set-csp\r\n");return;}
         if tempori::bootctl::request(96)!=0 {write(b"motor-demo: set-csp failed\r\n");}

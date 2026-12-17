@@ -42,6 +42,10 @@ struct Bus {
     abort: bool,
     corrupt: bool,
     tgzd: bool,
+    hw: bool,
+    op_seen: bool,
+    frozen: bool,
+    bench_first: bool,
     qualified: bool,
 }
 fn identity(i: usize) -> Expected {
@@ -116,6 +120,20 @@ impl Bus {
             }
             0x40 => {
                 let value: u32 = match (idx, sub) {
+                    (0x2303, 0) if self.tgzd => 3,
+                    (0x6060 | 0x6061, 0) if self.tgzd => 8,
+                    (0x2010, 0) if self.tgzd => 500,
+                    (0x60c2, 1) if self.tgzd => 5,
+                    (0x60c2, 2) if self.tgzd => 252,
+                    (0x6064, 0) if self.tgzd => 772832,
+                    (0x3325, 0) if self.tgzd => {
+                        if self.hw {
+                            0xb2
+                        } else {
+                            0xb0
+                        }
+                    }
+                    (0x3425, 0) if self.tgzd => 0x90,
                     (0x1c12, 0) => (e.outputs != 0) as u32,
                     (0x1c13, 0) => 1,
                     (0x1c12, 1) if self.tgzd => 0x1701,
@@ -194,7 +212,10 @@ impl Bus {
                 } else {
                     node[r..r + n].copy_from_slice(d);
                     match r {
-                        0x120 => node[0x130] = d[0],
+                        0x120 => {
+                            self.op_seen |= d[0] == 8;
+                            node[0x130] = d[0]
+                        }
                         0x502 => {
                             let e = if self.tgzd {
                                 bench_identity()
@@ -248,6 +269,10 @@ impl Bus {
                             assert_eq!(u(&m[8..]), 0x1200);
                             assert_ne!(cmd, 10);
                             node[0x1200..0x1200 + len].copy_from_slice(&d[a..a + len]);
+                            if self.bench_first {
+                                self.bench_first = false;
+                                assert_eq!(node[0x1200..0x1228], fixed::bench::hold(772832));
+                            }
                             // Synthetic servo consumes only the mapped wire bytes.
                             if self.tgzd && node[0x130] == 8 {
                                 let cw = u(&node[0x120c..]);
@@ -258,7 +283,7 @@ impl Bus {
                                     (35 | 39, 15) => 39,
                                     _ => 8,
                                 };
-                                if node[0x130c] == 39 {
+                                if node[0x130c] == 39 && !self.frozen {
                                     node.copy_within(0x1200..0x1204, 0x1300);
                                 }
                             }
@@ -746,4 +771,100 @@ fn tgzd_chain_to_csp() {
     assert_eq!(m.chain_tick(&mut c), Err(30));
     m.chain_shutdown(&mut c, 30).unwrap();
     assert!(c.safe);
+}
+
+fn bench_bus(hw: bool) -> Master {
+    let (m, _, _) = setup(1);
+    with(|s| {
+        s.tgzd = true;
+        s.hw = hw;
+        s.bench_first = true;
+        s.nodes[0][0x1300..0x1304].copy_from_slice(&772832i32.to_le_bytes());
+        s.nodes[0][0x130c] = 64;
+    });
+    m
+}
+#[test]
+fn bench_no_op() {
+    let mut m = bench_bus(false);
+    assert_eq!(m.bench(None, |_, _| true), Ok(772832));
+    with(|s| {
+        assert!(!s.op_seen);
+        assert_eq!(s.nodes[0][0x130], 1)
+    });
+}
+#[test]
+fn bench_one_stroke() {
+    let mut m = bench_bus(true);
+    let p = fixed::bench::Profile::parse("0:500000:1").unwrap();
+    let mut n = 0;
+    assert_eq!(
+        m.bench(Some(p), |seq, _| {
+            n += 1;
+            seq == n
+        }),
+        Ok(772952)
+    );
+    with(|s| {
+        assert!(s.op_seen);
+        let r = &s.nodes[0];
+        assert_eq!(r[0x130], 1);
+        assert_eq!(u(&r[0x120c..]), 0);
+        assert_eq!(u(&r[0x1210..]), 32735);
+        assert_eq!(u(&r[0x1224..]), 32767);
+        assert_eq!(r[0x130c], 64);
+    });
+}
+#[test]
+fn bench_refusals() {
+    for case in 0..10 {
+        let mut m = bench_bus(true);
+        let p = fixed::bench::Profile::parse(match case {
+            0 => "1:500000:1",
+            1 => "0:2000000:1",
+            _ => "0:500000:1",
+        })
+        .unwrap();
+        with(|s| match case {
+            2 => s.nodes[0][0x440] = 0,
+            3 => s.nodes[0][0x1300] = 0,
+            4 => s.nodes[0][0x130c] = 39,
+            5 => s.nodes[0][0x1320] = 39,
+            6 => s.wc = 1,
+            7 => s.frozen = true,
+            _ => {}
+        });
+        let r = m.bench(Some(p), |seq, _| {
+            !((case == 8 && seq == 10) || (case == 9 && seq == 270))
+        });
+        assert!(r.is_err(), "case {case}");
+        with(|s| {
+            assert_eq!(s.op_seen, matches!(case, 7 | 9), "case {case}: {r:?}");
+            assert_ne!(s.nodes[0][0x130], 8);
+        });
+    }
+}
+#[test]
+fn bench_check_watchdog() {
+    let mut m = bench_bus(false);
+    with(|s| s.nodes[0][0x440] = 0);
+    assert_eq!(m.bench(None, |_, _| true), Err(28));
+    with(|s| {
+        assert!(!s.op_seen);
+        assert_eq!(s.nodes[0][0x130], 1);
+    });
+}
+#[test]
+fn bench_profile_rejects_missing_limits() {
+    for bad in [
+        "",
+        "0",
+        "0:500000",
+        "0:500000:0",
+        "0:500000:11",
+        "0:500000:1:0",
+        "0:125000:1",
+    ] {
+        assert!(fixed::bench::Profile::parse(bad).is_none());
+    }
 }

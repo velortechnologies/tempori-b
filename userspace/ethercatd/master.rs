@@ -631,3 +631,4 @@ impl Master {
 include!("chain.rs");
 include!("sync.rs");
 include!("long.rs");
+include!("bench.rs");

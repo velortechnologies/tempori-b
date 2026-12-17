@@ -255,3 +255,8 @@ fn chain_sizes() {
         }
     }
 }
+
+// Supervisor -> driver routing flags, not device opcodes. Only PID 0 sends these.
+pub const BENCH_SESSION:u64=1<<63;
+pub const BENCH_STROKE:u64=1<<62;
+pub const BENCH_REPLY:u64=1<<63;

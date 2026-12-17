@@ -26,7 +26,37 @@ fn run(arg: u64) -> Result<(), u64> {
         end: 0,
     };
     loop {
-        let peer = recv(0, u64::MAX)?;
+        let tag = recv(0, u64::MAX)?;
+        let peer = tag & !(BENCH_SESSION | BENCH_STROKE);
+        if tag & BENCH_SESSION != 0 {
+            let permit = if tag & BENCH_STROKE != 0 {
+                // Deployment policy is immutable for this ELF. No CLI/SDO override.
+                let Some(profile) =
+                    option_env!("TEMPORI_TGZD_COMMISSIONED").and_then(fixed::bench::Profile::parse)
+                else {
+                    let _ = send(peer, BENCH_REPLY | (32 << 32));
+                    continue;
+                };
+                Some(profile)
+            } else {
+                None
+            };
+            let mut beat =
+                |seq: u64, end: u64| send(peer, seq).is_ok() && recv(peer, end) == Ok(seq);
+            if !beat(0, now() + 250_000_000) {
+                continue;
+            }
+            let result = master.bench(permit, beat);
+            let word = match result {
+                Ok(pos) => pos as u32 as u64,
+                Err(e) => (e & 0x7fffffff) << 32,
+            };
+            let _ = send(peer, BENCH_REPLY | word);
+            continue;
+        }
+        if tag != peer {
+            continue;
+        }
         let h = create(1)?;
         let page = h.map(ReadWrite)?;
         if h.send_to(peer, ReadWrite).is_ok() {

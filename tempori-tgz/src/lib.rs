@@ -247,3 +247,5 @@ pub fn csp_position_image(
 
 pub use tempori_cia402 as cia402;
 pub mod motion;
+
+pub mod bench;

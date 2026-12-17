@@ -192,3 +192,38 @@ and 1701/1b01 assignments. Checks both native axis guards. At most one
 one-byte SDO write (axis 1 only, 0x6060:00 = 8); verifies requested and
 displayed modes. A failed readback is not a rollback. No retries, AL
 transitions, remapping, control word, movement, or flash save.
+
+## TGZD commissioning backend (not hardware qualified)
+
+The offline binary stays offline. The devfs shell also dispatches two
+separate subcommands through devinit and /sbin/motor-bench. Only the
+supervisor can select this dedicated session on ethercat0. There is no
+raw setpoint interface. The local shell is trusted; a forwarded console
+is NOT proof of physical presence. Keep unattended deployment unarmed.
+
+* check-csp: commissioning with both axes independently inhibited. Requires
+  PRE-OP and verified CSP metadata. Programs SM/FMMU and DC, exchanges
+  disabled hold images in SAFE-OP and checks the ESC watchdog. It is
+  not a passive diagnostic. Never requests OP.
+* stroke: a separate explicit local request, rejected (32) by default.
+  Deployment profile TEMPORI_TGZD_COMMISSIONED is build-time only:
+  expected serial, period ns, current allowance in permille of independently
+  verified M-Ipeak, separated by colons. A zero serial cannot uniquely
+  identify a physical unit. No approved physical profile supplied here.
+  Do not commission without validating unit identity, current-limit
+  semantics, feedback polarity/scale, actual timing, drive watchdog and
+  independent hardware stop on the installed machine. See TG Drives CoE
+  object library, 1701/1B01. The software is not an emergency stop.
+
+One station, 40/40, LRW WKC 3, disabled initial axis, fresh absolute
+position matched to SDO, bounded warmup, survivor heartbeat per exchange.
+Axis 1 advances at most one count per sample toward +120 counts, then
+requests disable and checks feedback. No reset or retry. Loss of peer,
+deadline, WKC or state requests INIT on a prepared chain. An unavailable
+link can prevent that request reaching the drive. A preflight refusal
+before chain ownership leaves the existing state unchanged.
+
+Host frame tests exercise the real transaction loop against synthetic
+registers, including aborts. QEMU smoke exercises the offline CLI only.
+No physical cycle, interrupt latency, DC phase, torque or stop performance
+has been validated by these tests.
