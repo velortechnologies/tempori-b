@@ -11,6 +11,7 @@
 //! `./run smp=2 user=usb` boots [`usbinit`](../usbinit/main.rs), which grants
 //! `Device::Usb0` and resumes this process. With `USB_XHCI=1`, qemu-xhci BAR0
 //! is live after bind; usbd programs DCBAAP/CRCR/ERST and sets Run/Stop.
+//! On Zero / `raspi3ap`, bind selects Dwc2 and usbd programs host channels.
 #![no_std]
 #![no_main]
 
@@ -61,10 +62,9 @@ fn announce_bound(host: &UsbHost) {
     }
 }
 
-/// Local HC trait stub used when the lease is missing or DWC2 channels are not
-/// programmed yet. Does not touch hardware.
+/// Local HC trait stub used when the lease is missing.
 fn run_dwc2_hc_stub() -> Result<(), u64> {
-    let mut hc = Dwc2::new();
+    let mut hc = Dwc2::new_stub();
     if hc.mmio_base != MMIO_BASE {
         return Err(5);
     }
@@ -90,6 +90,38 @@ fn bot_self_check() -> Result<(), u64> {
     Ok(())
 }
 
+fn run_dwc2(host: UsbHost, pool_va: *mut u8) -> Result<(), u64> {
+    match host.window(0) {
+        Ok(w) if w.mmio_live && w.fixed_pa => {
+            write(b"usbd: Dwc2 window mmio_live=1\n");
+            match host.read(0, 0x40) {
+                Ok(id) => {
+                    write(b"usbd: Dwc2 GSNPSID mediated OK\n");
+                    let _ = id;
+                }
+                Err(_) => write(b"usbd: Dwc2 GSNPSID mediated failed\n"),
+            }
+        }
+        _ => {
+            write(b"usbd: Dwc2 - awaiting live MMIO + host channels\n");
+            let _ = host.reset();
+            run_dwc2_hc_stub()?;
+            publish_vfs_stub();
+            return Ok(());
+        }
+    }
+
+    // Keep the lease: bring_up consumes host for channel programming.
+    match Dwc2::bring_up(host, pool_va) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            write(b"usbd: dwc2 bring_up failed\n");
+            // Honest partial progress only — never fake sector0 OK.
+            Err(e)
+        }
+    }
+}
+
 fn run() -> Result<(), u64> {
     write(b"usbd: USB host daemon\n");
     bot_self_check()?;
@@ -103,23 +135,7 @@ fn run() -> Result<(), u64> {
                     let _xhci = Xhci::bring_up(host, pool_va)?;
                 }
                 UsbBackend::Dwc2 => {
-                    match host.window(0) {
-                        Ok(w) if w.mmio_live && w.fixed_pa => {
-                            write(b"usbd: Dwc2 window mmio_live=1\n");
-                            // GSNPSID @ core+0x40 — same offset as kernel smoke.
-                            match host.read(0, 0x40) {
-                                Ok(id) => {
-                                    write(b"usbd: Dwc2 GSNPSID mediated OK\n");
-                                    let _ = id;
-                                }
-                                Err(_) => write(b"usbd: Dwc2 GSNPSID mediated failed\n"),
-                            }
-                        }
-                        _ => write(b"usbd: Dwc2 - awaiting live MMIO + host channels\n"),
-                    }
-                    let _ = host.reset();
-                    run_dwc2_hc_stub()?;
-                    publish_vfs_stub();
+                    run_dwc2(host, pool_va)?;
                 }
             }
         }

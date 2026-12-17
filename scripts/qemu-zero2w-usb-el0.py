@@ -2,14 +2,16 @@
 """Zero 2 W EL0 ``user=usb`` smoke on QEMU ``raspi3ap``.
 
 Builds kernel with ``--features smp``, packs ``/sbin/init`` (hello stub) plus
-``usbinit``/``usbd`` into the fixed initrd at ``ZERO_INITRD_LOAD``, and requires
-serial evidence of Usb0 grant + DWC2 bind:
+``usbinit``/``usbd`` into the fixed initrd at ``ZERO_INITRD_LOAD``, attaches
+``usb-storage`` on ``usb-bus.0``, and requires serial evidence of Usb0 grant +
+DWC2 bind:
 
   - ``usbinit: supervisor online``
   - ``usbd: UsbHost bound backend=Dwc2``
   - ``usbd: Dwc2 GSNPSID mediated OK`` (preferred) or catalogue window live
 
-Does **not** claim BOT. See ``docs/zero2w-el0.md``.
+Does **not** require BOT (see ``qemu-zero2w-usb-bot.py`` / ``just test-zero2w-usb-bot``).
+See ``docs/zero2w-el0.md``.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import time
 from pathlib import Path
 
 from qemu_common import find_qemu, repo_root
+from qemu_usb import ensure_smoke_image, smoke_image_path, zero2w_usb_device_args
 import io
 import tarfile
 
@@ -184,6 +187,7 @@ def main() -> int:
         blob.write_bytes(len(tar).to_bytes(8, "little") + tar)
 
         timeout = float(os.environ.get("ZERO2W_USB_EL0_TIMEOUT", "45"))
+        image = ensure_smoke_image(smoke_image_path(root))
         cmd = [
             qemu,
             "-M",
@@ -193,6 +197,7 @@ def main() -> int:
             str(img),
             "-device",
             f"loader,file={blob},addr={ZERO_INITRD_LOAD:#x},force-raw=on",
+            *zero2w_usb_device_args(image, hub=False, readonly=True),
         ]
         proc = subprocess.Popen(
             cmd,

@@ -42,7 +42,7 @@ boot (primary/boot.rs)
 Usb0 / usbd (this slice, --features smp + packed usbinit/usbd):
   ├── primary/dynamic/{driver,usb,shm} for rpi_zero2w
   ├── UsbHost::bind → backend=Dwc2 + mediated GSNPSID
-  └── NOT yet: DWC2 host channels + BOT READ(10)
+  └── DWC2 host channels + BOT READ(10) → `just test-zero2w-usb-bot`
 ```
 
 ## Fixed initrd contract
@@ -65,12 +65,14 @@ built with `--features smp`, boot synthesizes `smp=2 user=usb`.
 ```sh
 just test-zero2w          # HAL only (no initrd loader) — must keep passing
 just test-zero2w-el0      # build zero-el0 userspace + initrd + require hello
-just test-zero2w-usb-el0  # smp + usbinit/usbd → Dwc2 bind + GSNPSID (no BOT claim)
+just test-zero2w-usb-el0  # smp + usbinit/usbd → Dwc2 bind + GSNPSID (+ usb-storage)
+just test-zero2w-usb-bot  # same + DWC2 channels → usbd: bot sector0 OK
 just test-usb-bot         # qemu_virt xHCI BOT — must stay green
 ```
 
 Userspace binary: `userspace/zero-el0/main.rs` (SVC write + exit).
 Script: `scripts/qemu-zero2w-el0.py`. USB EL0: `scripts/qemu-zero2w-usb-el0.py`.
+BOT: `scripts/qemu-zero2w-usb-bot.py`.
 
 ## Serial success markers (`test-zero2w-el0`)
 
@@ -86,11 +88,11 @@ Script: `scripts/qemu-zero2w-el0.py`. USB EL0: `scripts/qemu-zero2w-usb-el0.py`.
 
 **Done:** `just test-zero2w-usb-el0` → `usbd: UsbHost bound backend=Dwc2` +
 `usbd: Dwc2 GSNPSID mediated OK` (kernel `--features smp`, fixed initrd with
-`usbinit`/`usbd`, synthetic `smp=2 user=usb`).
+`usbinit`/`usbd`, synthetic `smp=2 user=usb`, `usb-storage` on `usb-bus.0`).
 
-**Still missing for guest BOT on Zero:**
-
-1. DWC2 host-channel programming + BOT READ(10) in `userspace/usbd` (xHCI BOT
-   remains virt-only via `just test-usb-bot`).
+**BOT:** `just test-zero2w-usb-bot` → same bind path plus DWC2 host channels
+(port reset, control, bulk) and BOT READ(10) LBA0 → `usbd: bot sector0 OK`.
+Completions are polled (`HCINT`); BCM2836 USB IRQ is not yet wired to EL0
+`UsbHost::wait`. xHCI BOT remains virt-only via `just test-usb-bot`.
 
 EL1 lease smoke remains: `just test-zero2w` → `usb: lease backend=Dwc2` + mediated GSNPSID.

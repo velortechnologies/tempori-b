@@ -16,9 +16,9 @@ userspace/usb/          Host Controller API + class types (library)
   xhci.rs               TRB / ERST / cap helpers + DMA pool offsets
 userspace/usbinit/      grants Usb0 → /sbin/usbd (Driver SDK ENABLE=1)
 userspace/usbd/         EL0 USB host daemon
-  main.rs               map pool → UsbHost::bind → Xhci::bring_up | DWC2 stub
+  main.rs               map pool → UsbHost::bind → Xhci::bring_up | Dwc2::bring_up
   xhci.rs               halt/reset, Run/Stop, port PED, Address Device, BOT READ(10)
-  dwc2.rs               DWC2 HC trait stub (MMIO base 0x3f980000)
+  dwc2.rs               DWC2 host channels (HPRT0 + control/bulk DMA) + BOT READ(10)
 ```
 
 Class drivers (`usb-storage`, …) sit above `usbd` later. QEMU profiles:
@@ -44,8 +44,9 @@ let host = UsbHost::bind(pool)?;
 ```
 
 - **XhciPci** — qemu-virt: BAR0 live after bind; bring-up sets Run bit.
-- **Dwc2** — catalogue only; host channels not programmed; local HC stub.
-- **No grant** — `bind` returns 8; local `Dwc2` HC stub.
+- **Dwc2** — Zero / raspi3ap: mediated MMIO + host-channel DMA; BOT on
+  `usb-storage` (`just test-zero2w-usb-bot`). Completions polled (no USB IRQ).
+- **No grant** — `bind` returns 8; local `StubDwc2` HC stub.
 
 ## Remaining gaps
 
@@ -54,9 +55,8 @@ let host = UsbHost::bind(pool)?;
    port 1, Addresses MSC with route string, then same BOT READ(10)
    (`just test-usb-bot-hub`).
 3. **Scratchpads > 0** — collide with BOT pool pages; qemu-xhci is 0.
-4. **DWC2 host channels + EL0** on Zero / `raspi3ap` — kernel lease smoke
-   proves mediated GSNPSID (`backend=Dwc2`, `mmio_live`); `user=usb` / channels
-   / BOT still wait on the board cfg gap in [`docs/usb-leases.md`](usb-leases.md).
+4. **DWC2 USB IRQ → EL0 wait** — channels poll `HCINT`; BCM2836 local IRQ not
+   wired to `UsbHost::wait` yet ([`docs/usb-leases.md`](usb-leases.md)).
 5. **Live vfs REGISTER** for `/bird/dev/sda` — after BOT OK, usbd prints
    `usbd: vfs published` plus path strings; vfsd `Sys` lists `/bird/sys/usb/…`
    stubs.
@@ -69,6 +69,7 @@ USB_XHCI=1 ./run smp=2 user=usb
 just test-usb-xhci-ops   # greps usbd: xhci caps + usbd: xhci run
 just test-usb-bot        # greps usbd: bot sector0 OK (root-port)
 just test-usb-bot-hub    # same with USB_HUB=1
+just test-zero2w-usb-bot # raspi3ap DWC2 BOT → usbd: bot sector0 OK
 ```
 
 Aggregate host topology smoke: `just test-usb` (optional Zero HAL:

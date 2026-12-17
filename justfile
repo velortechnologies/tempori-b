@@ -250,9 +250,13 @@ test-zero2w:
 test-zero2w-el0:
     python3 scripts/qemu-zero2w-el0.py
 
-# Zero 2 W EL0 usbinit/usbd + Dwc2 bind (GSNPSID); does not claim BOT.
+# Zero 2 W EL0 usbinit/usbd + Dwc2 bind (GSNPSID); usb-storage attached, no BOT claim.
 test-zero2w-usb-el0:
     python3 scripts/qemu-zero2w-usb-el0.py
+
+# Zero 2 W EL0 DWC2 host channels + BOT READ(10) LBA0 → `usbd: bot sector0 OK`.
+test-zero2w-usb-bot:
+    python3 scripts/qemu-zero2w-usb-bot.py
 
 test-net:
     cargo test --locked -p kernel --lib

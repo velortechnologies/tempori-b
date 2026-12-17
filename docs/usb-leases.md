@@ -106,7 +106,7 @@ catalogue + EL1 smoke (`just test-zero2w`) + EL0 Usb0/usbd Dwc2 bind
 
 | Missing on Zero | Where |
 |---|---|
-| DWC2 host channels + BOT READ(10) | `userspace/usbd/dwc2.rs` |
+| DWC2 host channels + BOT READ(10) | `userspace/usbd/dwc2.rs` (`just test-zero2w-usb-bot`) |
 
 EL0 hello: [`docs/zero2w-el0.md`](zero2w-el0.md) (`just test-zero2w-el0`).
 EL0 Usb0+Dwc2: `just test-zero2w-usb-el0`.
