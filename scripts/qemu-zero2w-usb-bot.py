@@ -21,6 +21,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from el0_build import build_userspace, build_zero_init
 from qemu_common import find_qemu, repo_root
 from qemu_usb import ensure_smoke_image, smoke_image_path, zero2w_usb_device_args
 import io
@@ -36,85 +37,6 @@ NEEDLES = (
     b"usbd: Dwc2 GSNPSID mediated OK",
     b"usbd: bot sector0 OK",
 )
-
-
-def _rustc_userspace(root: Path, tmp: Path, apps: list[str]) -> Path:
-    """Build tempori rlib + named apps into ``tmp`` (same flags as ``./run``)."""
-    lib = tmp / "libtempori.rlib"
-    subprocess.run(
-        [
-            "rustc",
-            "--edition",
-            "2024",
-            "--target",
-            "aarch64-unknown-none-softfloat",
-            "--crate-name",
-            "tempori",
-            "--crate-type",
-            "rlib",
-            "-C",
-            "panic=abort",
-            "-C",
-            "opt-level=z",
-            "-C",
-            "embed-bitcode=yes",
-            "userspace/lib.rs",
-            "-o",
-            str(lib),
-        ],
-        cwd=root,
-        check=True,
-    )
-    for app in apps:
-        src = app
-        subprocess.run(
-            [
-                "rustc",
-                "--edition",
-                "2024",
-                "--target",
-                "aarch64-unknown-none-softfloat",
-                "-C",
-                "panic=abort",
-                "-C",
-                "opt-level=z",
-                "-C",
-                "lto=fat",
-                "-C",
-                "link-arg=-Tuserspace/init/init.ld",
-                "-C",
-                "link-arg=-zmax-page-size=4096",
-                f"--extern=tempori={lib}",
-                f"userspace/{src}/main.rs",
-                "-o",
-                str(tmp / app),
-            ],
-            cwd=root,
-            check=True,
-        )
-    subprocess.run(
-        [
-            "rustc",
-            "--edition",
-            "2024",
-            "--target",
-            "aarch64-unknown-none-softfloat",
-            "-C",
-            "panic=abort",
-            "-C",
-            "opt-level=s",
-            "-C",
-            "link-arg=-Tuserspace/init/init.ld",
-            "-C",
-            "link-arg=-zmax-page-size=4096",
-            "userspace/zero-el0/main.rs",
-            "-o",
-            str(tmp / "init"),
-        ],
-        cwd=root,
-        check=True,
-    )
-    return tmp
 
 
 def build_kernel_img(root: Path) -> Path:
@@ -156,7 +78,8 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="zero-usb-bot-") as tmp:
         tdir = Path(tmp)
-        _rustc_userspace(root, tdir, ["usbinit", "usbd"])
+        build_userspace(root, tdir, ["usbinit", "usbd"], warnings_as_errors={"usbinit", "usbd"})
+        build_zero_init(root, tdir)
         bio = io.BytesIO()
         with tarfile.open(fileobj=bio, mode="w:", format=tarfile.USTAR_FORMAT) as tf:
             for name in ("bin/", "sbin/"):

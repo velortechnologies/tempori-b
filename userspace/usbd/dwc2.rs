@@ -10,8 +10,8 @@
 use tempori::driver::UsbHost;
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
-use tempori::usb::bot::{sector0_matches, Cbw, Csw, SECTOR_SIZE};
-use tempori::usb::hc::{
+use tempori_usb::bot::{sector0_matches, Cbw, Csw, SECTOR_SIZE};
+use tempori_usb::hc::{
     Completion, DeviceAddress, Endpoint, HostController, PortId, SetupPacket, TransferStatus,
     DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE,
 };

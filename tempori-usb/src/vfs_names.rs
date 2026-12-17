@@ -39,8 +39,11 @@ pub const ALL: &[&str] = &[
 ];
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod test {
+    use super::{
+        ALL, DEV_SDA, SYS_USB_CONTROLLER0, SYS_USB_CONTROLLERS, SYS_USB_DEVICES, SYS_USB_MSD0,
+        SYS_USB_ROOT_HUB,
+    };
 
     #[test]
     fn paths_are_absolute_bird() {

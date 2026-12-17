@@ -150,8 +150,11 @@ impl PortStatus {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod test {
+    use super::{
+        CLASS_HUB, DESCRIPTOR_TYPE_HUB, HubDescriptor, HubRequest, PortFeature, PortStatus,
+        port_change, port_status,
+    };
 
     #[test]
     fn hub_descriptor_fixed_decode() {

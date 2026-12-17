@@ -1,7 +1,6 @@
 //! xHCI TRB / ring / capability layout for EL0 (`no_std`).
 //!
-//! Register programming goes through [`crate::driver::UsbHost`] mediated MMIO
-//! and the pinned DMA pool (`bus_addr`). This module does not touch hardware.
+//! Register programming lives in `usbd`. This module does not touch hardware.
 
 /// Bytes per Transfer Request Block (xHCI §4.11).
 pub const TRB_SIZE: usize = 16;
@@ -424,8 +423,8 @@ pub fn dci(ep_num: u8, dir_in: bool) -> u8 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod test {
+    use super::{ErstEntry, Trb, cap_length, context_size_64, dci, max_ports, max_slots, trb_type};
 
     #[test]
     fn trb_link_layout() {

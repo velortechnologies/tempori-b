@@ -11,15 +11,15 @@
 use tempori::driver::UsbHost;
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
-use tempori::usb::bot::{sector0_matches, Cbw, Csw, SECTOR_SIZE};
-use tempori::usb::hc::{
+use tempori_usb::bot::{sector0_matches, Cbw, Csw, SECTOR_SIZE};
+use tempori_usb::hc::{
     Completion, DeviceAddress, Endpoint, HostController, PortId, SetupPacket, TransferStatus,
     DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE,
 };
-use tempori::usb::hub::{
+use tempori_usb::hub::{
     HubDescriptor, HubRequest, PortFeature, PortStatus, CLASS_HUB, DESCRIPTOR_TYPE_HUB,
 };
-use tempori::usb::xhci::{
+use tempori_usb::xhci::{
     cap, context_size_64, crcr, dci, doorbell_offset, ep_type, max_ports, max_scratchpads,
     max_slots, op, pool, portsc, portsc_offset, rt, trb_cc, trb_type, usbcmd, usbsts, xfer_off,
     ErstEntry, Trb, RING_TRBS,
@@ -82,7 +82,7 @@ impl Xhci {
     /// Halt/reset HC, program rings, Run/Stop, then attempt enum + BOT READ(10).
     ///
     /// `pool_va` must be the mapped `USB_POOL_PAGES` object already pinned by
-    /// [`UsbHost::bind`]. Pool layout: [`tempori::usb::xhci::pool`].
+    /// [`UsbHost::bind`]. Pool layout: [`tempori_usb::xhci::pool`].
     pub fn bring_up(host: UsbHost, pool_va: *mut u8) -> Result<Self, u64> {
         let cap0 = host.read(0, cap::CAPLENGTH)?;
         let hcs1 = host.read(0, cap::HCSPARAMS1)?;
@@ -335,7 +335,7 @@ impl Xhci {
         for _ in 0..200 {
             st = self.hub_get_port_status(hub_port)?;
             let resetting =
-                st.w_port_status & tempori::usb::hub::port_status::RESET != 0;
+                st.w_port_status & tempori_usb::hub::port_status::RESET != 0;
             if st.enabled() && !resetting {
                 enabled = true;
                 break;

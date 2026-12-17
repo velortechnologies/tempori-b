@@ -144,8 +144,10 @@ pub fn sector0_matches(sector: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod test {
+    use super::{
+        CBW_SIGNATURE, Cbw, Csw, READ10_OPCODE, SECTOR_SIZE, SECTOR0_MARK, sector0_matches,
+    };
 
     #[test]
     fn read10_cbw_layout() {

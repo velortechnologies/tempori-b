@@ -49,10 +49,6 @@ mod dhcp;
 mod lease;
 
 #[cfg(test)]
-#[path = "usb/mod.rs"]
-mod usb;
-
-#[cfg(test)]
 #[path="netd/routes.rs"]
 mod routes;
 

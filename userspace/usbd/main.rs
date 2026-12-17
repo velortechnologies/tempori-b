@@ -21,9 +21,9 @@ mod xhci;
 use dwc2::{Dwc2, MMIO_BASE};
 use tempori::driver::{UsbBackend, UsbHost, USB_POOL_PAGES};
 use tempori::shm::{create, Access};
-use tempori::usb::bot::{sector0_matches, Cbw, SECTOR0_MARK, SECTOR_SIZE};
-use tempori::usb::hc::{HostController, PortId};
-use tempori::usb::vfs_names::{DEV_SDA, SYS_USB_CONTROLLER0};
+use tempori_usb::bot::{sector0_matches, Cbw, SECTOR0_MARK, SECTOR_SIZE};
+use tempori_usb::hc::{HostController, PortId};
+use tempori_usb::vfs_names::{DEV_SDA, SYS_USB_CONTROLLER0};
 use tempori::{exit, write};
 use xhci::Xhci;
 

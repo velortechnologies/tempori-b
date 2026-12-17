@@ -8,7 +8,7 @@ port reset, Address Device, Configure Endpoint, and BOT READ(10) LBA0 against
 ## Layout
 
 ```
-userspace/usb/          Host Controller API + class types (library)
+tempori-usb/          Host Controller API + class types (library)
   hc.rs                 port reset, EP0 control, bulk IN/OUT, completion
   bot.rs                CBW/CSW + SCSI READ(10); markers TEMPORI-USB-SECTOR*
   hub.rs                Hub descriptor / port status bits (no live traffic)

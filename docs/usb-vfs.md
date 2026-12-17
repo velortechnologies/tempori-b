@@ -5,7 +5,7 @@ EL0 devices (`docs/vfs.md`). This document names the **exact** paths for the
 first QEMU smoke.
 
 Path string constants (and unit tests) live in
-`userspace/usb/vfs_names.rs`. After BOT READ(10) succeeds, `usbd` prints the
+`tempori-usb/src/vfs_names.rs`. After BOT READ(10) succeeds, `usbd` prints the
 controller and `sda` paths plus `usbd: vfs published` (serial stub until a real
 REGISTER path exists).
 
@@ -46,7 +46,7 @@ HC state yet.
 
 - No OPEN/REGISTER id is assigned for `sda` in `devinit` / `devfs`.
 - Hub port status text under `/bird/sys/usb/…` waits on control transfers
-  (`userspace/usb/hub.rs` types only).
+  (`tempori-usb/src/hub.rs` types only).
 - `user=usb` does not mount vfsd; the serial `usbd: vfs published` line is the
   guest-visible assertion until a unified init profile wires both.
 

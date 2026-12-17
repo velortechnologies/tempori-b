@@ -3,7 +3,7 @@
 
 Does not boot a Tempori guest or prove BOT READ(10). It gates the QEMU
 profiles and keeps ``scripts/qemu_usb.py`` markers aligned with
-``userspace/usb/bot.rs``.
+``tempori-usb/src/bot.rs``.
 
 Subcommands:
   all (default) — markers + probes + hub topology + break-check
@@ -27,7 +27,7 @@ from pathlib import Path
 from qemu_common import find_qemu, repo_root
 from qemu_usb import SECTOR0_MARK, SECTOR1_MARK, ensure_smoke_image, smoke_image_path
 
-# Must stay byte-identical to userspace/usb/bot.rs and scripts/qemu_usb.py.
+# Must stay byte-identical to tempori-usb/src/bot.rs and scripts/qemu_usb.py.
 _BOT_RS_SECTOR0 = b"TEMPORI-USB-SECTOR0"
 _BOT_RS_SECTOR1 = b"TEMPORI-USB-SECTOR1"
 _CBW_SIG = 0x4342_5355
@@ -44,7 +44,7 @@ def check_markers() -> int:
         raise SystemExit(
             "qemu-usb-e2e markers: qemu_usb.py SECTOR* disagree with bot.rs literals"
         )
-    bot_rs = repo_root() / "userspace" / "usb" / "bot.rs"
+    bot_rs = repo_root() / "tempori-usb" / "src" / "bot.rs"
     text = bot_rs.read_text(encoding="utf-8")
     for needle in (
         'b"TEMPORI-USB-SECTOR0"',
