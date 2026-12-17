@@ -7,6 +7,14 @@ struct Mail([u32; 16]);
 static mut MSG: Mail = Mail([0; 16]);
 static INFLIGHT: A = A::new(0);
 fn power(high: bool) -> Result<u64, u64> {
+    state(true, high)?;
+    let actual = state(false, !high)?;
+    if actual != high as u64 {
+        return Err(34);
+    }
+    Ok(0)
+}
+fn state(set: bool, high: bool) -> Result<u64, u64> {
     // VC firmware expander GPIO 1 (WL_ON). Never expose general property requests.
     if INFLIGHT.swap(1, AcqRel) != 0 {
         return Err(2);
@@ -17,9 +25,9 @@ fn power(high: bool) -> Result<u64, u64> {
         (&raw mut MSG).write_volatile(Mail([
             32,
             0,
-            0x38041,
+            if set { 0x38041 } else { 0x30041 },
             8,
-            8,
+            0,
             129,
             high as u32,
             0,
@@ -49,11 +57,16 @@ fn power(high: bool) -> Result<u64, u64> {
             unsafe { asm!("dc ivac, {}","dsb sy",in(reg)p,options(nostack)) }
             let ans = unsafe { (&raw const MSG).read_volatile() }.0;
             INFLIGHT.store(0, Release);
-            return if ans[1] == 0x80000000 && ans[4] & 0x80000000 != 0 && ans[5] == 0 {
-                Ok(0)
-            } else {
-                Err(5)
-            };
+            if ans[1] != 0x80000000 {
+                return Err(31);
+            }
+            if ans[5] != 0 {
+                return Err(33);
+            }
+            if !set {
+                return Ok(ans[6] as u64);
+            }
+            return Ok(0);
         }
         // Quarantine a timed-out buffer: firmware might still write it.
         return Err(6);

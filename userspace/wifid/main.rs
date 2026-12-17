@@ -1,5 +1,9 @@
 #![no_std]
 #![no_main]
+#[cfg(wifi_fw)]
+mod control;
+#[cfg(wifi_fw)]
+mod firmware;
 mod protocol;
 use tempori::{
     dynamic::sleep_until,
@@ -86,9 +90,15 @@ fn backplane(mut addr: u32, mut bytes: &mut [u8], tx: bool) -> R<()> {
             }
             window = Some(addr >> 15)
         }
-        let n = protocol::chunk(addr, bytes.len());
+        let n = protocol::chunk(addr, bytes.len()).min(64);
         let (here, rest) = bytes.split_at_mut(n);
-        xfer(1, 0x8000 | (addr & 0x7fff), here, tx, true)?;
+        xfer(
+            1,
+            (if n == 4 { 0x8000 } else { 0 }) | (addr & 0x7fff),
+            here,
+            tx,
+            true,
+        )?;
         addr = addr.checked_add(n as u32).ok_or(3u64)?;
         bytes = rest;
     }
@@ -129,6 +139,8 @@ fn probe() -> R<()> {
     }
     cmd(7, rca, 0x1b0000)?;
     until(0x24, 2, 0)?;
+    wr(0, 0x110, 64)?;
+    wr(0, 0x111, 0)?;
     wr(0, 2, 2)?;
     let end = now() + 500_000_000;
     while rd(0, 3)? & 2 == 0 {
@@ -154,6 +166,8 @@ fn probe() -> R<()> {
         return Err(14);
     }
     write(b"wifid: BCM4345 family SDIO F1 OK\n");
+    #[cfg(wifi_fw)]
+    firmware::start()?;
     Ok(())
 }
 #[unsafe(no_mangle)]

@@ -34,3 +34,46 @@ mod tests {
         assert_eq!(chunk(0x8000, 700), 512);
     }
 }
+
+pub fn response(b: &[u8], id: u16, cmd: u32) -> Result<Option<&[u8]>, u64> {
+    if b.len() < 12 {
+        return Err(51);
+    }
+    let n = u16::from_le_bytes([b[0], b[1]]);
+    if n != !u16::from_le_bytes([b[2], b[3]]) || n < 12 || n as usize > b.len() {
+        return Err(51);
+    }
+    if b[5] & 15 != 0 {
+        return Ok(None);
+    }
+    let off = b[7] as usize;
+    if off < 12 || off + 16 > n as usize {
+        return Err(52);
+    }
+    let c = &b[off..n as usize];
+    if u16::from_le_bytes([c[10], c[11]]) != id {
+        return Ok(None);
+    }
+    if c[0..4] != cmd.to_le_bytes() || c[8] & 1 != 0 {
+        return Err(53);
+    }
+    let size = u32::from_le_bytes(c[4..8].try_into().unwrap()) as usize;
+    Ok(Some(&c[16..][..size.min(c.len() - 16)]))
+}
+#[cfg(test)]
+#[test]
+fn control_bounds() {
+    let mut b = [0u8; 34];
+    b[..4].copy_from_slice(&[34, 0, 221, 255]);
+    b[7] = 12;
+    b[12] = 1;
+    b[16] = 6;
+    b[22] = 2;
+    assert_eq!(response(&b, 2, 1).unwrap().unwrap().len(), 6);
+    for n in 0..34 {
+        assert!(response(&b[..n], 2, 1).is_err())
+    }
+    assert_eq!(response(&b, 3, 1), Ok(None));
+    b[7] = 255;
+    assert!(response(&b, 2, 1).is_err());
+}

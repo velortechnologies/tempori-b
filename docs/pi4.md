@@ -175,16 +175,26 @@ No hot reset, unplug recovery, throughput or RT guarantees. This is not
 the QEMU zero-copy transport. Frames up to 1514 use a separate checked
 two-page private copy; normal syscall payloads remain capped at 256.
 
-## Wi-Fi bring-up: SDIO identification only (not hardware validated)
+## Wi-Fi bring-up: SDIO and optional firmware probe (Pi 4 Model B rev 1.5)
 
 The Pi 4 devfs image includes an opt-in wifiprobe command. It launches
 a held wifid with the dedicated Arasan capability; no automatic radio
 probe and no Ethernet start. The probe cycles WL_ON, sets alternate
 function 3 on GPIO34..39 and reads OCR and ChipCommon over CMD52/53.
 No boot eMMC2 access. Use only on an isolated bench with motion inhibited.
-No firmware upload, association, credentials or motor control in this probe.
+Default build identifies the chip only. No association, secrets or motor control.
 
 For a matching local Pi 4 Model B firmware set, prepare assets separately:
 python3 scripts/pi4-wifi-assets.py /path/to/firmware/brcm target/pi4-wifi
 The generated files are not tracked or included in the probe. Resolve
-the unique device MAC before enabling networking.
+the device MAC before enabling networking.
+
+For the local firmware test only, set BIRD_WIFI_ASSETS="$PWD/target/pi4-wifi"
+when invoking ./run --pi4-ramfs smp=4 user=devfs drivers=header.
+This embeds local FW and packed NVRAM in wifid; do not redistribute
+the resulting RAMFS. CLM is staged separately and not loaded yet.
+Physical UART: OCR 30ffff00, chip 15264345, EROM 1810a000,
+CR4 18002000, SDIO 18004000, TCM size c8000. Verified byte readback
+before CR4 release, F2 ready 00040008 and SDPCM cur_etheraddr reply.
+The test rejects known placeholder addresses but cannot prove uniqueness.
+It exits after probing; this is not yet a network interface.

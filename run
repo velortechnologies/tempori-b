@@ -30,6 +30,7 @@ case " $* " in *" user=drivers "*|*" drivers=virt "*) apps="$apps drvinit uartd 
 case " $* " in *" bare="*) apps="$apps barecheck barefault bareio"; case " $* " in *" user=bsh "*) apps="$apps barectl bareignore";; *"dynroot=/sbin/broot "*) apps="$apps broot bclient";; esac;; esac
 for app in $apps; do
     extra=""
+    if [ "$app" = wifid ] && [ -n "${BIRD_WIFI_ASSETS:-}" ]; then extra="--cfg wifi_fw"; fi
     case "$app" in barefault) extra="--cfg bare_fault";; esac
     src=$app
     case " $* " in *" user=unified "*) case "$app" in init) src=unified;; procd) src=manager; if [ "${TEMPORI_ENABLE_BEACON:-0}" = 1 ]; then extra="--cfg enable_beacon"; fi;; beacon) if [ "${TEMPORI_TEST_BEACON_FAULT:-0}" = 1 ]; then extra="--cfg fault_once"; fi;; esac;; esac
