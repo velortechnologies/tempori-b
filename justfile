@@ -230,9 +230,13 @@ test-usb-xhci-ops:
     python3 scripts/qemu-usb-xhci-ops.py
 
 # Guest BOT READ(10) LBA0 via qemu-xhci + usb-storage: greps `usbd: bot sector0 OK`.
-# Env: QEMU_USB_BOT_TIMEOUT (default 60), STRICT_QEMU=1, QEMU_AARCH64.
+# Env: QEMU_USB_BOT_TIMEOUT (default 60), USB_HUB=1, STRICT_QEMU=1, QEMU_AARCH64.
 test-usb-bot:
     python3 scripts/qemu-usb-bot.py
+
+# Same as test-usb-bot with storage behind QEMU usb-hub (USB_HUB=1).
+test-usb-bot-hub:
+    USB_HUB=1 python3 scripts/qemu-usb-bot.py
 
 # Build RTOS_BOARD=rpi-zero2w → target/zero2w-kernel.img and boot on QEMU raspi3ap.
 boot-zero2w:

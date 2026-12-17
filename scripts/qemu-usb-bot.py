@@ -5,11 +5,16 @@ Expects serial lines from usbd after xHCI enum + MSC BOT:
   - ``usbd: bot sector0 OK``
   - ``usbd: vfs published`` (path stub after BOT)
 
+With ``USB_HUB=1``, QEMU inserts ``usb-hub`` and usbd walks hub port 1
+before BOT (same success banners).
+
 Also accepts intermediate banners for diagnostics on failure:
   - ``usbd: xhci caps``, ``usbd: xhci run``, ``usbd: xhci port PED``, …
+  - ``usbd: xhci hub path`` when storage is behind a hub
 
 Env:
   QEMU_AARCH64, QEMU_USB_BOT_TIMEOUT (seconds, default 60),
+  USB_HUB=1 — storage behind ``usb-hub`` on qemu-xhci,
   STRICT_QEMU=1 — fail if QEMU missing instead of skip.
 """
 
@@ -43,9 +48,13 @@ def main() -> int:
     env = os.environ.copy()
     env["USB_XHCI"] = "1"
     env.setdefault("RTOS_KERNEL_RELEASE", "1")
+    hub = os.environ.get("USB_HUB", "") in ("1", "true", "yes")
+    if hub:
+        env["USB_HUB"] = "1"
 
     cmd = [str(root / "run"), "smp=2", "user=usb"]
-    print("qemu-usb-bot:", " ".join(cmd), "USB_XHCI=1", flush=True)
+    hub_note = " USB_HUB=1" if hub else ""
+    print("qemu-usb-bot:", " ".join(cmd), "USB_XHCI=1" + hub_note, flush=True)
 
     proc = subprocess.Popen(
         cmd,

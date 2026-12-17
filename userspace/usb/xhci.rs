@@ -346,7 +346,7 @@ pub mod pool {
     pub const DEV_CTX_OFF: usize = 0x4000;
     /// Input Context (control + slot + EP contexts).
     pub const INPUT_CTX_OFF: usize = 0x5000;
-    /// EP0 transfer ring.
+    /// EP0 transfer ring (root device / MSC when direct).
     pub const EP0_RING_OFF: usize = 0x6000;
     /// Bulk OUT transfer ring (QEMU usb-storage EP2 OUT).
     pub const EP_OUT_RING_OFF: usize = 0x7000;
@@ -354,6 +354,10 @@ pub mod pool {
     pub const EP_IN_RING_OFF: usize = 0x8000;
     /// Transfer buffers: CBW / CSW / sector / control data.
     pub const XFER_BUF_OFF: usize = 0x9000;
+    /// Second output Device Context (MSC behind hub, or hub if swapped).
+    pub const DEV_CTX2_OFF: usize = 0xA000;
+    /// Second EP0 transfer ring (device behind hub).
+    pub const EP0_RING2_OFF: usize = 0xB000;
 }
 
 /// Intra-page offsets inside [`pool::XFER_BUF_OFF`].

@@ -57,6 +57,7 @@ just boot-usb-virt              # interactive monitor (paused)
 USB_XHCI=1 ./run smp=2 user=usb   # usbinit grants Usb0; usbd xHCI + BOT READ(10)
 just test-usb-xhci-ops            # greps usbd: xhci caps + usbd: xhci run
 just test-usb-bot                 # greps usbd: bot sector0 OK (TEMPORI-USB-SECTOR0)
+just test-usb-bot-hub             # USB_HUB=1; greps same BOT OK behind usb-hub
 # or: USB_XHCI=1 python3 scripts/qemu-boot.py smp=2 user=usb
 # or: ./run --usb-xhci
 ```

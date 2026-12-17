@@ -1,5 +1,5 @@
 //! USB Hub class types (USB 2.0 §11) — descriptors and port status bits.
-//! No live hub traffic; used by `usbd` enum once control transfers work.
+//! `usbd` xHCI path uses these for GET_DESCRIPTOR / port feature control.
 
 /// Hub class code in the interface descriptor (`bInterfaceClass`).
 pub const CLASS_HUB: u8 = 0x09;
@@ -127,6 +127,25 @@ impl PortStatus {
 
     pub fn connection_changed(&self) -> bool {
         self.w_port_change & port_change::C_CONNECTION != 0
+    }
+
+    pub fn reset_changed(&self) -> bool {
+        self.w_port_change & port_change::C_RESET != 0
+    }
+
+    pub fn powered(&self) -> bool {
+        self.w_port_status & port_status::POWER != 0
+    }
+
+    /// xHCI Slot Context Speed field for a device on this hub port.
+    pub fn xhci_speed(&self) -> u32 {
+        if self.w_port_status & port_status::LOW_SPEED != 0 {
+            2
+        } else if self.w_port_status & port_status::HIGH_SPEED != 0 {
+            3
+        } else {
+            1 // Full-speed
+        }
     }
 }
 

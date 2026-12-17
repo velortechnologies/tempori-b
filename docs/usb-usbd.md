@@ -50,7 +50,9 @@ let host = UsbHost::bind(pool)?;
 ## Remaining gaps
 
 1. **MSI/ITS** — event ring is **polled** (`sleep_until`); no IRQ wake.
-2. **Hub / USB_HUB=1** — hard-coded QEMU root-port EP1 OUT + EP2 IN; hub route string not programmed.
+2. **Hub / USB_HUB=1** — guest detects Hub class on root port, powers/resets hub
+   port 1, Addresses MSC with route string, then same BOT READ(10)
+   (`just test-usb-bot-hub`).
 3. **Scratchpads > 0** — collide with BOT pool pages; qemu-xhci is 0.
 4. **DWC2 host channels** on Zero / `raspi3ap` — kernel HPRT0 peek exists;
    `Usb0`/`user=usb` catalogue for `backend=Dwc2` waits on the board cfg gap in
@@ -65,7 +67,8 @@ let host = UsbHost::bind(pool)?;
 cargo test -p tempori --manifest-path userspace/Cargo.toml
 USB_XHCI=1 ./run smp=2 user=usb
 just test-usb-xhci-ops   # greps usbd: xhci caps + usbd: xhci run
-just test-usb-bot        # greps usbd: bot sector0 OK
+just test-usb-bot        # greps usbd: bot sector0 OK (root-port)
+just test-usb-bot-hub    # same with USB_HUB=1
 ```
 
 Aggregate host topology smoke: `just test-usb` (optional Zero HAL:
