@@ -105,9 +105,10 @@ short buffer consumes the packet (3). send_to returns the queued length,
 not delivery; 2 busy, 3 bad length/port, 8 disallowed IP. Before gateway
 ARP resolves one TX may remain queued indefinitely. No retry guarantee.
 
-RX uses IRQ48. The driver also wakes on a nominal 1 ms deadline to
-ask netd for pending TX, even under sustained RX. This costs idle wakeups,
-not a real-time latency guarantee. The demo echoes permitted datagrams;
+RX uses IRQ48. TX is event-driven: the application sends a word after
+publishing; netd waits on both PID lanes, then signals the driver (bit 2).
+The driver waits for signal or IRQ48 with no periodic deadline. Learning
+the gateway also triggers a TX check to drain pre-ARP data. The demo echoes permitted datagrams;
 only nettest initiates a probe. scripts/net-smoke.py checks timeout,
 unsolicited "pi" then 16 application replies including 0 and 1472 bytes,
 alongside the original 96 responses. Isolated QEMU test network only.

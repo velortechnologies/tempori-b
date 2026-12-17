@@ -81,23 +81,27 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         unsafe { core::arch::asm!("brk #9", options(noreturn)) }
     }
     assert!(rings.grant(peer, ReadWrite).err() == Some(8));
-    send(peer, pool.grant(peer, ReadWrite).unwrap().token()).unwrap();
+    assert_eq!(rings.send_to(peer, ReadWrite), Err(8));
+    pool.send_to(peer, ReadWrite).unwrap();
     assert_eq!(recv(peer, u64::MAX), Ok(1));
     transmit(&t, &mut tx, &link, 0);
     write(b"virtio-netd: link up, IRQ48\n");
-    // Bound the delay for application TX even under sustained RX.
-    let mut due=tempori::process::now()+1_000_000;
     loop {
-        if tempori::process::now()>=due {
-            send(peer,3).unwrap();
-            let status=recv(peer,u64::MAX).unwrap();
-            transmit(&t,&mut tx,&link,0);
-            if status==2 {break}
-            due=tempori::process::now()+1_000_000;
+        if tempori::process::poll_signal(2).is_ok() {
+            send(peer, 3).unwrap();
+            let status = recv(peer, u64::MAX).unwrap();
+            transmit(&t, &mut tx, &link, 0);
+            if status == 2 {
+                break;
+            }
         }
         ack(&t);
-        let Some((id,n))=rx.pop().unwrap() else {
-            match t.wait(due){Ok(())|Err(6)=>continue,Err(_)=>exit(150)}
+        let Some((id, n)) = rx.pop().unwrap() else {
+            let bits = wait_any([None, None], 2, Interrupt::Virtio, u64::MAX).unwrap();
+            if bits & INTERRUPT != 0 {
+                t.wait(0).unwrap()
+            }
+            continue;
         };
         if (HEAD + 14..=HEAD + MAX).contains(&n) {
             link.push(false, id, n - HEAD).unwrap();

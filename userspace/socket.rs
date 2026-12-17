@@ -89,7 +89,9 @@ impl UdpSocket {
         if to.0 != HOST {
             return Err(8);
         }
-        self.tx.put(data, to.1)
+        let n = self.tx.put(data, to.1)?;
+        send(self.stack, 1)?;
+        Ok(n)
     }
     /// Absolute monotonic ns. Too-small buffer consumes the datagram.
     pub fn recv_from(&mut self, out: &mut [u8], deadline: u64) -> Result<(usize, Endpoint), u64> {
@@ -110,7 +112,7 @@ impl Server {
     pub fn grant(app: Pid) -> Result<Self, u64> {
         let page = create(1)?;
         let base = page.map(Access::ReadWrite)?;
-        send(app, page.grant(app, Access::ReadWrite)?.token())?;
+        page.send_to(app, Access::ReadWrite)?;
         Ok(Self {
             app,
             tx: Slot(base),

@@ -319,6 +319,31 @@ pub mod dynamic {
     pub fn recv(p: Pid, deadline: u64) -> Result<u64, u64> {
         invoke(64, p, deadline, 0)
     }
+    pub const FIRST: u64 = 1;
+    pub const SECOND: u64 = 2;
+    pub const SIGNAL: u64 = 4;
+    pub const INTERRUPT: u64 = 8;
+    pub const CLOSED: u64 = 48;
+    #[derive(Clone, Copy)]
+    #[repr(u64)]
+    pub enum Interrupt {
+        None = 0,
+        Virtio = 1,
+        Uart = 2,
+    }
+    pub fn wait_any(
+        peers: [Option<Pid>; 2],
+        signals: u64,
+        irq: Interrupt,
+        deadline: u64,
+    ) -> Result<u64, u64> {
+        let mut a = peers[0].unwrap_or(u64::MAX);
+        let mut b = peers[1].unwrap_or(u64::MAX);
+        unsafe {
+            core::arch::asm!("svc #26",in("x8")118u64,inlateout("x0")a,inlateout("x1")b,in("x2")signals,in("x3")irq as u64,in("x4")deadline);
+        }
+        if b == 0 { Ok(a) } else { Err(b) }
+    }
     pub fn yield_cpu() {
         invoke(65, 0, 0, 0).unwrap();
     }

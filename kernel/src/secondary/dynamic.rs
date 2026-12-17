@@ -117,6 +117,7 @@ unsafe extern "C" {
 }
 #[derive(Clone, Copy)]
 enum Block {
+    Any([u64; 4]),
     Virtio,
     Irq,
     No,
@@ -365,8 +366,64 @@ fn arm(when: u64) {
         }
     }
 }
+// Level-triggered, non-consuming. Bits 4/5 denote peer closure.
+fn events(i: usize, spec: [u64; 4]) -> u64 {
+    let [a, b, signals, irq] = spec;
+    let mut mask = 0;
+    for (n, p) in [a, b].into_iter().enumerate() {
+        if p == NONE {
+            continue;
+        }
+        let j = index(p);
+        if !live(p) {
+            mask |= 16 << n
+        }
+        if DIR[j].pid.load(Acquire) == p && BOXES[j][i].ready() {
+            mask |= 1 << n
+        }
+    }
+    if DIR[i].signals.load(Acquire) & signals != 0 {
+        mask |= 4
+    }
+    if (irq == 1 && virtio::pending()) || (irq == 2 && driver::ready()) {
+        mask |= 8
+    }
+    mask
+}
+fn wait_any(i: usize, spec: [u64; 4], deadline: u64) -> Result<u64, u64> {
+    let [a, b, signals, irq] = spec;
+    if (a == b && (a != NONE || signals == 0 && irq == 0)) || irq > 2 {
+        return Err(3);
+    }
+    {
+        let _lock = transaction();
+        for p in [a, b] {
+            if p != NONE {
+                channel(i, p)?;
+            }
+        }
+        if irq != 0 {
+            let expected = if irq == 1 {
+                kernel::driver_policy::VIRTIO
+            } else {
+                kernel::driver_policy::UART
+            };
+            if !leader(i) || driver::device(DIR[i].pid.load(Acquire)) != Some(expected) {
+                return Err(8);
+            }
+        }
+    }
+    loop {
+        wait(i, Block::Any(spec), deadline)?;
+        let bits = events(i, spec);
+        if bits != 0 {
+            return Ok(bits);
+        }
+    }
+}
 fn ready(i: usize, b: Block) -> bool {
     match b {
+        Block::Any(spec) => events(i, spec) != 0,
         Block::Virtio => virtio::pending(),
         Block::Irq => driver::ready(),
         Block::No => true,
@@ -750,7 +807,8 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         }
         82 => Ok(sched::cpu_id() as u64),
         116 | 117 => bare_client::call(i, op, a, b),
-        83..=89 => shm::call(i, op, a, b, c),
+        118 => wait_any(i, [a, b, c, d], e),
+        83..=89 | 119 => shm::call(i, op, a, b, c),
         109..=115 => virtio::call(i, op, a, b, c),
         100..=108 => driver::call(i, op, a, b),
         90..=98 => inspect::call(i, op, a, b, c),

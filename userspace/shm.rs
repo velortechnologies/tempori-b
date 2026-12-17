@@ -26,6 +26,10 @@ impl Handle {
     pub fn pages(self) -> Result<usize, u64> {
         invoke(89, self.0, 0, 0).map(|p| p as usize)
     }
+    /// Atomically grant and enqueue the recipient token on the PID lane.
+    pub fn send_to(self, pid: Pid, access: Access) -> Result<(), u64> {
+        invoke(119, self.0, pid, access as u64).map(|_| ())
+    }
     pub fn grant(self, pid: Pid, access: Access) -> Result<Self, u64> {
         invoke(84, self.0, pid, access as u64).map(Handle)
     }

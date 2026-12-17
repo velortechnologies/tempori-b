@@ -139,11 +139,11 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
     if matches!(op, 86 | 88) && virtio::pinned(a) {
         return Err(2);
     }
-    if op == 84 && virtio::private_ring(a) {
+    if matches!(op, 84 | 119) && virtio::private_ring(a) {
         return Err(8);
     }
     match op {
-        84 if o.owner == pid => {
+        84 | 119 if o.owner == pid => {
             if c > 1 {
                 return Err(3);
             }
@@ -151,7 +151,22 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             if !leader(j) || CLOSED[j].load(Acquire) == b {
                 return Err(3);
             }
-            o.issue(slot, b, c == 1)
+            if op == 84 {
+                return o.issue(slot, b, c == 1);
+            }
+            if BOXES[i][j].ready() {
+                return Err(2);
+            }
+            let token = o.issue(slot, b, c == 1)?;
+            let mut packet = Packet::EMPTY;
+            packet.len = 8;
+            packet.data[..8].copy_from_slice(&token.to_le_bytes());
+            if BOXES[i][j].send(&packet).is_err() {
+                o.remove(slot, j);
+                return Err(2);
+            }
+            poke(j);
+            Ok(0)
         }
         85 => {
             if b > 1 {

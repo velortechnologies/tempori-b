@@ -78,3 +78,15 @@ sentinels, a lone FIFO worker without ticks, cross-CPU priority inversion
 with a spinning competitor, donation withdrawal, timed mailbox contention,
 fault exit, a delegated kill across PID reuse, and root shutdown cleanup.
 QEMU validates semantics, not latency on silicon.
+
+## IPC v2
+
+Dynamic SVC 118 / wait_any([Option<Pid>;2], signal_mask, Interrupt, deadline)
+returns non-consuming readiness: 1/2 inbox, 4 signal, 8 owned device IRQ,
+16/32 peer gone during wait. NONE = u64::MAX. PID generations and channel
+access are checked on entry. A peer lost before entry can return error 3.
+Timeout 6. Recheck by recv, poll_signal or device wait. No priority donation
+for multiplexed waits. Single-peer waits retain donation.
+119 / Handle::send_to atomically grants a PID-scoped SHM right and queues
+the recipient token, owner only. A full lane returns 2 with no new grant.
+This does not transfer privileged device leases or supervisor rights.
