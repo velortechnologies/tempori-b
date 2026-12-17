@@ -22,8 +22,21 @@ use tempori::driver::{UsbBackend, UsbHost, USB_POOL_PAGES};
 use tempori::shm::{create, Access};
 use tempori::usb::bot::{sector0_matches, Cbw, SECTOR0_MARK, SECTOR_SIZE};
 use tempori::usb::hc::{HostController, PortId};
+use tempori::usb::vfs_names::{DEV_SDA, SYS_USB_CONTROLLER0};
 use tempori::{exit, write};
 use xhci::Xhci;
+
+/// Bird-visible stub: print reserved `/bird/…` paths (vfsd lists the sys tree
+/// when mounted; usbd under `user=usb` has no REGISTER channel yet).
+pub(crate) fn publish_vfs_stub() {
+    write(b"usbd: vfs ");
+    write(SYS_USB_CONTROLLER0.as_bytes());
+    write(b"\n");
+    write(b"usbd: vfs ");
+    write(DEV_SDA.as_bytes());
+    write(b"\n");
+    write(b"usbd: vfs published\n");
+}
 
 /// Private DMA pool → map → [`UsbHost::bind`] (map required for `dma_owner`).
 fn try_bind_host() -> Result<(UsbHost, *mut u8), u64> {
@@ -86,18 +99,21 @@ fn run() -> Result<(), u64> {
             announce_bound(&host);
             match host.backend() {
                 UsbBackend::XhciPci => {
+                    // VFS stub is printed from Xhci after BOT sector0 OK only.
                     let _xhci = Xhci::bring_up(host, pool_va)?;
                 }
                 UsbBackend::Dwc2 => {
                     write(b"usbd: Dwc2 - awaiting live MMIO + host channels\n");
                     let _ = host.reset();
                     run_dwc2_hc_stub()?;
+                    publish_vfs_stub();
                 }
             }
         }
         Err(_) => {
             write(b"usbd: UsbHost::bind failed (grant Device::Usb0?) - HC stub\n");
             run_dwc2_hc_stub()?;
+            publish_vfs_stub();
         }
     }
 

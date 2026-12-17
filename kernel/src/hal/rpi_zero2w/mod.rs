@@ -36,3 +36,5 @@ pub const RAM_BYTES: u64 = 512 << 20;
 #[cfg(all(target_os = "none", not(test)))]
 pub mod gic;
 pub mod uart;
+#[cfg(all(target_os = "none", not(test)))]
+pub mod usb;

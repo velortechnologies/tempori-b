@@ -36,6 +36,18 @@ python3 scripts/qemu-zero2w-boot.py probe
 runs `qemu-system-aarch64 -M raspi3ap -nographic -kernel …`. QEMU `raspi*` does
 not pass an FDT in `x0` for bare `-kernel`; usermode-1 skips when FDT is absent.
 
+Boot also peeks the onboard DWC2 core (GSNPSID + HPRT0) and prints
+`usb: dwc2 GSNPSID=… HPRT0=…`. With `USB_ATTACH=1` (and optional `USB_HUB=1`)
+the same script attaches `usb-storage` on `usb-bus.0` so HPRT0 ConnSts can show
+`usb: dwc2 port connected`.
+
+### `user=usb` / `Usb0` on this board
+
+Not available yet. Driver SDK + USB lease modules, MMU/aspace, RAM allocator,
+SMP dynamic, and FDT/initrd are qemu_virt (and partly rpi4) only — see
+[`docs/usb-leases.md`](usb-leases.md) “Board cfg gap”. EL0 `usbd` DWC2 path stays
+a stub until that catalogue can return `backend=Dwc2`.
+
 ## QEMU USB topology (DWC2)
 
 | Item | Value |

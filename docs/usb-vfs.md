@@ -2,10 +2,12 @@
 
 USB Mass Storage and hub state should appear under the same trees as other
 EL0 devices (`docs/vfs.md`). This document names the **exact** paths for the
-first QEMU smoke; live vfsd nodes are not registered yet.
+first QEMU smoke.
 
 Path string constants (and unit tests) live in
-`userspace/usb/vfs_names.rs`.
+`userspace/usb/vfs_names.rs`. After BOT READ(10) succeeds, `usbd` prints the
+controller and `sda` paths plus `usbd: vfs published` (serial stub until a real
+REGISTER path exists).
 
 ## devfs — block node
 
@@ -16,7 +18,8 @@ Path string constants (and unit tests) live in
 Device nodes are typed endpoints (not `cat`-able files), same model as
 `/bird/dev/i2c0` / `/bird/dev/gpio0`. A future `usbd` or `usb-storage`
 process will `REGISTER` an id into the userspace registry; vfsd will list
-`sda` once that id is mapped. Until then the path is reserved by convention.
+`sda` once that id is mapped. Until then the path is reserved by convention
+and echoed on the usbd serial line after BOT OK.
 
 ## sysfs — USB tree
 
@@ -35,13 +38,17 @@ Without a hub, storage may sit directly on the root hub
 `usbN-…` topology string so hub vs direct attach stays readable in smoke
 logs; Tempori does not implement Linux sysfs.
 
+vfsd `Sys` lists a **stub** tree under `/bird/sys/usb/…` (text leaf `stub`) so
+`ls` / open of those paths succeeds when vfsd is mounted. Values are not live
+HC state yet.
+
 ## What is not wired
 
-- vfsd `Dev` / `Sys` backends do **not** list these names yet (no USB
-  registry bit, no sysfs metric keys).
-- No OPEN/REGISTER id is assigned for `sda`.
+- No OPEN/REGISTER id is assigned for `sda` in `devinit` / `devfs`.
 - Hub port status text under `/bird/sys/usb/…` waits on control transfers
   (`userspace/usb/hub.rs` types only).
+- `user=usb` does not mount vfsd; the serial `usbd: vfs published` line is the
+  guest-visible assertion until a unified init profile wires both.
 
 ## Related
 

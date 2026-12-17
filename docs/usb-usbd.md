@@ -52,7 +52,12 @@ let host = UsbHost::bind(pool)?;
 1. **MSI/ITS** — event ring is **polled** (`sleep_until`); no IRQ wake.
 2. **Hub / USB_HUB=1** — hard-coded QEMU root-port EP1 OUT + EP2 IN; hub route string not programmed.
 3. **Scratchpads > 0** — collide with BOT pool pages; qemu-xhci is 0.
-4. **DWC2 host channels** on Zero / `raspi3ap`.
+4. **DWC2 host channels** on Zero / `raspi3ap` — kernel HPRT0 peek exists;
+   `Usb0`/`user=usb` catalogue for `backend=Dwc2` waits on the board cfg gap in
+   [`docs/usb-leases.md`](usb-leases.md).
+5. **Live vfs REGISTER** for `/bird/dev/sda` — after BOT OK, usbd prints
+   `usbd: vfs published` plus path strings; vfsd `Sys` lists `/bird/sys/usb/…`
+   stubs.
 
 ## Build / pack / probe
 

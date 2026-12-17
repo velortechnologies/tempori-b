@@ -82,6 +82,10 @@ pub(super) fn run(dtb: *const u8) -> ! {
         kernel::bsp::uart::hex_nibble(el as u8);
         kernel::bsp::uart::puts(" (expect 1 == EL1)\n");
 
+        // raspi3ap: identity PA==VA without MMU; prove DWC2 core MMIO is reachable.
+        #[cfg(all(board = "rpi_zero2w", target_os = "none", not(test)))]
+        kernel::bsp::usb::probe_hprt0();
+
         if boot_mode == BootMode::TestMmuFault {
             kernel::bsp::uart::puts(
                 "mmu-a: deliberate unmapped VA read (expect translation fault + DFSC)\n",

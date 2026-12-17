@@ -1,5 +1,6 @@
 //! Canonical `/bird/dev` and `/bird/sys` path strings for USB (sketch).
-//! Live vfsd registration is not wired yet — see `docs/usb-vfs.md`.
+//! vfsd `Sys` lists `/bird/sys/usb/…` stubs; `sda` REGISTER is still pending —
+//! see `docs/usb-vfs.md`.
 
 /// First Mass Storage LUN block node (BOT READ target for smoke).
 pub const DEV_SDA: &str = "/bird/dev/sda";
@@ -66,6 +67,14 @@ mod tests {
                     assert_ne!(a, b);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn docs_usb_vfs_lists_all_paths() {
+        let doc = include_str!("../../docs/usb-vfs.md");
+        for p in ALL {
+            assert!(doc.contains(p), "docs/usb-vfs.md missing {p}");
         }
     }
 }

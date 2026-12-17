@@ -416,6 +416,7 @@ impl Xhci {
             return Err(6);
         }
         write(b"usbd: bot sector0 OK\n");
+        crate::publish_vfs_stub();
         Ok(())
     }
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Guest probe: ``USB_XHCI=1 ./run smp=2 user=usb`` → BOT READ(10) LBA0.
 
-Expects serial line from usbd after xHCI enum + MSC BOT:
+Expects serial lines from usbd after xHCI enum + MSC BOT:
   - ``usbd: bot sector0 OK``
+  - ``usbd: vfs published`` (path stub after BOT)
 
 Also accepts intermediate banners for diagnostics on failure:
   - ``usbd: xhci caps``, ``usbd: xhci run``, ``usbd: xhci port PED``, …
@@ -59,12 +60,12 @@ def main() -> int:
     assert proc.stdout is not None
     assert proc.stdin is not None
 
-    needle = b"usbd: bot sector0 OK"
-    found = False
+    needles = (b"usbd: bot sector0 OK", b"usbd: vfs published")
+    found = {n: False for n in needles}
     buf = bytearray()
     end = time.monotonic() + timeout
     try:
-        while time.monotonic() < end and not found:
+        while time.monotonic() < end and not all(found.values()):
             line = proc.stdout.readline()
             if line == "" and proc.poll() is not None:
                 break
@@ -73,8 +74,9 @@ def main() -> int:
                 sys.stdout.flush()
                 raw = line.encode("utf-8", errors="replace")
                 buf.extend(raw)
-                if needle in raw:
-                    found = True
+                for n in needles:
+                    if n in raw:
+                        found[n] = True
             else:
                 time.sleep(0.05)
     finally:
@@ -89,11 +91,12 @@ def main() -> int:
             proc.kill()
             proc.wait(timeout=3)
 
-    if not found:
+    missing = [n.decode() for n, ok in found.items() if not ok]
+    if missing:
         tail = bytes(buf[-6000:]).decode("utf-8", errors="replace")
         raise SystemExit(
             "qemu-usb-bot: missing "
-            + needle.decode()
+            + ", ".join(missing)
             + " within "
             + str(timeout)
             + "s\n--- serial tail ---\n"

@@ -88,10 +88,27 @@ Errors match the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
    → `usbd: bot sector0 OK` (`just test-usb-bot`). Event ring is polled.
 2. **MSI → GIC ITS** — no IRQ wake; usbd polls the event ring with `sleep_until`.
 3. **Hub / USB_HUB=1** — root-port only; hub route string not programmed.
-4. **DWC2 activation** — constants and backend id exist for Zero / `raspi3ap`;
-   this board profile still selects `XhciPci` only.
+4. **DWC2 catalogue on `rpi-zero2w`** — blocked by board cfg (see below). Kernel
+   still peeks HPRT0 on raspi3ap boot (`usb: dwc2 GSNPSID=… HPRT0=…`).
 5. **Noncoherent sync / IOMMU** — out of scope; QEMU virt is coherent identity.
 6. **Default `just test` machine** — unchanged (`highmem-ecam` stays on unless
    USB scripts / `USB_XHCI=1` add `highmem-ecam=off`).
 
-Guest probes: `just test-usb-xhci-ops`, `just test-usb-bot`.
+### Board cfg gap · `RTOS_BOARD=rpi-zero2w` + `Usb0` / `user=usb`
+
+`Usb0` bind / mediated MMIO / Driver SDK live only under
+`#[cfg(board = "qemu_virt")]` today:
+
+| Missing on Zero HAL | Where |
+|---|---|
+| `primary/dynamic/{driver,usb,virtio}.rs` not compiled | `primary/dynamic.rs` |
+| `shm::dma_owner` | `primary/dynamic/shm.rs` |
+| EL1 identity MMU + aspace | `hal/mod.rs` (`init_mmu_el1_identity` no-op) |
+| `ram::init` / allocator | `primary/boot.rs` |
+| SMP topology + `prepare_jobs` / ENABLE=1 for `user=usb` | `primary.rs` / `boot.rs` |
+| FDT in `x0` + initrd → `/sbin/usbinit` | `usermode1.rs` (skipped on raspi3ap) |
+
+Until those land, `user=usb` cannot bind `backend=Dwc2` on Zero. The DWC2 HC
+trait stub in EL0 still runs without panic when bind fails on `qemu_virt`.
+
+Guest probes: `just test-usb-xhci-ops`, `just test-usb-bot`, `just test-zero2w`.

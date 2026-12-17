@@ -27,7 +27,15 @@ fn lookup(p: &[u8]) -> Option<Node<'static>> {
     use Node::*;
     Some(match p {
         b"/" => Dir(
-            &[b"cpu", b"memory", b"irq", b"processes", b"drivers", b"bare"],
+            &[
+                b"cpu",
+                b"memory",
+                b"irq",
+                b"processes",
+                b"drivers",
+                b"bare",
+                b"usb",
+            ],
             true,
         ),
         b"/cpu" => Dir(&IDS[..count()], false),
@@ -40,6 +48,15 @@ fn lookup(p: &[u8]) -> Option<Node<'static>> {
         b"/processes/dynamic_slots_used" => Number(metric(5, 0)),
         b"/drivers" => Dir(&[b"leases"], false),
         b"/drivers/leases" => Number(metric(6, 0)),
+        // USB sketch stubs (paths match `tempori::usb::vfs_names`). Live register
+        // / metric keys are not wired yet — see docs/usb-vfs.md.
+        b"/usb" => Dir(&[b"controllers", b"devices"], true),
+        b"/usb/controllers" => Dir(&[b"0"], true),
+        b"/usb/controllers/0" => Text(b"stub"),
+        b"/usb/devices" => Dir(&[b"usb1"], true),
+        b"/usb/devices/usb1" => Dir(&[b"usb1-1"], true),
+        b"/usb/devices/usb1-1" => Text(b"stub"),
+        b"/usb/devices/usb1-1.1" => Text(b"stub"),
         _ if p.starts_with(b"/bare/") => {
             let mut parts = p[6..].split(|&c| c == b'/');
             let i = id(parts.next()?)?;

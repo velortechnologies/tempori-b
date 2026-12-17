@@ -17,9 +17,9 @@ Env:
   USB_IMAGE    — override raw image path (default ``target/usb-smoke.img``)
   USB_RW=1     — attach the stick read-write (default readonly)
 
-The current Tempori-B kernel targets GIC boards (``virt``, Pi 4). It does **not**
-boot on ``raspi3ap`` until a Zero / BCM283x HAL exists. This script only prepares
-the host-controller topology for DWC2 + Mass Storage bring-up.
+Topology-only script (monitor + ``info usb``). Guest boot with DWC2 HPRT0 peek:
+``just test-zero2w`` / ``USB_ATTACH=1 python3 scripts/qemu-zero2w-boot.py probe``
+(see ``docs/zero2w.md``). EL0 ``user=usb`` on this board is still blocked.
 """
 
 from __future__ import annotations
@@ -134,7 +134,10 @@ def cmd_run() -> int:
         "Tempori-B | QEMU raspi3ap (Zero 2 W stand-in, DWC2) | monitor on stdio | quit to exit",
         flush=True,
     )
-    print("note: Tempori kernel does not boot here until a Zero HAL exists", flush=True)
+    print(
+        "note: topology only; guest HPRT0: USB_ATTACH=1 just test-zero2w",
+        flush=True,
+    )
     return subprocess.run(cmd, cwd=repo_root()).returncode
 
 
