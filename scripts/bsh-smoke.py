@@ -10,7 +10,7 @@ args = ["smp=8", "isolated=2", "dedicated=3", "user=bsh"] if isolated else []
 single = "--single" in sys.argv
 if single:
     args = ["smp=1", "user=bsh"]
-p = subprocess.Popen(["./run", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+p = subprocess.Popen(["./run-bird", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=subprocess.STDOUT, start_new_session=True)
 
 
@@ -46,12 +46,12 @@ try:
         (b"cd /bird/proc", b""),
         (b"cat 1/status", b"Pid: 1\nCPU: 0\nState: waiting-child\n"),
         (b"cat 2/status", b"Pid: 2\nCPU: 0\nState: serving\n"),
-        (b"ls self", b"status\r\n"),
+        (b"ls self", b"status\r\nfd/\r\n"),
         (b"ls self/status", b"ls: not a directory\r\n"),
         (b"cd /", b""),
         (b"/sbin/./vfsd", b"bsh: unknown command\r\n"),
         (b"ls", b"bird/\r\nbin/\r\ndev/\r\netc/\r\nsbin/\r\n"),
-        (b"ls /bin", b"bsh\r\nls\r\nenv\r\ncat\r\nenable\r\ngpiotest\r\nimu\r\nip\r\nnc\r\nnslookup\r\nping\r\nps\r\nrestart\r\nstart\r\n"),
+        (b"ls /bin", b"bsh\r\nls\r\nenv\r\ncat\r\nenable\r\ngpiotest\r\nimu\r\nip\r\nnc\r\nnetstat\r\nnslookup\r\nping\r\nps\r\nreadlink\r\nrestart\r\nstart\r\n"),
         (b"ls /sbin", b"init\r\ncapd\r\nprocd\r\nvfsd\r\n"),
         (b"ls /etx\x7fc", b"hostname\r\n"),
         (b"ls /dev", b""),

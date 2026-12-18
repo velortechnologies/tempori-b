@@ -11,7 +11,7 @@ use crate::space::{SP, Slot, Space};
 // Authority follows the immutable RAMFS image, never PATH or argv[0].
 fn console_tool(fs: &RamFs<'_>, image: &[u8]) -> &'static [u8] {
     const TOOLS: &[&[u8]] = &[
-        b"/bin/ping", b"/bin/nc", b"/bin/nslookup",
+        b"/bin/netstat", b"/bin/ping", b"/bin/nc", b"/bin/nslookup",
         b"/bin/ps", b"/bin/ip", b"/bin/start", b"/bin/restart", b"/bin/enable",
         b"/bin/imu", b"/bin/gpiotest", b"/bin/wifiprobe", b"/bin/wifijoin",
         b"/bin/ecprobe", b"/bin/ecat-ctl", b"/bin/encoder", b"/bin/motor-demo",
@@ -23,7 +23,8 @@ fn console_allowed(tool: &[u8], op: u64) -> bool {
     match tool {
         b"/bin/ping" => matches!(op,100..=104|107..=123),
         b"/bin/nslookup" => matches!(op,100..=102|104|107..=123),
-        b"/bin/nc" => matches!(op,100..=102|104..=123),
+        b"/bin/netstat" => matches!(op,125|126),
+        b"/bin/nc" => matches!(op,100..=102|104..=124),
         b"/bin/ps" => matches!(op, 16..=21),
         b"/bin/ip" => matches!(op, 92 | 93 | 144..=159 | 180..=254),
         b"/bin/start" => matches!(op, 4 | 5 | 43 | 50..=59 | 70..=79),
@@ -193,7 +194,16 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
             ctx.reply.set(Some(regs[0] as i64));
             return 1;
         }
-        (native::GATE, 120 | 121) => ctx.server.map_or(native::ENOSYS, |s| s.rpc(ctx, regs)),
+        #[cfg(feature = "smp")]
+        (native::GATE, 150) if ctx.identity == 2 => {
+            let mut out = [0; 256];
+            match crate::primary::dynamic::bpoll::inspect(regs[0], regs[1], regs[2], &mut out) {
+                Ok(0) => 0,
+                Ok(n) => copy_out(ctx.slot, regs[3], regs[4], &out[..n]).unwrap_or_else(|e| e),
+                Err(e) => e as u64,
+            }
+        }
+        (native::GATE, 120 | 121 | 149) => ctx.server.map_or(native::ENOSYS, |s| s.rpc(ctx, regs)),
         (native::GATE, 7) if ctx.identity != 2 => u64::from(uart::read_byte()),
         (native::GATE, 8) => readdir(ctx, regs),
         // Opaque inherited SDK state. Never consulted for kernel permission checks.

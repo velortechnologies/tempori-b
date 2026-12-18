@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guest probe: ``/bird/dev/sda`` registered by ``usbd``, read by a peer, listed by vfsd.
 
-Boots ``USB_XHCI=1 ./run smp=2 user=usb`` and checks, in order:
+Boots ``USB_XHCI=1 ./run-bird smp=2 user=usb`` and checks, in order:
 
   1. The boot log holds ``blkread: /bird/dev/sda lba0 OK`` (the peer compares the sector-0
      bytes itself), ``usbinit: peer read OK`` and ``usbinit: registry online``.
@@ -131,7 +131,7 @@ def main() -> int:
     env.setdefault("RTOS_KERNEL_RELEASE", "1")
     if broken:
         env["USB_NO_STORAGE"] = "1"
-    cmd = [str(root / "run"), "smp=2", "user=usb"]
+    cmd = [str(root / "run-bird"), "smp=2", "user=usb"]
     print("qemu-usb-vfs:", " ".join(cmd), "break" if broken else "", flush=True)
     proc = subprocess.Popen(
         cmd,

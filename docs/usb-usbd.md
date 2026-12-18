@@ -33,7 +33,8 @@ module inside `usbd`. It is not a separate `usb-storage` process.
 
 ## Grant, map and bind
 
-`usbinit` grants `Device::Usb0` to a held `usbd` and resumes it. `usbd` then:
+`./run-bird smp=2 user=usb` boots `/sbin/usbinit`. `usbinit` grants
+`Device::Usb0` to a held `usbd` and resumes it. `usbd` then:
 
 1. Creates and maps the DMA pool.
 2. Calls `UsbHost::bind(pool)`. The kernel returns the backend.
@@ -127,4 +128,5 @@ just test-usb-vfs        # /bird/dev/sda, blkread, sysfs, no-storage break-check
 just test-usb-bot        # one virt BOT run
 just test-zero2w-usb-bot # Zero DWC2 BOT with registry and peer
 cargo test -p tempori-usb
+USB_XHCI=1 ./run-bird smp=2 user=usb
 ```

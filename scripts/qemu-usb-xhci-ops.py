@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guest probe: ``USB_XHCI=1 ./run smp=2 user=usb`` → xHCI caps + run banners.
+"""Guest probe: ``USB_XHCI=1 ./run-bird smp=2 user=usb`` → xHCI caps + run banners.
 
 Expects serial lines from usbd after usbinit grants Device::Usb0:
   - ``usbd: xhci caps``
@@ -43,7 +43,7 @@ def main() -> int:
     env["USB_XHCI"] = "1"
     env.setdefault("RTOS_KERNEL_RELEASE", "1")
 
-    cmd = [str(root / "run"), "smp=2", "user=usb"]
+    cmd = [str(root / "run-bird"), "smp=2", "user=usb"]
     print("qemu-usb-xhci-ops:", " ".join(cmd), "USB_XHCI=1", flush=True)
 
     proc = subprocess.Popen(

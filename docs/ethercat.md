@@ -154,7 +154,7 @@ sdo_upload / sdo_download support <=1024 bytes including segmented CoE
 errors may follow partial writes. No concurrent mailbox during cyclic mode.
 
 Reproduce: cargo test --offline --release -p tempori --lib ec_sim
-and ./run --pi4-ramfs smp=4 user=devfs drivers=header. The simulator feeds
+and ./run-bird --pi4-ramfs smp=4 user=devfs drivers=header. The simulator feeds
 GENET frame buffers to the daemon code with a synthetic clock. It exercises
 50000 LRW and 50000 split cycles with 16 devices, not physical jitter or
 real DMA. Verify the release gates above on a mixed physical chain before OP.
@@ -184,7 +184,7 @@ latches and reports both controller fault and attempted transport shutdown.
 The step limiter is not a trajectory planner. There is no physical safety claim.
 
 `motor-demo` is offline, has no bus access and accepts no live enable command.
-In the Pi devfs RAMFS or with TEMPORI_MOTOR_SIM=1 ./run smp=3 user=bsh:
+In the Pi devfs RAMFS or with TEMPORI_MOTOR_SIM=1 ./run-bird smp=3 user=bsh:
 
     motor-demo status 0x1237
     motor-demo sim 772832 772712

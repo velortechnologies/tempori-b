@@ -3,7 +3,7 @@ from importlib import import_module
 
 capture = import_module("smp-pair").capture
 for cpu in (3, 8):
-    out = capture(["./run", f"smp={cpu}", "user=bird"], b"] 0: ready")
+    out = capture(["./run-bird", f"smp={cpu}", "user=bird"], b"] 0: ready")
     for marker in ("Pid: 0\nCPU: 1\nState: running", "Pid: 5\nCPU: 2\nState:",
                    "bird: 32 generations OK", "proc: lifecycle OK"):
         if marker not in out:

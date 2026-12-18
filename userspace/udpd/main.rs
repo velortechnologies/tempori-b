@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+use tempori::bpoll::*;
 use tempori::{
     exit,
     process::now,
@@ -30,8 +31,16 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         assert!(matches!(socket.bind_more(18026), Err(2)));
         let mut old = socket.bind_more(0).unwrap();
         assert_eq!(old.local_port(), 49152);
+        let stale = old.fd().unwrap();
         old.close().unwrap();
         let second = old.bind_more(49152).unwrap();
+        let check = Bpoll::new().unwrap();
+        check.register(stale, Token(0), READABLE).unwrap();
+        let mut events = [Event::default()];
+        assert_eq!(check.wait(&mut events, 0), Ok(1));
+        assert_eq!(events[0].flags, HANGUP | ERROR);
+        stale.close().unwrap();
+        check.close().unwrap();
         assert_eq!(old.close(), Err(8));
         assert_eq!(old.try_recv_from(&mut [0; 1]), Err(8));
         assert_eq!(old.bind_addr([0; 4]), Err(8));
@@ -42,6 +51,17 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
     } else {
         None
     };
+    #[cfg(tcp_test)]
+    let demo = if mode == 3 {
+        Some(tcp_test::Demo::new(socket.tcp()))
+    } else {
+        None
+    };
+    // A replacement client must be able to claim the dead client's port.
+    if mode == 5 {
+        let abandoned = socket.tcp().bind(([0; 4], 18802)).unwrap();
+        abandoned.listen().unwrap();
+    }
     let mut image = None;
     let mut buf = [0; MAX];
     if mode == 3 || mode == 5 {
@@ -62,12 +82,33 @@ pub unsafe extern "C" fn _start(args: *const u64) -> ! {
         }
         write(b"udpd: SDK timeout + TX OK\n");
     }
+    let poll = Bpoll::new().unwrap();
+    poll.register(socket.fd().unwrap(), Token(0), READABLE)
+        .unwrap();
+    if let Some(other) = &extra {
+        poll.register(other.fd().unwrap(), Token(1), READABLE)
+            .unwrap();
+    }
+    #[cfg(tcp_test)]
+    if let Some(mut demo) = demo {
+        demo.run();
+    }
+    let mut batch = [Event::default(); 2];
+    let mut left = 0;
     loop {
-        let active = match &mut extra {
-            Some(other) if UdpSocket::poll(&[&socket, other], u64::MAX).unwrap() == 1 => other,
-            _ => &mut socket,
+        if left == 0 {
+            left = poll.wait(&mut batch, u64::MAX).unwrap()
+        }
+        left -= 1;
+        if batch[left].flags != READABLE {
+            exit(151)
+        }
+        let active = if batch[left].token == Token(1) {
+            extra.as_mut().unwrap()
+        } else {
+            &mut socket
         };
-        let (n, from) = active.recv_from(&mut buf, u64::MAX).unwrap();
+        let (n, from) = active.try_recv_from(&mut buf).unwrap();
         if matches!(from.1, 7 | 7007 | 7026 | 17026 | 18026) {
             continue;
         }
@@ -120,3 +161,6 @@ fn sample(image: Option<*mut u8>, buf: &mut [u8]) -> usize {
     let _ = writeln!(w, "unavailable");
     w.1
 }
+
+#[cfg(tcp_test)]
+mod tcp_test;

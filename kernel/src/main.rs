@@ -53,7 +53,7 @@ use kernel::{
     set_kernel_boot_mode,
 };
 
-/// Figlet `-f speed` "Nucleus paratus" from the forge scroll (`rtos/meetings/params` — Tabularium path; project **Temporis**), baked in at compile time.
+/// Figlet `-f speed` "Nucleus paratus", baked in at compile time.
 const NUCLEUS_PARATUS_ASCII: &str = include_str!("../res/nucleus_banner.txt");
 
 /// EL1 IRQ stack frame built in `vectors.s` (`sub sp, #272`): GPRs `x0..=x30`, `ELR_EL1`, `SPSR_EL1`, then SP_EL0.

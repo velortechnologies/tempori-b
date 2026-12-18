@@ -1,4 +1,4 @@
-//! `mode=test-hard-realtime*` harness — `rtos/meetings/rt-1-metrics-and-claims` (histogram bins, raw counter).
+//! `mode=test-hard-realtime*` harness (histogram bins, raw counter).
 
 use crate::native::{ipc_user_recv, ipc_user_send};
 use core::ptr::addr_of_mut;

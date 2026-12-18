@@ -24,7 +24,7 @@ pub fn freq() -> u64 {
 }
 
 /// Convert a nanosecond interval to counter ticks at `freq_hz` (≥ 1). Used for deadline compare
-/// programming and raw lateness (see `rtos/meetings/rt-1-metrics-and-claims`).
+/// programming and raw lateness.
 #[inline]
 pub fn ns_interval_to_counter_ticks(delta_ns: u64, freq_hz: u64) -> u64 {
     if delta_ns == 0 {

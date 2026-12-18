@@ -1,8 +1,8 @@
 # Bare CPU v1 · QEMU virt SMP
 
-    ./run smp=2 bare=1
-    ./run smp=2 bare=1 barejob=1:/sbin/barecheck barewait
-    ./run smp=8 isolated=2 dedicated=3 bare=6-7 barejob=7:/sbin/barecheck barewait user=dynamic
+    ./run-bird smp=2 bare=1
+    ./run-bird smp=2 bare=1 barejob=1:/sbin/barecheck barewait
+    ./run-bird smp=8 isolated=2 dedicated=3 bare=6-7 barejob=7:/sbin/barecheck barewait user=dynamic
 
 bare= accepts secondary CPU numbers and ranges. CPU0 stays housekeeping.
 Without a payload the CPU parks. At most one barejob=CPU:/absolute/path
@@ -30,7 +30,7 @@ containment and mixed topology tests; not a physical board benchmark.
 
 ## Boot link v1 (supersedes the no-SHM limitation above)
 
-    ./run smp=4 bare=3 barejob=3:/sbin/bareio user=bsh
+    ./run-bird smp=4 bare=3 barejob=3:/sbin/bareio user=bsh
     cd /bird/sys/bare/3
     cat name version state channels heartbeat
     python3 scripts/bare-link-smoke.py  # run on the development host
@@ -60,7 +60,7 @@ real-time latency guarantee. Never use demo values to authorize motion.
 
 ## Lifecycle v1 (QEMU virt / bsh)
 
-    ./run smp=4 bare=2-3 barejob=2:/sbin/bareio barelock=2 user=bsh
+    ./run-bird smp=4 bare=2-3 barejob=2:/sbin/bareio barelock=2 user=bsh
     barectl status 2
     barectl load 3 /sbin/bareio
     barectl start 3

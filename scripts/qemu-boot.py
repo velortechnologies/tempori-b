@@ -81,7 +81,7 @@ def main() -> int:
     users = [w for w in words if w.startswith("user=")]
     if any(w in ("user=dynamic", "user=aspace", "user=bird", "user=proc", "user=caps", "user=heap", "user=heap-fault", "user=load", "user=contract", "user=cycle", "user=donate", "user=pi", "user=pi-fault", "user=quad", "user=gone") for w in users):
         if cpus < 3 or len(users) != 1 or any(w.startswith("mode=") for w in words):
-            raise SystemExit("use ./run smp=3..8 user=pi or user=pi-fault without mode=")
+            raise SystemExit("use ./run-bird smp=3..8 user=pi or user=pi-fault without mode=")
     jobs = [w for w in words if w.startswith("job=")]
     if jobs or "user=preempt" in users or "user=local" in users:
         if count == "probe" or cpus < 2 or (jobs and users) or len(users)>1 or any(w.startswith("mode=") for w in words):

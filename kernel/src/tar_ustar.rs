@@ -1,4 +1,4 @@
-//! Read-only **POSIX ustar** linear scan: no heap, reject GNU/PAX extended headers (`rtos/meetings/usermode-1`).
+//! Read-only **POSIX ustar** linear scan: no heap, reject GNU/PAX extended headers.
 
 const BLOCK: usize = 512;
 const TMAGIC: &[u8] = b"ustar\0";

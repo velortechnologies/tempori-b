@@ -1,7 +1,7 @@
 """QEMU ``virt`` + bare ELF ``-kernel``: ``-initrd`` does not add ``linux,initrd-*`` to ``/chosen``.
 
-Use ``dumpdtb`` + ``fdtput`` + ``-device loader`` so the guest sees the Linux initrd DT contract
-(``rtos/meetings/usermode-1``). Shared by ``qemu-boot.py`` and ``qemu-smoke.py``.
+Use ``dumpdtb`` + ``fdtput`` + ``-device loader`` so the guest sees the Linux initrd DT contract.
+Shared by ``qemu-boot.py`` and ``qemu-smoke.py``.
 """
 
 from __future__ import annotations

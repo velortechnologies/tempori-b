@@ -7,7 +7,7 @@ The Emperor’s tithe here is **one translation regime, explicit regions, no all
 - **Identity map:** `VA == PA` for all kernel-visible addresses used at boot (see region table below).
 - **4 KiB granule**, EL1 stage 1 only; **`TTBR0_EL1`** holds the **L1** table (39-bit `T0SZ=25` starts lookup at level 1 per ARM DDI0487 Table D4-12).
 - **`TCR_EL1.EPD1=1`:** `TTBR1_EL1` is explicitly disabled so upper VAs fault instead of walking an empty TTBR1 (named constant in `kernel/src/hal/qemu_virt/mmu.rs`).
-- **Caches + MMU:** `SCTLR_EL1.M|C|I` enabled after table programming, `dsb sy` / `isb` bracketing the `SCTLR_EL1` write (Ferrum / `rtos/meetings/mmu-a`).
+- **Caches + MMU:** `SCTLR_EL1.M|C|I` enabled after table programming, `dsb sy` / `isb` bracketing the `SCTLR_EL1` write.
 - **Permissions:** `.text.boot` + `.text` **RX** (PXN=0), `.rodata` **RO+PXN**, `.data`/`.bss`/stacks/pool **RW+PXN**; DTB low RAM **RO+PXN**; PL011 + GIC **Device-nGnRnE**.
 - **Static page-table pool** in `.bss.mmu_early` (see arithmetic in `kernel/src/hal/qemu_virt/mmu.rs`); **no runtime allocation**.
 - **Local TLB maintenance** (`tlbi vmalle1` + barriers) before first fetch under `M=1`.

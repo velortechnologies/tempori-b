@@ -54,7 +54,7 @@ unsafe extern "C" {
 /// Early boot + stage-1B aspace table pages. First [`KERNEL_PTE_EARLY_PAGES`] pages are the audited `mmu-a` layout; the rest
 /// are allocated by [`alloc_pt_page`] for up to [`MAX_ASPACES`] logical address spaces (see `docs/stage-1b-aspace.md`).
 pub const KERNEL_PTE_EARLY_PAGES: usize = 6;
-/// Invariant: named pool for stage-1B (meeting `rtos/meetings/mmu-b` / Ferrum).
+/// Invariant: named pool for stage-1B (meeting Ferrum).
 pub const STAGE1B_EXTRA_PT_PAGES: usize = 64;
 const PTE_POOL_PAGE_COUNT: usize = KERNEL_PTE_EARLY_PAGES + STAGE1B_EXTRA_PT_PAGES;
 

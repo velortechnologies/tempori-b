@@ -1,4 +1,4 @@
-//! Minimal read-only AArch64 ELF64 checks for usermode stage 1 (`rtos/meetings/usermode-1`).
+//! Minimal read-only AArch64 ELF64 checks for usermode stage 1.
 
 const ELFMAG: [u8; 4] = *b"\x7FELF";
 const ELFCLASS64: u8 = 2;

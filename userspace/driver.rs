@@ -150,7 +150,7 @@ pub struct UsbHost {
 impl UsbHost {
     /// Pin a private SHM pool (`USB_POOL_PAGES`) for rings and device contexts.
     pub fn bind(pool: Handle) -> Result<Self, u64> {
-        let b = invoke(132, pool.token(), 0, 0)?;
+        let b = invoke(super::sysno::USB_BIND, pool.token(), 0, 0)?;
         let backend = match b {
             1 => UsbBackend::XhciPci,
             2 => UsbBackend::Dwc2,
@@ -162,10 +162,10 @@ impl UsbHost {
         self.backend
     }
     pub fn window_count(&self) -> Result<u64, u64> {
-        invoke(133, 0, 0, 0)
+        invoke(super::sysno::USB_COUNT, 0, 0, 0)
     }
     pub fn window(&self, index: u64) -> Result<UsbWindow, u64> {
-        let w = invoke(134, index, 0, 0)?;
+        let w = invoke(super::sysno::USB_INFO, index, 0, 0)?;
         Ok(UsbWindow {
             index,
             size: w as u32,
@@ -180,7 +180,7 @@ impl UsbHost {
     /// release.
     pub fn map(&self, window: u64) -> Result<Regs, u64> {
         let size = self.window(window)?.size as usize;
-        let va = invoke(135, window, 0, 0)?;
+        let va = invoke(super::sysno::USB_MAP, window, 0, 0)?;
         Ok(Regs {
             base: va as *mut u32,
             len: size,
@@ -188,21 +188,21 @@ impl UsbHost {
     }
     /// Bus address, as the controller sees it, for a page-aligned span inside the pinned pool.
     pub fn bus_addr(&self, offset: usize, len: usize) -> Result<u64, u64> {
-        invoke(137, offset as u64, len as u64, 0)
+        invoke(super::sysno::USB_BUS, offset as u64, len as u64, 0)
     }
     /// Blocks until the controller IRQ fires or the absolute `deadline_ns` passes.
     ///
     /// Returns the event sequence to pass to [`Self::ack()`]. `Err(6)` means the deadline passed.
     pub fn wait(&self, deadline_ns: u64) -> Result<u64, u64> {
-        invoke(138, deadline_ns, 0, 0)
+        invoke(super::sysno::USB_WAIT, deadline_ns, 0, 0)
     }
 
     /// Re-arms the controller line for `event`. Clear the device interrupt source first.
     pub fn ack(&self, event: u64) -> Result<(), u64> {
-        invoke(140, event, 0, 0).map(|_| ())
+        invoke(super::sysno::USB_ACK, event, 0, 0).map(|_| ())
     }
     /// Soft quiesce + unpin. Hardware HC halt needs a live MMIO window.
     pub fn reset(self) -> Result<(), u64> {
-        invoke(139, 0, 0, 0).map(|_| ())
+        invoke(super::sysno::USB_RESET, 0, 0, 0).map(|_| ())
     }
 }

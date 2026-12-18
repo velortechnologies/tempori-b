@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guest probe: ``USB_XHCI=1 ./run smp=2 user=usb`` → BOT READ(10) LBA0.
+"""Guest probe: ``USB_XHCI=1 ./run-bird smp=2 user=usb`` → BOT READ(10) LBA0.
 
 Expects serial lines from usbd after xHCI enum + MSC BOT:
   - ``usbd: xhci ports usb3=1..4 usb2=5..8`` (Supported Protocol capabilities of qemu-xhci)
@@ -54,7 +54,7 @@ def main() -> int:
     if hub:
         env["USB_HUB"] = "1"
 
-    cmd = [str(root / "run"), "smp=2", "user=usb"]
+    cmd = [str(root / "run-bird"), "smp=2", "user=usb"]
     hub_note = " USB_HUB=1" if hub else ""
     print("qemu-usb-bot:", " ".join(cmd), "USB_XHCI=1" + hub_note, flush=True)
 

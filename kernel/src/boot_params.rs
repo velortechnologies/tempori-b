@@ -16,9 +16,9 @@ pub enum BootMode {
     TestHardRealtime = 6,
     /// IPC handoff latency (100k on Pi, 2k on QEMU smoke).
     TestHardRealtimeIpc = 7,
-    /// RT-3: timer IRQ delivery + wake-to-thread (`rtos/meetings/rt-3-irq-latency`).
+    /// RT-3: timer IRQ delivery + wake-to-thread.
     TestIrqLatency = 8,
-    /// Stage-1B per-aspace `TTBR0` + user-window copy/fault (`rtos/meetings/mmu-b` / `docs/stage-1b-aspace.md`).
+    /// Stage-1B per-aspace `TTBR0` + user-window copy/fault (`docs/stage-1b-aspace.md`).
     TestMmuB = 9,
 }
 

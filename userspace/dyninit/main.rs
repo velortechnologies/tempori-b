@@ -1,5 +1,7 @@
 #![no_std]
 #![no_main]
+#[cfg(bpoll_bench)]
+mod pollbench;
 mod inspect;
 mod shared;
 mod threads;
@@ -27,6 +29,8 @@ fn plan(cpu: u8, priority: u8, policy: Policy) -> Launch {
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn _start() -> ! {
+    #[cfg(bpoll_bench)]
+    pollbench::run();
     let remote = match plan(2, 1, Policy::Fifo).spawn(CHILD, 1) {
         Ok(probe) => {
             join(probe, 1);

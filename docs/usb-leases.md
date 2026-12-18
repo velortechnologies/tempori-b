@@ -12,8 +12,9 @@ See also [drivers](drivers.md), [usb](usb.md), [network](network.md).
 tempori::driver::grant(pid, Device::Usb0)?;
 ```
 
-This needs the Driver SDK profile (`user=usb` sets it). A process holds at most
-one of UART1, FwCfg, Virtio0 and Usb0.
+The USB profile (`user=usb`) grants Usb0 before resume. The lease is
+exclusive: a process holds at most one of UART1, FwCfg, Virtio0 and Usb0.
+See `userspace/usbinit/main.rs`.
 
 ## Bind, pool and bus addresses
 
@@ -41,9 +42,10 @@ identity. On Zero the window is the GPU bus alias. Zero bind fails with
 
 ## Register mapping
 
-Op 135 maps the controller window into the lease owner as EL0 Device memory
+`USB_MAP` maps the controller window into the lease owner as EL0 Device memory
 (`Regs` in the SDK). `usbd` reads and writes registers directly. The old SVC
-register read and write are retired (op 136 returns error 8).
+register read and write are retired. Do not keep register pointers after
+the lease ends.
 
 ## Trust model
 
@@ -67,8 +69,8 @@ Code: `hal/qemu_virt/pci.rs`, `primary/dynamic/usb.rs`.
 
 ## IRQ
 
-- Op 138 `wait` sleeps until the controller IRQ or the deadline.
-- Op 140 `ack` clears the event and re-arms the line.
+- `USB_WAIT` sleeps until the controller IRQ or the absolute deadline.
+- `USB_ACK` re-arms the line. Service the controller before the ack.
 - **virt:** qemu-xhci asserts PCI INTx. The DTB `interrupt-map` gives the SPI
   (observed INTID 37). The line is level-sensitive. MSI and the GIC ITS are not used.
 - **Zero:** the DWC2 raises ARMCTRL GPU IRQ 9. The BCM2836 GPU interrupt
@@ -86,15 +88,16 @@ quarantine path keeps it. Boot prints `usb: hc halted` after a clean halt.
 | Op | Role |
 |---|---|
 | 100 | `grant(pid, Usb0=4)` |
-| 132 | `bind(pool_token)` returns the backend id |
-| 133 | window count |
-| 134 | window info (size, kind, flags) |
-| 135 | map the controller window as EL0 Device memory |
-| 136 | retired, returns 8 |
-| 137 | `bus_addr(offset, len)` from `dma-ranges` |
-| 138 | wait for the IRQ (absolute ns) |
-| 139 | reset or unbind |
-| 140 | ack the IRQ |
+| 0x2600 | bind pool and return backend id |
+| 0x2601 | window count |
+| 0x2602 | window info |
+| 0x2603 | map controller window |
+| 0x2605 | bus address |
+| 0x2606 | wait for event |
+| 0x2607 | reset and unbind |
+| 0x2608 | acknowledge event |
+
+See [syscall map](syscalls.md). 0x2604 is reserved.
 
 Errors follow the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
 8 denied, 12 no frames.
@@ -106,5 +109,11 @@ Errors follow the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
 - Unplug handling is not implemented.
 - Zero BOT behind a hub is out of scope.
 - `just test` never uses `Usb0`.
+
+## Coverage
+
+Run `just test-usb-guest` for emulated xHCI (direct and two hub ports),
+DWC2 sector reads and the `/bird/dev/sda` peer read ([usb-vfs](usb-vfs.md)).
+[Zero 2 W](zero2w.md) board support is **BROKEN**.
 
 Related: [`usb-usbd.md`](usb-usbd.md), [`zero2w-el0.md`](zero2w-el0.md).

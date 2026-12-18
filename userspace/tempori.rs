@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 //! Local EL0 prototype. No dependency on a published SDK.
+#[path = "../abi/syscalls.rs"]
+mod sysno;
 use core::arch::asm;
 fn call(op: u64, mut x0: u64, x1: u64, x2: u64, x3: u64, x4: u64) -> i64 {
     unsafe {
@@ -25,6 +27,8 @@ pub fn read_byte() -> u8 {
 }
 #[path = "vfs.rs"]
 pub mod vfs;
+#[path = "bpoll.rs"]
+pub mod bpoll;
 pub use vfs::{chdir, read_at, read_dir, spawn_wait};
 pub fn raw_dir(path: &[u8], index: u64, out: &mut [u8]) -> i64 {
     call(
@@ -391,6 +395,8 @@ pub mod link;
 #[path = "virtio.rs"]
 pub mod virtio;
 
+#[path = "tcp.rs"]
+pub mod tcp;
 #[path = "socket.rs"]
 pub mod socket;
 

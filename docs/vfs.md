@@ -25,7 +25,7 @@ is unchanged; this view does not enumerate dynamic tasks.
 
 Tests: python3 scripts/bsh-smoke.py [--single | --isolated]
 
-Run ./run smp=8 isolated=2 dedicated=3 user=bsh, then try:
+Run ./run-bird smp=8 isolated=2 dedicated=3 user=bsh, then try:
     ls /bird/sys
     cat /bird/sys/cpu/2
     cat /bird/sys/memory/free_pages

@@ -78,7 +78,7 @@ does not accept an EL0-supplied physical address, IOVA or arbitrary IRQ.
 
 `Device::Usb0` reuses the exclusive grant model. Bind pins a private DMA
 pool, programs qemu-xhci BAR0 through the PCI host bridge read from the DTB,
-and publishes the catalogue and bus addresses (`dma-ranges`). Op 135 maps the
+and publishes the catalogue and bus addresses (`dma-ranges`). `USB_MAP` maps the
 controller registers into the owner as EL0 Device memory. The controller IRQ
 (PCI INTx on `virt`, ARMCTRL GPU IRQ 9 on Zero) wakes `wait`. There is no IOMMU,
 so `Usb0` is a trusted-DMA lease. Release halts the controller.

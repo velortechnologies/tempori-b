@@ -1,4 +1,4 @@
-//! RT-3: timer IRQ latency harness (`mode=test-irq-latency`) — `rtos/meetings/rt-3-irq-latency`.
+//! RT-3: timer IRQ latency harness (`mode=test-irq-latency`).
 //! Samples live in BSS; UART runs only after the run completes.
 
 use core::arch::asm;

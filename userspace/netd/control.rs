@@ -5,12 +5,34 @@ impl Stack<'_> {
         let i = ((cmd >> 48) & 1) as usize;
         let bits = (cmd >> 40) as u8;
         let ip = (cmd as u32).to_be_bytes();
+        if op == 125 {
+            self.stats = Stats::default();
+            return Ok(0);
+        }
+        if op == 126 {
+            return Ok(self.next_stat());
+        }
+        let pool = self.tcp.as_mut().unwrap();
+        if op == 124 {
+            return pool.console_start(&self.t, self.job.as_ref().unwrap().active());
+        }
+        if op == 101
+            && let Some(id) = pool.console
+        {
+            let v = pool.status(id)?;
+            if v & 255 == 1 {
+                self.job.as_mut().unwrap().result(pool.result())
+            }
+            return Ok(v);
+        }
         if (101..=106).contains(&op) {
-            return self
-                .job
-                .as_mut()
-                .unwrap()
-                .call(cmd, &self.t, &self.c, &self.n);
+            return self.job.as_mut().unwrap().call(
+                cmd,
+                &self.t,
+                &self.c,
+                &self.n,
+                self.tcp.as_ref().unwrap(),
+            );
         }
         if op == 107 {
             if !self.t.static_ip[1]
@@ -24,25 +46,9 @@ impl Stack<'_> {
         }
         if op == 11 || op == 12 {
             let pid = recv(0, now() + 500_000_000)?;
-            if (101..=106).contains(&op) {
-                return self
-                    .job
-                    .as_mut()
-                    .unwrap()
-                    .call(cmd, &self.t, &self.c, &self.n);
-            }
-            if op == 107 {
-                if !self.t.static_ip[1]
-                    && let Some(d) = &self.dhcp
-                    && d.bound.is_some()
-                    && d.dns != ZERO
-                {
-                    return Ok(u32::from_be_bytes(d.dns) as u64);
-                }
-                return Ok(if cfg!(pi_lab) { 0 } else { 0x0a000203 });
-            }
             if op == 11 {
                 let slot = self.c.remove(pid)?;
+                self.tcp.as_mut().unwrap().remove(pid);
                 for n in &mut self.n {
                     if n.owner == slot && n.arp.pending().is_some() {
                         n.arp = neighbor::Neighbor::default();
@@ -158,5 +164,57 @@ impl Stack<'_> {
     }
     pub(super) fn control(&mut self, cmd: u64) -> u64 {
         self.rpc(cmd).unwrap_or_else(|e| 0u64.wrapping_sub(e))
+    }
+}
+
+pub(super) struct Stats {
+    row: usize,
+    at: usize,
+    len: usize,
+    buf: [u8; 128],
+}
+impl Default for Stats {
+    fn default() -> Self {
+        Self {
+            row: 0,
+            at: 0,
+            len: 0,
+            buf: [0; 128],
+        }
+    }
+}
+impl Stack<'_> {
+    fn next_stat(&mut self) -> u64 {
+        use core::{fmt::Write, net::Ipv4Addr};
+        let s = &mut self.stats;
+        while s.at >= s.len {
+            if s.row >= 265 {
+                return 0;
+            }
+            let mut out = tempori::net::Text(&mut s.buf, 0);
+            match s.row {
+                0..=7 => self.tcp.as_mut().unwrap().row(s.row, &mut out),
+                8 => self.job.as_mut().unwrap().row(&mut out),
+                k => {
+                    if let Some((pid, ip, port)) = self.c.datagram(k - 9) {
+                        let _ = write!(
+                            out,
+                            "udp {}:{} *:* BOUND {}\r\n",
+                            Ipv4Addr::from(ip),
+                            port,
+                            pid
+                        );
+                    }
+                }
+            }
+            s.len = out.1;
+            s.row += 1;
+            s.at = 0
+        }
+        let n = (s.len - s.at).min(7);
+        let mut bytes = [0; 8];
+        bytes[..n].copy_from_slice(&s.buf[s.at..s.at + n]);
+        s.at += n;
+        u64::from_le_bytes(bytes)
     }
 }

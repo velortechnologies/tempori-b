@@ -1,7 +1,7 @@
 //! QEMU `virt` (`-M virt,gic-version=3`): GICv3 distributor + redistributors, PL011 @ `0x0900_0000`.
 //!
 //! MMU identity-map region sizes / RAM anchor live here with MMIO bases — single source of truth
-//! (`rtos/meetings/mmu-a` / Ferrum: no duplicate constants across the crate).
+//! Avoid duplicating constants across the crate.
 
 pub const PL011_BASE: u64 = 0x0900_0000;
 pub const GICD_BASE: u64 = 0x0800_0000;

@@ -66,6 +66,28 @@ impl<'a> Job<'a> {
         self.kind = 0;
         self.pending = 0;
     }
+    pub fn active(&self) -> u16 {
+        if self.kind == TCP { self.src } else { 0 }
+    }
+    pub fn row(&mut self, out: &mut tempori::net::Text) {
+        use core::{fmt::Write, net::Ipv4Addr};
+        if self.kind == TCP {
+            let _ = write!(
+                out,
+                "tcp {}:{} {}:{} {} 0\r\n",
+                Ipv4Addr::from(self.local),
+                self.src,
+                Ipv4Addr::from(self.remote),
+                self.port,
+                self.tcp.socket().state()
+            );
+        }
+    }
+    pub fn result(&mut self, data: &[u8]) {
+        self.used = data.len();
+        self.reply[..self.used].copy_from_slice(data);
+        self.status = 1
+    }
     pub fn reserved(&self) -> u16 {
         if matches!(self.kind, DNS | UDP) {
             self.src
@@ -86,6 +108,7 @@ impl<'a> Job<'a> {
         t: &Table,
         c: &clients::Clients,
         links: &[Nic; 2],
+        pool: &tcp::Pool,
     ) -> Result<u64, u64> {
         let op = (cmd >> 56) as u8;
         if op == 101 {
@@ -132,7 +155,7 @@ impl<'a> Job<'a> {
         self.token = ts.rotate_left(17) ^ ts.wrapping_mul(0x9e3779b97f4a7c15);
         self.src = (0..257u16)
             .map(|k| 49152 + (((self.token >> 24) as u16).wrapping_add(k) & 16383))
-            .find(|&p| (0..4).all(|k| !c.owns(k, p)))
+            .find(|&p| !pool.used(p) && (0..4).all(|k| !c.owns(k, p)))
             .ok_or(2u64)?;
         self.used = 0;
         self.pending = 0;

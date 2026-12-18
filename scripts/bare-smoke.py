@@ -10,7 +10,7 @@ for args, expected in [
     ("smp=8 isolated=2 dedicated=3 bare=6-7 barejob=7:/sbin/barecheck barewait user=dynamic",
      {6: "parked", 7: "exit=0"}),
 ]:
-    out = capture(["./run", *args.split()], b"] 0: ready")
+    out = capture(["./run-bird", *args.split()], b"] 0: ready")
     for cpu, result in expected.items():
         if result == "exit=0":
             result += " timer=off timer_irqs=0 SGI=0"

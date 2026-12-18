@@ -2,7 +2,7 @@
 """Serial capture smoke for **real** Raspberry Pi 5 (meeting gate: banner on wire).
 
 Does **not** flash the SD card. The USB UART is on the **management host** in the forge lab
-(``ssh root@10.90.1.120``, ``/dev/ttyUSB0``). Run from your dev machine with **``PI5_HOST``** so the
+(``ssh user@board-host.example``, ``/dev/ttyUSB0``). Run from your dev machine with **``PI5_HOST``** so the
 script reads serial **over SSH**; or run the script **on** that host with ``PI5_HOST`` unset (local
 ``termios`` path).
 
@@ -16,7 +16,7 @@ For **build + flash + serial**, use ``scripts/pi5-full-rite.py`` (destructive on
 
 Env:
 
-- ``PI5_HOST`` — if set (e.g. ``root@10.90.1.120``), capture runs on that host via ``ssh`` (recommended from laptops).
+- ``PI5_HOST`` — if set (e.g. ``user@board-host.example``), capture runs on that host via ``ssh`` (recommended from laptops).
 - ``PI5_SERIAL`` — device path **on the machine that opens it** (default ``/dev/ttyUSB0``): remote path when using ``PI5_HOST``, local path otherwise.
 - ``PI5_SMOKE_TIMEOUT`` — wall-clock seconds to read (default ``20``).
 - ``PI5_SSH_OPTS`` — extra ``ssh`` CLI args (space-separated string, optional).
@@ -32,7 +32,7 @@ Env:
   with ``PI5_CMDLINE_MODE=…`` via ``pi5-full-rite``).
 - ``PI5_EXPECT_TEST_IRQ_LATENCY`` — if ``1``, require ``irq-latency: VERDICT=COMPLETE`` (flash with
   ``PI5_CMDLINE_MODE=test-irq-latency``).
-- ``PI5_EXPECT_USERMODE1`` — if ``1``, require usermode-1 initrd marker (DT ``linux,initrd-*`` + tar ``/sbin/init``; see ``rtos/meetings/usermode-1``).
+- ``PI5_EXPECT_USERMODE1`` — if ``1``, require usermode-1 initrd marker (DT ``linux,initrd-*`` + tar ``/sbin/init``).
 - ``PI5_REQUIRE_EARLY_WIRE`` — if ``1``, require legacy asm ``012!34`` after relocate (off by default; kernel no longer prints it).
 - ``PI5_SKIP_EARLY_WIRE`` — if ``1``, never require early-wire (default); kept for older scripts.
 - ``PI5_DUAL_BAUD`` — if ``1``, capture at **115200 and 9600** (Ferrum UART-clock gate). Default **on**
@@ -89,7 +89,7 @@ def main() -> int:
                 print(msg, file=sys.stderr)
                 return 1
             print(
-                f"{msg} (set PI5_HOST=root@10.90.1.120 for lab management host, "
+                f"{msg} (set PI5_HOST=user@board-host.example for lab management host, "
                 "or STRICT_PI5=1 to fail locally)",
                 file=sys.stderr,
             )
@@ -174,15 +174,6 @@ def main() -> int:
     else:
         tail = "boot banner + EL1 + Board: rpi5"
     print(f"pi5-smoke: ok ({mode}; {tail})")
-    meeting = (
-        "rtos/meetings/rt-3a-latency"
-        if expect_irq_latency
-        else "rtos/meetings/pi-2"
-    )
-    print(
-        f"pi5-smoke: if this was real-wire proof, paste capture into Tabularium {meeting}",
-        file=sys.stderr,
-    )
     return 0
 
 

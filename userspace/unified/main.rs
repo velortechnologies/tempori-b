@@ -98,6 +98,16 @@ impl Services {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
+    #[cfg(fd_test)]
+    {
+        use tempori::bpoll::{Fd,Bpoll};
+        let file=Fd::open(b"/etc/hostname").unwrap();
+        assert_eq!(file.read_at(0),Ok(Some(b't')));
+        let dir=Fd::open(b"/etc").unwrap();
+        assert_eq!(dir.entry(0,&mut [0;32]),Ok(8));
+        let _poll=Bpoll::new().unwrap();
+        Fd::event(1).unwrap().close().unwrap();
+    }
     let sys = inspect::system().unwrap();
     let cpu = (1..sys.cpus)
         .rev()
@@ -122,7 +132,7 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         let result = match cmd {
-            92 | 93 | 100..=123 | 144..=159 | 180..=254 => bridge.call(s.p[2], cmd),
+            92 | 93 | 100..=126 | 144..=159 | 180..=254 => bridge.call(s.p[2], cmd),
             1 => s.manage(10).and_then(|_| s.manage(11)).err().unwrap_or(0),
             2..=7 => s.manage(cmd).err().unwrap_or(0),
             40 => 0,

@@ -1,5 +1,9 @@
 # Zero 2 W · smallest EL0 + initrd path
 
+**BROKEN / incomplete board support.** The raspi3ap DWC2 smoke test is an
+emulation fixture. Generic bpoll IRQ descriptors are unavailable on this
+target. Board validation and IRQ integration are outstanding.
+
 Goal: run a tiny EL0 `_start` on `RTOS_BOARD=rpi-zero2w` under QEMU
 `raspi3ap` that prints `zero-el0: hello` on UART. This is the gate before
 `user=usb` / `Usb0` / DWC2 guest BOT on Zero.

@@ -2,7 +2,7 @@
 
 Build with RTOS_BOARD=odroid-n2 and a separate CARGO_TARGET_DIR; release kernel,
 aarch64-unknown-none-softfloat. Convert ELF to raw Image with aarch64-linux-gnu-objcopy -O binary.
-This is a fixed-address experiment, not a general boot image. On cmod3 the running
+This is a fixed-address experiment, not a general boot image. On ODROID N2+ the running
 Linux 7.0.14-48-tempori-rt1 kexec_file_load chose 0x01a80000, not 0x80000.
 Always verify the loaded physical entry against ELF _start before executing.
 Do not install this over Linux. No ramdisk support on this board yet.
@@ -13,7 +13,7 @@ The cortex-a72 banner is the compiler target, not a CPU identification.
 Observed A/B/T=175724ms then A/B/T=176725ms. Subsequent capture silent.
 Sustained scheduler operation and timer IRQ delivery are NOT verified.
 
-## TODO: cmod3 physical SMP bring-up
+## TODO: ODROID N2+ physical SMP bring-up
 
 - [ ] First reproduce the silent UART after two A/B/T cycles on one CPU.
   Capture UART before kexec, verify Image placement, recovery and Linux return.
@@ -28,7 +28,7 @@ Sustained scheduler operation and timer IRQ delivery are NOT verified.
 - [ ] Exercise scheduling and TaskId IPC. Port initrd and EL0 mappings before
   the two-process pi demo. Measure jitter under load and save serial traces.
 
-## cmod3 physical SMP diagnostic, 2026-12-16 (not qualified)
+## ODROID N2+ physical SMP diagnostic, 2026-12-16 (not qualified)
 
 Base ddb1eee. Build odroid-n2 with --features smp, mode=test-scheduler only.
 Re-check physical placement on every boot: these three kexec_file_load runs
@@ -43,10 +43,8 @@ No worker acknowledgement. No further CPU0 serial progress, even the
 Do not infer secondary execution from firmware success.
 Next: independent UART byte at secondary entry before stack/EL transition;
 park secondary before GIC init, check primary progress, then enable in stages.
-Jetson /root/tx-arm/bird16{a,b,c}.log. Last raw image SHA256
-9a1f1dbe2d729b1bd008b6f814c54e1efb06486dbf6c875f563ed2d173eb8c04.
 
-## cmod3 six-core bring-up (2026-12-16)
+## ODROID N2+ six-core bring-up (2026-12-16)
 
 The deferred bring-up also went silent BEFORE CPU_ON (bird16d, 11 samples,
 T=178514ms). Do not attribute loss of serial progress to CPU1 alone.
@@ -57,8 +55,6 @@ worker with checked MPIDR and local IRQ progress. The worker sleeps 10 ms.
 Only the boot PE reports aggregate counts; a silent console cannot tell
 whether secondary workers stopped.
 
-Jetson /root/tx-arm/bird16e.log, raw Image SHA256
-9aa2009cf5415b63fe4bf74fde16b14667771cf9e469ce0f77e3e30f05ccd13b.
 All five secondary jobs reported phase 4. 99 consecutive samples over
 98.002 s, every counter increased. Last: T=178206ms, IRQ counters
 36066 39244 39236 39224 39216 39204. UART then silent for 26 s before
@@ -76,7 +72,7 @@ A time-only warm kexec reached ready at 20158.695711 s but emitted no
 A/B/T. Also remove an undeclared x0 write in CNTP rearm. The subsequent
 run used a fresh power cycle; the warm-start issue is not isolated.
 
-Jetson /root/tx-arm/bird16-time.log (second Temporis boot), 24 MHz,
+24 MHz,
 mode=test-scheduler, SMP, physical entry 0x01680000, Image SHA256
 64cafa67ed4f6f82352b3ff71d86e6249b175a2d1bedf4bff5e34d51d668a537.
 158 consecutive T samples, 52174..209178 ms, including 178177 -> 179177.

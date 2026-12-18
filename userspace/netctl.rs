@@ -45,7 +45,7 @@ impl Bridge {
                 self.n += 1;
                 return 0;
             }
-            103..=106 if self.n % 2 == 0 => {
+            103..=106 | 124 if self.n % 2 == 0 => {
                 let mut words = [0; 33];
                 let len = self.n / 2;
                 let m = len.div_ceil(8);
@@ -56,7 +56,7 @@ impl Bridge {
                 self.read = 0;
                 return request(pid, cmd << 56, &words[..=m]).unwrap_or(u64::MAX);
             }
-            101 | 107 => {
+            101 | 107 | 125 | 126 => {
                 let reply = request(pid, cmd << 56, &[]).unwrap_or(u64::MAX);
                 if cmd == 101 && reply == 0 {
                     tempori::dynamic::sleep_until(now() + 2_000_000);

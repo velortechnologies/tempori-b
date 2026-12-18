@@ -64,6 +64,27 @@ fn execute(cmd: &str, line: &str) -> Result<()> {
     let mut text = Text(&mut b, 0);
     let mut words = line.split_ascii_whitespace();
     let first = words.next().ok_or(3)?;
+    if cmd == "nc" && first == "-l" {
+        let port = words
+            .next()
+            .and_then(|w| w.parse::<u16>().ok())
+            .filter(|p| *p != 0)
+            .ok_or(3)?;
+        let data = words
+            .next()
+            .map(|w| &line.as_bytes()[w.as_ptr() as usize - line.as_ptr() as usize..])
+            .unwrap_or_default();
+        let mut out = [0; 1024];
+        let n = ask(124, Ipv4Addr::UNSPECIFIED, port, data, &mut out)?;
+        for b in &mut out[..n] {
+            if !(32..127).contains(b) {
+                *b = b'.'
+            }
+        }
+        write(&out[..n]);
+        write(b"\r\n");
+        return Ok(());
+    }
     let udp = cmd == "nc" && first == "-u";
     let host = if udp { words.next().ok_or(3)? } else { first };
     if cmd == "nslookup" {
@@ -140,7 +161,7 @@ pub fn run(cmd: &str, args: &[u8]) {
             11 => b"no DNS server\r\n",
             3 if cmd == "ping" => b"usage: ping HOST\r\n",
             3 if cmd == "nslookup" => b"usage: nslookup NAME [SERVER]\r\n",
-            3 => b"usage: nc [-u] HOST PORT [TEXT]\r\n",
+            3 => b"usage: nc [-u] HOST PORT [TEXT] | nc -l PORT [TEXT]\r\n",
             _ => b"network unavailable\r\n",
         });
     }

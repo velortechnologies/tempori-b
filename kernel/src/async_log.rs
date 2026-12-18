@@ -1,6 +1,6 @@
 //! Bounded async log ring: **no PL011**, **no DAIF games beyond this module**, **no IPC re-entry**.
 //! Producers (including `ipc` broker paths under IRQ mask) only push [`LogRecord`]s; the binary
-//! crate drains to UART from idle — see `rtos/meetings/rt-2-logging-off-hot-path` (Tabularium).
+//! crate drains to UART from idle.
 //! The Emperor’s tithe is measured in masked cycles, not in serial port martyrdom.
 //!
 //! **IRQ / DAIF invariant:** `try_push` / `pop_into` use a short DAIF mask window only. When invoked

@@ -7,7 +7,7 @@ Fast path: set ``PI5_SKIP_SERIAL=1`` (``just flash <mode>``) to stop after FAT k
 
 Requires:
 
-- ``PI5_HOST`` (e.g. ``root@10.90.1.120``)
+- ``PI5_HOST`` (e.g. ``user@board-host.example``)
 - **Flash acknowledgment** (one of): ``PI5_I_WILL_FLASH_SDA=1`` (flesh), or ``PI5_AUTOMATED_RITE=1``
   (machine spirit / CI in a **trusted** lab — same destructive scope). Omit when ``PI5_SKIP_FLASH=1``.
 
@@ -41,7 +41,7 @@ Env:
   ``kernel_2712.img`` and ``kernel8.img`` with sha256 checks (Ferrum: remove filename-arbitration doubt).
 - ``PI5_FORCE_KERNEL8=1`` — rewrite ``config.txt`` so firmware loads ``kernel=kernel8.img`` (bare-metal
   bring-up: Pi firmware treats ``kernel_2712.img`` differently from a raw ``kernel8.img`` even when both
-  files are identical — see ``rtos/meetings/pi-2``).
+  files are identical).
 - ``PI5_CMDLINE_MODE=<token>`` — while the boot FAT is mounted, merge ``mode=<token>`` into
   ``cmdline.txt`` (strip prior ``mode=`` words, preserve other tokens). Pi firmware passes this into
   FDT ``/chosen/bootargs`` (meeting ``ipc-pi5``). Example: ``PI5_CMDLINE_MODE=test-ipc``.
@@ -582,7 +582,7 @@ if [[ "$MIRROR_PI5" != "1" ]]; then
   done
 fi
 
-echo "pi5-full-rite[scroll-evidence]: paste with serial capture into Tabularium (pi-2 / ipc-pi5)"
+echo "pi5-full-rite[scroll-evidence]: keep raw captures local"
 echo "pi5-full-rite[scroll-evidence]: KERNEL_ON_FAT=$KNAME"
 echo "pi5-full-rite[scroll-evidence]: CONFIG_KERNEL_BASENAME=${KCFG:-none}"
 echo "pi5-full-rite[scroll-evidence]: MIRROR_STANDARD_KERNELS=$MIRROR_PI5"
@@ -759,19 +759,6 @@ set -euo pipefail
     else:
         ok_tail = "boot banner + EL1 + Board: rpi5"
     print(f"pi5-full-rite: ok ({phase}{ok_tail})")
-    meeting = (
-        "rtos/meetings/rt-1-metrics-and-claims"
-        if (expect_rt_smoke or expect_rt_ipc)
-        else (
-            "rtos/meetings/rt-3a-latency"
-            if expect_irq_latency
-            else ("rtos/meetings/ipc-pi5" if expect_ipc else "rtos/meetings/pi-2")
-        )
-    )
-    print(
-        f"pi5-full-rite: Ferrum — paste **raw serial** (+ scroll-evidence) into Tabularium {meeting}",
-        file=sys.stderr,
-    )
     return 0
 
 

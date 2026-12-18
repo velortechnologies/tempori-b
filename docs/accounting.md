@@ -56,7 +56,7 @@ plus 16 aligned thread rows = 259 KiB BSS. Per-row atomics and ordered clock
 reads have nonzero execution cost. No hard-RT overhead guarantee from QEMU.
 No jitter histograms, deadline accounting or automatic reset in this version.
 
-## Reproduction on ki-dev
+## Reproduction on development host
 
     cargo test --locked -p kernel --lib
     python3 scripts/dynamic-smoke.py 10

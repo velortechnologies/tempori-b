@@ -2,11 +2,9 @@
 
 This document records **how to reach the board** and how the **in-tree `RTOS_BOARD=rpi5`** build differs from the default QEMU `virt` target. It does **not** claim full Pi 5 parity with the GICv3 + redistributor path used on `virt`.
 
-## Lab access (forge)
+## Management host
 
-- **Management host:** `ssh root@10.90.1.120`
-- **Board serial:** `/dev/ttyUSB0`, **115200** 8N1 (default)
-- **SD card block device on the management host (when the card is attached to the host):** **`/dev/sda`** — **`/dev/sda1`** is the **FAT boot** partition (replace `kernel_2712.img` / `kernel8.img` per firmware); **`/dev/sda2`** is legacy Linux and may be wiped. (`/dev/sg0` may also exist for the same card; **mount and flash use `sda1`**, not `sg`.)
+Set `PI5_HOST` to your SSH destination. Verify the UART (115200 8N1) and the boot partition before use. The flash scripts expect a host-side `devboard` helper.
 
 ## Power / SD routing
 
@@ -44,29 +42,29 @@ For **`RTOS_BOARD=rpi5`** today:
 - **`gic::init`** programs **GIC-400** minimally for **PPI 30** (ARM arch timer): distributor + `GICC_*` PMR/BPR/CTLR, PPI unmasked, then EL1 **IRQ+FIQ** unmasked after init (`DAIFClr` path in `main.rs`). Immediately after init, **`gic::report_bringup_snapshot`** prints one line of **`GICD_*` / `GICC_*` / `CNTP_CTL_EL0`** readbacks on serial (`temporis stage0: gic:`) for lab diagnosis if timer IRQs stay at zero.
 - After **`arch_timer::rearm()`** in `main.rs`, **`arch_timer::uart_report_cntp_line`** prints **`temporis stage0: arch-timer-post-rearm`** with **`CNTP_CTL_EL0` / `CNTP_CVAL_EL0` / `CNTPCT_EL0`** (post-programming — complements the pre-rearm `CNTP_CTL` inside the GIC snapshot). Hard-realtime harnesses on Pi5 also emit **`temporis: rt-cntp phase=…`** at each measured phase start (idle, yield-storm, ipc-handoff).
 - **`irq_dispatch_rust`** ACK/EOIs via the `GICC_IAR` / `GICC_EOIR` path (Pi) or GICv3 split-EOI path (QEMU), then rearms the one-shot physical timer.
-- **Hard-realtime (`mode=test-hard-realtime*`)** tallies **real** arch-timer IRQ/FIQ handler entries (`real_timer_irq_fiq_count=` in each phase summary). On Pi 5, **zero** deliveries ⇒ **`VERDICT: NOT_AUTHORITATIVE_INTERRUPTS_DISABLED`** (no RT-1 PASS/FAIL against thresholds until interrupts are proven on serial — see `rtos/meetings/rt-1-a-gic-etc`).
+- **Hard-realtime (`mode=test-hard-realtime*`)** tallies **real** arch-timer IRQ/FIQ handler entries (`real_timer_irq_fiq_count=` in each phase summary). On Pi 5, **zero** deliveries ⇒ **`VERDICT: NOT_AUTHORITATIVE_INTERRUPTS_DISABLED`**.
 
 Some bring-up paths may still use **`svc #26, x8=2`** / **`CNTP_*_EL0`** polling where IRQs are intentionally not part of the story; do not confuse that with interrupt-driven hard-realtime evidence.
 
 ## Serial smoke (first proof on wire)
 
-The USB UART is on the **management host** (see [Lab access](#lab-access-forge)), not on every developer laptop. From your checkout, point the script at that host:
+The USB UART is on the **management host** (see [Management host](#management-host)), not on every developer laptop. From your checkout, point the script at that host:
 
 **`just test-pi5`** is **non-destructive** (serial only). **`just pi5-full-rite`** performs the **SD flash** rite.
 
 ```bash
-PI5_HOST=root@10.90.1.120 just test-pi5
+PI5_HOST=user@board-host.example just test-pi5
 ```
 
 Or:
 
 ```bash
-PI5_HOST=root@10.90.1.120 python3 scripts/pi5-smoke.py
+PI5_HOST=user@board-host.example python3 scripts/pi5-smoke.py
 ```
 
 The script runs **`stty`** + **`timeout`** + **`cat`** on the remote over **`ssh`** (BatchMode, 115200 8N1). **`PI5_SERIAL`** is the device path **on the remote** (default `/dev/ttyUSB0`).
 
-**Local mode** (no **`PI5_HOST`**): opens **`PI5_SERIAL`** on *this* machine with `termios` — use after **`ssh root@10.90.1.120`** if you prefer to run the script from a shell on the management host.
+**Local mode** (no **`PI5_HOST`**): opens **`PI5_SERIAL`** on *this* machine with `termios` — use after **`ssh user@board-host.example`** if you prefer to run the script from a shell on the management host.
 
 **Pass:** capture contains `temporis stage0: boot OK`, `CurrentEL=1`, and **`Board: rpi5`**.
 
@@ -79,7 +77,7 @@ Env: **`PI5_HOST`**, **`PI5_SERIAL`**, **`PI5_SMOKE_TIMEOUT`**, **`PI5_SSH_OPTS`
 From your dev machine (local **`llvm-objcopy`** / `OBJCOPY`, then **`scp`** to the host):
 
 ```bash
-export PI5_HOST=root@10.90.1.120
+export PI5_HOST=user@board-host.example
 export PI5_I_WILL_FLASH_SDA=1
 just pi5-full-rite
 ```
@@ -109,7 +107,7 @@ Serial gate for the IPC demo on real iron:
 Example (destructive flash ack required — see above):
 
 ```bash
-export PI5_HOST=root@10.90.1.120
+export PI5_HOST=user@board-host.example
 export PI5_I_WILL_FLASH_SDA=1
 export PI5_CMDLINE_MODE=test-ipc
 export PI5_EXPECT_TEST_IPC=1
@@ -117,11 +115,11 @@ export PI5_EXPECT_TEST_IPC=1
 just pi5-full-rite
 ```
 
-Paste **`pi5-full-rite[scroll-evidence]`** plus **raw serial** into Tabularium **`rtos/meetings/ipc-pi5`** for the Inquisition record.
+Store raw serial captures locally.
 
 ### `mode=test-irq-latency` (RT-3a)
 
-Use **`just flash test-irq-latency`** (sets **`PI5_CMDLINE_MODE`** + **`PI5_EXPECT_TEST_IRQ_LATENCY=1`**, long capture) or **`just pi5-irq-latency-evidence`** for three release runs that append serial to **`docs/pi5-irq-latency.md`** and emit **`artifacts/rt3a-tabularium-mirror.md`** (gitignored) for pasting into Tabularium. Meeting scroll: **`rtos/meetings/rt-3a-latency`**. See **`docs/pi5-irq-latency.md`**. For **QEMU-only** triple reference artifacts (not Pi), **`just collect-rt3a-qemu-reference`** → **`docs/rt3a-irq-latency-qemu-reference-runs.md`**. Pi 5 triple evidence (when the lab rite succeeds): **`docs/rt3a-pi5-irq-latency-evidence-runs.md`**.
+See [IRQ latency](pi5-irq-latency.md) for capture commands. All raw logs stay under `artifacts/`.
 
 ### UART-only probe (`pi5-probe`)
 
@@ -140,4 +138,4 @@ Serial output from **Linux** (e.g. Raspberry Pi OS using `kernel8.img`) shows th
 ## Acceptance (meeting gate)
 
 - **QEMU:** `just test` / `cargo test -p kernel` stay green with default board.
-- **Pi 5:** **`just test-pi5`** / `pi5-smoke.py` for serial-only; **`just pi5-full-rite`** for the **full flash rite** (**`PI5_I_WILL_FLASH_SDA=1`** or **`PI5_AUTOMATED_RITE=1`**). Forge meeting notes: **`rtos/meetings/pi-2`** (Tabularium).
+- **Pi 5:** **`just test-pi5`** / `pi5-smoke.py` for serial-only; **`just pi5-full-rite`** for the **full flash rite** (**`PI5_I_WILL_FLASH_SDA=1`** or **`PI5_AUTOMATED_RITE=1`**).

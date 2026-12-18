@@ -158,12 +158,14 @@ impl Slot {
             return Err(2);
         }
         let lane = self.find(0).ok_or(2u64)?;
+        lane.config(4).fetch_add(1, AcqRel);
         lane.bind(port)?;
         Ok(lane)
     }
 }
 #[cfg(not(test))]
 pub struct UdpSocket {
+    handle: u64,
     stack: Pid,
     tx: Slot,
     rx: Ring,
@@ -171,6 +173,23 @@ pub struct UdpSocket {
 }
 #[cfg(not(test))]
 impl UdpSocket {
+    pub fn tcp(&self) -> super::tcp::TcpClient {
+        super::tcp::TcpClient {
+            stack: self.stack,
+            h: self.handle,
+            lane: super::tcp::Lane(self.tx.0),
+        }
+    }
+    pub fn fd(&self) -> Result<super::bpoll::Fd, u64> {
+        if self.port == 0 {
+            return Err(8);
+        }
+        let index = (self.rx.0.0 as usize - self.tx.0 as usize - 4096) / 8192;
+        super::bpoll::Fd::udp(
+            self.handle,
+            (self.rx.config(4).load(Acquire) << 6) | index as u64,
+        )
+    }
     fn claim(stack: Pid, tx: &Slot, p: u16, deadline: u64) -> Result<Ring, u64> {
         if p != 0 && !allowed(p) {
             return Err(8);
@@ -199,6 +218,7 @@ impl UdpSocket {
         let tx = Slot(h.map(Access::ReadWrite)?);
         let rx = Self::claim(stack, &tx, port, deadline)?;
         Ok(Self {
+            handle: h.token(),
             stack,
             tx,
             port: rx.port(),
@@ -208,6 +228,7 @@ impl UdpSocket {
     pub fn bind_more(&mut self, port: u16) -> Result<Self, u64> {
         let rx = Self::claim(self.stack, &self.tx, port, u64::MAX)?;
         Ok(Self {
+            handle: self.handle,
             stack: self.stack,
             tx: Slot(self.tx.0),
             port: rx.port(),
@@ -315,6 +336,12 @@ pub struct Server {
 }
 #[cfg(not(test))]
 impl Server {
+    pub fn tcp_lane(&self) -> super::tcp::Lane {
+        super::tcp::Lane(self.tx.0)
+    }
+    pub fn alive(&self) -> bool {
+        super::caps::invoke(145, self.app, 0, 0).is_ok()
+    }
     pub fn close(self) -> Result<(), u64> {
         self.page.close()
     }
@@ -363,8 +390,12 @@ impl Server {
         let v = self.tx.state().load(Acquire);
         (v != 0).then_some(((v >> 32) as u32).to_be_bytes())
     }
+    fn notify(&self) {
+        let _ = super::caps::invoke(144, self.app, 0, 0);
+    }
     pub fn discard(&mut self) {
-        self.tx.state().store(0, Release)
+        self.tx.state().store(0, Release);
+        self.notify();
     }
     pub fn deliver(&mut self, dst: u16, src: Endpoint, data: &[u8]) -> Result<(), u64> {
         if !allowed(dst) {
@@ -372,12 +403,20 @@ impl Server {
         }
         self.tx.find(dst).ok_or(8u64)?.put(data, src)?;
         match send(self.app, 1) {
-            Ok(_) | Err(2) => Ok(()),
+            Ok(_) => Ok(()),
+            Err(2) => {
+                self.notify();
+                Ok(())
+            }
             Err(e) => Err(e),
         }
     }
     pub fn outgoing(&mut self, out: &mut [u8]) -> Result<(usize, Endpoint), u64> {
-        self.tx.take(out)
+        let result = self.tx.take(out);
+        if result != Err(2) {
+            self.notify()
+        }
+        result
     }
 }
 #[cfg(test)]

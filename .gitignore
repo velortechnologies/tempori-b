@@ -7,3 +7,7 @@
 /experiments/pi-c-probe/probe.elf
 /experiments/pi-c-probe/probe.img
 .worktrees/
+
+/run
+*.log
+__pycache__/

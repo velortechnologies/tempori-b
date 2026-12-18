@@ -1,6 +1,6 @@
 # IPC capabilities v1 (scheduled AArch64 EL0, QEMU virt)
 
-Run `./run smp=3 user=caps` or `just test-caps`. The launcher installs
+Run `./run-bird smp=3 user=caps` or `just test-caps`. The launcher installs
 /sbin/capd in RAMFS alongside init. Only user=caps includes /sbin/captest.
 The synchronous shell is not the scheduled ABI: do not launch capd from bsh.
 

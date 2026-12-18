@@ -1,10 +1,10 @@
 # Scheduler v2 + dynamic processes · QEMU virt SMP
 
 Run `just test-dynamic`. For an ordinary launch, use
-`./run smp=3 dynroot=/sbin/dyninit`. The latter runs a **test supervisor**
+`./run-bird smp=3 dynroot=/sbin/dyninit`. The latter runs a **test supervisor**
 as the boot-selected trusted root after CPU0 publishes ready; it is not the
 default shell, a service manager or VFS boot. The validation mode
-`./run smp=8 isolated=2 dedicated=3 user=dynamic` waits for supervisor exit
+`./run-bird smp=8 isolated=2 dedicated=3 user=dynamic` waits for supervisor exit
 and full physical-page balance before ready. CPU1 must be shared; the test
 supervisor also needs CPU2 shared or CPUs 2/3 reserved and CPU4 shared.
 A different scheduled-ABI root may be packaged in the initrd. Never trust

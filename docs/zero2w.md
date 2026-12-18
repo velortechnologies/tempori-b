@@ -1,5 +1,9 @@
 # Raspberry Pi Zero 2 W
 
+**BROKEN / incomplete board support.** The raspi3ap DWC2 smoke test is an
+emulation fixture. Generic bpoll IRQ descriptors are unavailable on this
+target. Board validation and IRQ integration are outstanding.
+
 Physical board: RP3A0 (BCM2710A1), 4× Cortex-A53, 512 MiB RAM, DWC2 OTG on the
 data micro-USB (host needs an OTG adapter). There is **no GIC**; IRQs use the
 BCM283x local controller (`bcm2836-control` @ `0x40000000`) plus ARMCTRL

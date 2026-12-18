@@ -51,18 +51,18 @@ just test-usb-virt              # topology probe (paused; info usb → MSD)
 USB_HUB=1 just test-usb-virt    # storage behind usb-hub
 just test-usb-e2e               # virt + DWC2 probes + break-check + BOT markers
 just boot-usb-virt              # interactive monitor (paused)
-USB_XHCI=1 ./run smp=2 user=usb   # usbinit grants Usb0; usbd registers /bird/dev/sda
+USB_XHCI=1 ./run-bird smp=2 user=usb   # usbinit grants Usb0; usbd registers /bird/dev/sda
 just test-usb-xhci-ops            # greps usbd: xhci caps + usbd: xhci run
 just test-usb-bot                 # requires blkread: /bird/dev/sda lba0 OK
 just test-usb-bot-hub             # USB_HUB=1; same behind usb-hub
 just test-usb-vfs                 # shell: ls /bird/dev, sysfs values, no-storage break-check
 just test-usb-guest               # virt direct, hub port 1 and 3, Zero, then test-usb-vfs
 # or: USB_XHCI=1 python3 scripts/qemu-boot.py smp=2 user=usb
-# or: ./run --usb-xhci
+# or: ./run-bird --usb-xhci
 ```
 
 Helpers: `scripts/qemu-virt-xhci-usb.py`, `scripts/qemu-usb-e2e.py`,
-`virt_xhci_usb_device_args` in `scripts/qemu_usb.py`. Default `./run` /
+`virt_xhci_usb_device_args` in `scripts/qemu_usb.py`. Default `./run-bird` /
 `qemu-boot.py` attach no USB device unless `USB_XHCI=1` or `--usb-xhci` is set.
 
 Manual (paused topology):
@@ -85,7 +85,7 @@ qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -m 256 \
 | `USB_IMAGE` | Override smoke raw image path |
 | `USB_HUB=1` | Insert `usb-hub` before `usb-storage` |
 | `USB_RW=1` | Attach the stick read-write (default readonly) |
-| `USB_XHCI=1` | Opt-in: attach `qemu-xhci` + `usb-storage` on `./run` / `qemu-boot.py` |
+| `USB_XHCI=1` | Opt-in: attach `qemu-xhci` + `usb-storage` on `./run-bird` / `qemu-boot.py` |
 | `USB_NO_STORAGE=1` | Attach the controller only (break-check) |
 | `USB_HUB_PORT=1..8` | Hub port of the storage device |
 

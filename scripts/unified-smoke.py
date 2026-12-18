@@ -7,7 +7,7 @@ def boot(args, fault=False):
         server.bind(d+"/lan")
         server.listen(1)
         server.settimeout(12)
-        p=subprocess.Popen(["./run",*args.split(),"user=unified"],env=dict(os.environ,TEMPORI_NET_SOCKET=d+"/lan",TEMPORI_TEST_BEACON_FAULT=str(int(fault)),TEMPORI_ENABLE_BEACON=str(int(fault))),
+        p=subprocess.Popen(["./run-bird",*args.split(),"user=unified"],env=dict(os.environ,TEMPORI_NET_SOCKET=d+"/lan",TEMPORI_TEST_BEACON_FAULT=str(int(fault)),TEMPORI_ENABLE_BEACON=str(int(fault))),
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
         def until(marker=b"bsh> "):
             end=time.monotonic()+10
@@ -39,6 +39,15 @@ def boot(args, fault=False):
                         shell("cat /bird/sys/drivers/leases","1")
                         net.expect(peer,net.udp(msg,56001,reply=True,dst_port=7026))
                 until()
+                if os.getenv("TEMPORI_FD_TEST")=="1":
+                    shell("ls /bird/proc/0/fd","16\r\n33\r\n50")
+                    shell("readlink /bird/proc/0/fd/16","/etc/hostname")
+                    shell("readlink /bird/proc/0/fd/33","/etc")
+                    shell("cat /bird/proc/0/fd/16","tempori-b")
+                    shell("cat /bird/proc/0/fd/33/hostname","tempori-b")
+                    shell("cat /bird/proc/0/fd/50","bpoll")
+                    shell("readlink /bird/proc/0/fd/67","readlink: not a link")
+                    print("procfs: FD symlinks OK",flush=True)
                 a=ps()
                 print(args,a,flush=True)
                 if fault:
@@ -55,6 +64,13 @@ def boot(args, fault=False):
                     return
                 assert set(a)==set("init procd netd udpd virtio-netd vfsd bsh".split())
                 link()
+                if os.getenv("TEMPORI_TCP_TEST")=="1":
+                    import tcp_peer
+                    tcp_peer.check(peer,shell,p.stdin,until)
+                    exchange()
+                    p.stdin.write(b"\x04");p.stdin.flush()
+                    assert b"init exit 0" in until(b"] 0: ready")
+                    return
                 exchange()
                 if args=="smp=3":
                     import active_peer
