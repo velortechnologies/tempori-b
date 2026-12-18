@@ -13,6 +13,8 @@ use kernel::{
     mail::{Packet, Slot},
     runqueue::{EDF, IDLE, N, RR, Ready, inherit},
 };
+#[path = "../../../abi/syscalls.rs"]
+mod sysno;
 mod bare_client;
 pub(crate) mod bpoll;
 pub(crate) mod console;
@@ -757,6 +759,7 @@ fn recv(i: usize, p: u64, until: u64) -> Result<u64, u64> {
     poke(j);
     Ok(u64::from_le_bytes(packet.data[..8].try_into().unwrap()))
 }
+#[deny(unreachable_patterns)]
 fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u64, u64> {
     let me = &DIR[i];
     let j = index(a);
@@ -873,13 +876,13 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             bpoll::notify(peer);
             Ok(0)
         }
-        132..=143 => bpoll::call(i, op, a, b, c),
+        sysno::FD_CREATE..=sysno::FILE_READ => bpoll::call(i, op, a, b, c),
         118 => wait_any(i, [a, b, c, d], e),
         83..=89 | 119 => shm::call(i, op, a, b, c),
         #[cfg(board = "qemu_virt")]
         109..=115 => virtio::call(i, op, a, b, c),
         #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
-        132..=140 => usb::call(i, op, a, b, c),
+        sysno::USB_BIND..=sysno::USB_ACK => usb::call(i, op, a, b, c),
         #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         100..=108 => driver::call(i, op, a, b),
         90..=98 => inspect::call(i, op, a, b, c),

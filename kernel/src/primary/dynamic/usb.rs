@@ -6,7 +6,7 @@
 //! On `rpi_zero2w` / raspi3ap, bind publishes the fixed DWC2 core window via
 //! [`kernel::usb_dwc2`]. Host channels + BOT stay in usbd.
 //!
-//! Op 135 maps the controller registers into the owner as EL0 Device memory. With no IOMMU,
+//! USB_MAP maps the controller registers into the owner as EL0 Device memory. With no IOMMU,
 //! `Usb0` is a trusted-DMA lease. Release halts the controller before the pool is freed.
 use super::*;
 #[cfg(board = "qemu_virt")]
@@ -321,32 +321,32 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, _c: u64) -> Result<u64, u6
     if !leader(i) || driver::device(pid) != Some(USB) {
         return Err(8);
     }
-    if op == 132 {
+    if op == super::sysno::USB_BIND {
         return bind(pid, a);
     }
     if CPU.load(Acquire) != sched::cpu_id() as u64 {
         return Err(8);
     }
     match op {
-        133 => Ok(WINDOWS.load(Acquire)),
-        134 => window(a),
-        135 => map_window(i, a),
-        137 => bus_addr(a, if b == 0 { 4096 } else { b }),
-        138 => {
+        super::sysno::USB_COUNT => Ok(WINDOWS.load(Acquire)),
+        super::sysno::USB_INFO => window(a),
+        super::sysno::USB_MAP => map_window(i, a),
+        super::sysno::USB_BUS => bus_addr(a, if b == 0 { 4096 } else { b }),
+        super::sysno::USB_WAIT => {
             if !pending() {
                 line_unmask();
             }
             wait(i, Block::Usb, a)?;
             Ok(PENDING.load(Acquire))
         }
-        140 => {
+        super::sysno::USB_ACK => {
             policy::usb_ack(PENDING.load(Acquire), a)?;
             PENDING.store(0, Release);
             unsafe { asm!("dsb sy", options(nostack)) }
             line_unmask();
             Ok(0)
         }
-        139 => {
+        super::sysno::USB_RESET => {
             cleanup(i);
             if POISON.load(Acquire) != 0 {
                 Err(5)

@@ -124,16 +124,16 @@ impl Table {
         }
         let found = self.watches.iter().position(|w| w.poll == p && w.fd == f);
         let j = match (op, found) {
-            (133, None) => self.watches.iter().position(|w| w.poll == 0).ok_or(2u64)?,
-            (133, Some(_)) => return Err(2),
+            (super::sysno::POLL_ADD, None) => self.watches.iter().position(|w| w.poll == 0).ok_or(2u64)?,
+            (super::sysno::POLL_ADD, Some(_)) => return Err(2),
             (_, Some(j)) => j,
             _ => return Err(3),
         };
         let mask = arg as u32 as u64;
-        if op != 135 && !(1..=15).contains(&mask) {
+        if op != super::sysno::POLL_DEL && !(1..=15).contains(&mask) {
             return Err(3);
         }
-        self.watches[j] = if op == 135 {
+        self.watches[j] = if op == super::sysno::POLL_DEL {
             Watch::default()
         } else {
             Watch {
@@ -234,6 +234,12 @@ impl Table {
     }
 }
 fn irq_ok(i: usize, line: u64) -> bool {
+    // No generic IRQ FD grant on Zero yet. USB uses its own wait/ack lease.
+    #[cfg(board = "rpi_zero2w")]
+    {
+        let _ = (i, line);
+        false
+    }
     #[cfg(board = "qemu_virt")]
     {
         leader(i)
@@ -286,10 +292,10 @@ fn fs() -> &'static kernel::ramfs::RamFs<'static> {
     unsafe { (*ptr::addr_of!(FS)).as_ref().unwrap() }
 }
 pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Res {
-    if op == 136 {
+    if op == super::sysno::POLL_WAIT {
         return select(i, a, b, c);
     }
-    if op == 137 {
+    if op == super::sysno::POLL_EVENT {
         return BATCH[i].get(a as usize).map(|v| v.load(Relaxed)).ok_or(3);
     }
     let g = group(i);
@@ -297,7 +303,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Res {
     let t = table(g, &mut lock);
     let tid = DIR[i].pid.load(Acquire);
     let ret = match op {
-        132 => {
+        super::sysno::FD_CREATE => {
             let (k, owner) = match a {
                 1 => (Kind::Poll, NONE),
                 2 => (Kind::Counter(b), NONE),
@@ -333,9 +339,9 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Res {
             };
             return t.add(k, owner);
         }
-        133..=135 => t.ctl(op, a, b, c)?,
-        138 => t.close(a)?,
-        139 => match t.get(a)?.k {
+        super::sysno::POLL_ADD..=super::sysno::POLL_DEL => t.ctl(op, a, b, c)?,
+        super::sysno::FD_CLOSE => t.close(a)?,
+        super::sysno::FD_READ => match t.get(a)?.k {
             Kind::Counter(0) => return Err(2),
             Kind::Counter(v) => {
                 t.entries[slot(a)].k = Kind::Counter(0);
@@ -358,7 +364,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Res {
             }
             _ => return Err(3),
         },
-        140 => {
+        super::sysno::FD_WRITE => {
             match t.get(a)?.k {
                 Kind::Counter(v) if b != 0 => {
                     t.entries[slot(a)].k = Kind::Counter(v.checked_add(b).ok_or(2u64)?)
@@ -378,13 +384,13 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Res {
             };
             0
         }
-        141 => {
+        super::sysno::PIPE_PEER => {
             return match t.get(a)?.k {
                 Kind::Reader { writer, .. } => Ok(writer),
                 _ => Err(3),
             };
         }
-        142 if g == 0 => {
+        super::sysno::FILE_OPEN if g == 0 => {
             let mut path = Packet::EMPTY;
             if b == 0 || b > 255 || !el0::job_input(i, a, b, &mut path) {
                 return Err(3);
@@ -407,7 +413,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Res {
             unsafe { PATHS[slot(fd)] = name }
             return Ok(fd);
         }
-        143 => {
+        super::sysno::FILE_READ => {
             return match t.get(a)?.k {
                 Kind::File(data) => Ok(data.get(b as usize).map_or(256, |&v| v as u64)),
                 Kind::Directory(dir) => Ok(fs()

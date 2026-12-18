@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 //! Local EL0 prototype. No dependency on a published SDK.
+#[path = "../abi/syscalls.rs"]
+mod sysno;
 use core::arch::asm;
 fn call(op: u64, mut x0: u64, x1: u64, x2: u64, x3: u64, x4: u64) -> i64 {
     unsafe {
