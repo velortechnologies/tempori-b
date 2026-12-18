@@ -5,7 +5,7 @@ Expects serial lines from usbd after usbinit grants Device::Usb0:
   - ``usbd: xhci caps``
   - ``usbd: xhci run``
 
-Does **not** claim BOT READ(10) / TEMPORI-USB-SECTOR0 — that remains TODO.
+Does **not** claim BOT READ(10) / TEMPORI-USB-SECTOR0; `qemu-usb-bot.py` and `qemu-usb-vfs.py` do.
 
 Env:
   QEMU_AARCH64, QEMU_USB_XHCI_TIMEOUT (seconds, default 45),

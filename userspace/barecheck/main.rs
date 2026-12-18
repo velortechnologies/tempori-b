@@ -2,29 +2,51 @@
 #![no_main]
 use core::arch::asm;
 use tempori_bare_sdk::exit;
-fn call(op: u64) -> (u64, u64) {
+#[path = "../../abi/syscalls.rs"]
+mod sysno;
+use sysno::{Selector, Syscall, native};
+fn call(op: impl Syscall) -> (u64, u64) {
     let (a, b);
-    unsafe { asm!("svc #26",in("x8")op,inlateout("x0")0u64=>a,inlateout("x1")0u64=>b) }
+    unsafe { asm!("svc #26",in("x8")op.number(),inlateout("x0")0u64=>a,inlateout("x1")0u64=>b) }
     (a, b)
+}
+fn refused(op: impl Syscall) {
+    if call(op) != ((-38i64) as u64, 38) {
+        exit(2)
+    }
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn _start(args: *const u64) -> ! {
     let id = unsafe { args.read_unaligned() };
-    if id == 0 || call(82) != (id, 0) {
+    if id == 0 || call(Selector::CPU_ID) != (id, 0) {
         exit(1)
     }
-    for op in [0, 1, 2, 5, 12, 30, 61, 71, 83, 90] {
-        if call(op) != ((-38i64) as u64, 38) {
-            exit(2)
-        }
+    // The bare runtime refuses EL1 and EL0 selectors other than EXIT, CPU_ID and CLOCK_NS.
+    for op in [
+        native::Selector::YIELD,
+        native::Selector::SLEEP,
+        native::Selector::POLL,
+    ] {
+        refused(op);
     }
-    let start = call(26).0;
-    while call(26).0 - start < 20_000_000 {
+    for op in [
+        Selector::WRITE,
+        Selector::TASK_SEND_WORD,
+        Selector::HEAP_ALLOC,
+        Selector::PROC_SPAWN,
+        Selector::THREAD_SPAWN,
+        Selector::SHM_CREATE,
+        Selector::INSPECT_SYSTEM,
+    ] {
+        refused(op);
+    }
+    let start = call(Selector::CLOCK_NS).0;
+    while call(Selector::CLOCK_NS).0 - start < 20_000_000 {
         for _ in 0..1024 {
             core::hint::spin_loop()
         }
     }
-    if call(82) != (id, 0) {
+    if call(Selector::CPU_ID) != (id, 0) {
         exit(3)
     }
     #[cfg(bare_fault)]

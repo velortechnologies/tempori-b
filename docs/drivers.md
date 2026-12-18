@@ -69,7 +69,7 @@ Reference: https://www.qemu.org/docs/master/specs/fw_cfg.html
 100 grant(pid,device), 1 UART1, 2 fw_cfg, 3 Virtio0, 4 Usb0; 101 bind UART1 -> VA;
 102 unmask; 103 mask; 104 wait(absolute ns) -> event; 105 ack(event);
 106 alloc(pages) -> VA; 107 fw_signature(offset,len) -> bytes; 108 free.
-Usb0 ops 132–139: see [usb-leases](usb-leases.md).
+Usb0 ops 132–140: see [usb-leases](usb-leases.md).
 Errors 2 busy, 3 bad argument/stale, 5 device error, 6 timeout, 7 stopped,
 8 denied, 12 no frames. Inspect mapping kinds 5 MMIO and 6 DMA. Kernel
 does not accept an EL0-supplied physical address, IOVA or arbitrary IRQ.
@@ -77,9 +77,12 @@ does not accept an EL0-supplied physical address, IOVA or arbitrary IRQ.
 ## USB host lease
 
 `Device::Usb0` reuses the exclusive grant model. Bind pins a private DMA
-pool, programs qemu-xhci BAR0 via PCI ECAM when `highmem-ecam=off`, and
-publishes catalogue + bus addresses; MSI and DWC2 activation are still
-staged. Details and gaps: [usb-leases](usb-leases.md).
+pool, programs qemu-xhci BAR0 through the PCI host bridge read from the DTB,
+and publishes the catalogue and bus addresses (`dma-ranges`). `USB_MAP` maps the
+controller registers into the owner as EL0 Device memory. The controller IRQ
+(PCI INTx on `virt`, ARMCTRL GPU IRQ 9 on Zero) wakes `wait`. There is no IOMMU,
+so `Usb0` is a trusted-DMA lease. Release halts the controller.
+Details and limits: [usb-leases](usb-leases.md).
 
 ## Before Ethernet (VirtIO)
 

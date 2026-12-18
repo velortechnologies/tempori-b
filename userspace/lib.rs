@@ -55,3 +55,6 @@ mod routes;
 #[cfg(test)]
 #[path = "ethercatd/sim.rs"]
 mod ec_sim;
+
+#[cfg(test)]
+mod syscall_doc;

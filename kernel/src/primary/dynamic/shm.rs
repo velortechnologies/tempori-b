@@ -109,12 +109,13 @@ pub(super) fn cleanup(i: usize) {
         }
     }
 }
+#[deny(unreachable_patterns)]
 pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64> {
     if !leader(i) {
         return Err(8);
     }
     let pid = DIR[i].pid.load(Acquire);
-    if op == 83 {
+    if op == super::sysno::SHM_CREATE {
         if !(1..=512).contains(&a) {
             return Err(3);
         }
@@ -144,15 +145,15 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
         return Err(8);
     }
     #[cfg(board = "qemu_virt")]
-    if matches!(op, 86 | 88) && virtio::pinned(a) {
+    if matches!(op, super::sysno::SHM_UNMAP | super::sysno::SHM_CLOSE) && virtio::pinned(a) {
         return Err(2);
     }
     #[cfg(board = "qemu_virt")]
-    if matches!(op, 84 | 119) && virtio::private_ring(a) {
+    if matches!(op, super::sysno::SHM_GRANT | super::sysno::SHM_SEND) && virtio::private_ring(a) {
         return Err(8);
     }
     match op {
-        84 | 119 if o.owner == pid => {
+        super::sysno::SHM_GRANT | super::sysno::SHM_SEND if o.owner == pid => {
             if c > 1 {
                 return Err(3);
             }
@@ -160,7 +161,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             if !leader(j) || CLOSED[j].load(Acquire) == b {
                 return Err(3);
             }
-            if op == 84 {
+            if op == super::sysno::SHM_GRANT {
                 return o.issue(slot, b, c == 1);
             }
             if BOXES[i][j].ready() {
@@ -177,7 +178,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             poke(j);
             Ok(0)
         }
-        85 => {
+        super::sysno::SHM_MAP => {
             if b > 1 {
                 return Err(3);
             }
@@ -197,12 +198,12 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             o.grants[i].root = root;
             Ok(va)
         }
-        86 if g.l3 != 0 => {
+        super::sysno::SHM_UNMAP if g.l3 != 0 => {
             o.unmap(slot, i);
             Ok(0)
         }
-        86 => Err(3),
-        87 if o.owner == pid => {
+        super::sysno::SHM_UNMAP => Err(3),
+        super::sysno::SHM_REVOKE if o.owner == pid => {
             let j = index(b);
             if b == NONE || b == pid || o.grants[j].pid != b {
                 return Err(3);
@@ -210,7 +211,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             o.remove(slot, j);
             Ok(0)
         }
-        88 => {
+        super::sysno::SHM_CLOSE => {
             if o.owner == pid {
                 o.destroy(slot)
             } else {
@@ -218,7 +219,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             }
             Ok(0)
         }
-        89 => Ok(o.pages as u64),
+        super::sysno::SHM_PAGES => Ok(o.pages as u64),
         _ => Err(8),
     }
 }

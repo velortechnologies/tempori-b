@@ -148,7 +148,7 @@ pub(super) fn run(dtb: *const u8) -> ! {
                     for token in bootargs.split(|b| b.is_ascii_whitespace() || *b == 0) {
                         let program = match token {
                             b"user=init" => Some(_image),
-                            b"user=bsh" | b"user=devfs" | b"user=unified" => {
+                            b"user=bsh" | b"user=devfs" | b"user=usb" | b"user=unified" => {
                                 _fs.read(b"/bin/bsh").ok()
                             }
                             _ => continue,
@@ -159,6 +159,7 @@ pub(super) fn run(dtb: *const u8) -> ! {
                                 _fs,
                                 if token == b"user=bsh"
                                     || token == b"user=devfs"
+                                    || token == b"user=usb"
                                     || token == b"user=unified"
                                 {
                                     b"bsh"

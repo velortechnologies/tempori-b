@@ -140,26 +140,28 @@ fn descriptor(q: u64, id: u64, len: u64) -> Result<u64, u64> {
     }
     Ok(0)
 }
+#[deny(unreachable_patterns)]
 pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64> {
     let pid = DIR[i].pid.load(Acquire);
     if !leader(i) || driver::device(pid) != Some(VIRTIO) {
         return Err(8);
     }
-    if op == 109 {
+    if op == super::sysno::VIRTIO_BIND {
         return bind(pid, a, b);
     }
     if CPU.load(Acquire) != sched::cpu_id() as u64 {
         return Err(8);
     }
     match op {
-        110 if matches!(
-            a,
-            0 | 4 | 8 | 12 | 0x10 | 0x60 | 0x70 | 0xfc | 0x100 | 0x104
-        ) =>
+        super::sysno::VIRTIO_READ
+            if matches!(
+                a,
+                0 | 4 | 8 | 12 | 0x10 | 0x60 | 0x70 | 0xfc | 0x100 | 0x104
+            ) =>
         {
             Ok(read(a as usize) as u64)
         }
-        111 => {
+        super::sysno::VIRTIO_WRITE => {
             match a {
                 0x14 | 0x24 | 0x50 if b <= 1 => (),
                 // Only VERSION_1 (high word) and MAC (low word). Never
@@ -174,13 +176,13 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             write(a as usize, b as u32);
             Ok(0)
         }
-        112 => setup(a),
-        113 => descriptor(a, b, c),
-        114 => {
+        super::sysno::VIRTIO_QUEUE => setup(a),
+        super::sysno::VIRTIO_DESCRIPTOR => descriptor(a, b, c),
+        super::sysno::VIRTIO_WAIT => {
             wait(i, Block::Virtio, a)?;
             Ok(EVENT.swap(0, AcqRel))
         }
-        115 => {
+        super::sysno::VIRTIO_RESET => {
             cleanup(i);
             if POISON.load(Acquire) != 0 {
                 Err(5)

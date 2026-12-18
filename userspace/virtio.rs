@@ -1,30 +1,31 @@
 //! Split-ring transport for the QEMU virt DMA broker. The driver owns the
 //! available and used rings; only the kernel resolves offsets into bus addresses.
+use super::Selector;
 use super::{caps::invoke, shm::Handle};
 use core::arch::asm;
 pub const N: usize = 8;
 pub struct Transport(());
 impl Transport {
     pub fn bind(pool: Handle, rings: Handle) -> Result<Self, u64> {
-        invoke(109, pool.token(), rings.token(), 0).map(|_| Self(()))
+        invoke(Selector::VIRTIO_BIND, pool.token(), rings.token(), 0).map(|_| Self(()))
     }
     pub fn read(&self, reg: u64) -> Result<u32, u64> {
-        invoke(110, reg, 0, 0).map(|v| v as u32)
+        invoke(Selector::VIRTIO_READ, reg, 0, 0).map(|v| v as u32)
     }
     pub fn write(&self, reg: u64, v: u32) -> Result<(), u64> {
-        invoke(111, reg, v as u64, 0).map(|_| ())
+        invoke(Selector::VIRTIO_WRITE, reg, v as u64, 0).map(|_| ())
     }
     pub fn wait(&self, deadline: u64) -> Result<(), u64> {
-        invoke(114, deadline, 0, 0).map(|_| ())
+        invoke(Selector::VIRTIO_WAIT, deadline, 0, 0).map(|_| ())
     }
     pub fn reset(self) -> Result<(), u64> {
-        invoke(115, 0, 0, 0).map(|_| ())
+        invoke(Selector::VIRTIO_RESET, 0, 0, 0).map(|_| ())
     }
     /// # Safety
     /// base is the live, zeroed private ring mapping passed to bind. Single
     /// issuer, one Queue per index. Never reuse after transport reset.
     pub unsafe fn queue(&self, q: u64, base: *mut u8) -> Result<Queue, u64> {
-        invoke(112, q, 0, 0)?;
+        invoke(Selector::VIRTIO_QUEUE, q, 0, 0)?;
         Ok(Queue {
             base: unsafe { base.add(q as usize * 4096) },
             q,
@@ -47,7 +48,7 @@ impl Queue {
         if id >= N || self.inflight & (1 << id) != 0 {
             return Err(3);
         }
-        invoke(113, self.q, id as u64, len as u64)?;
+        invoke(Selector::VIRTIO_DESCRIPTOR, self.q, id as u64, len as u64)?;
         unsafe {
             self.base
                 .add(4 + 2 * (self.posted as usize % N))
@@ -62,7 +63,7 @@ impl Queue {
     }
     pub fn kick(&self) -> Result<(), u64> {
         unsafe { asm!("dmb oshst", options(nostack)) }
-        invoke(111, 0x50, self.q, 0).map(|_| ())
+        invoke(Selector::VIRTIO_WRITE, 0x50, self.q, 0).map(|_| ())
     }
     pub fn pop(&mut self) -> Result<Option<(usize, usize)>, u64> {
         unsafe {

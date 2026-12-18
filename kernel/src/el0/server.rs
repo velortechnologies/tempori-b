@@ -69,7 +69,11 @@ impl Server {
         if result <= 0 {
             return result as u64;
         }
-        let n = if r[8] == 120 { result & !65536 } else { result };
+        let n = if r[8] == crate::sysno::VFS_READ_DIR {
+            result & !65536
+        } else {
+            result
+        };
         if n > cap as i64 {
             return (-5i64) as u64;
         }

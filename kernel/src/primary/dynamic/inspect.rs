@@ -67,20 +67,21 @@ fn mapping(root: u64, cursor: u64, pid: u64) -> Result<Row, u64> {
     Ok(row)
 }
 
+#[deny(unreachable_patterns)]
 fn query(i: usize, op: u64, p: u64, k: u64, lock: &mut Guard) -> Result<Row, u64> {
-    if op == 96 || op == 97 {
+    if op == super::sysno::INSPECT_SCHEDULER || op == super::sysno::INSPECT_IRQ {
         if i != 0 {
             return Err(8);
         }
-        if op == 96 && k != 0 {
+        if op == super::sysno::INSPECT_SCHEDULER && k != 0 {
             return Err(3);
         }
-        return stats::query(p, (op == 97).then_some(k));
+        return stats::query(p, (op == super::sysno::INSPECT_IRQ).then_some(k));
     }
-    if op == 90 && p == 0 && k == 0 {
+    if op == super::sysno::INSPECT_SYSTEM && p == 0 && k == 0 {
         return Ok(system());
     }
-    if op == 91 && p == 0 && k == 0 {
+    if op == super::sysno::INSPECT_MEMORY && p == 0 && k == 0 {
         if i != 0 {
             return Err(8);
         }
@@ -106,7 +107,7 @@ fn query(i: usize, op: u64, p: u64, k: u64, lock: &mut Guard) -> Result<Row, u64
         return Err(3);
     }
     match op {
-        92 if k == 0 => {
+        super::sysno::INSPECT_PROCESS if k == 0 => {
             let count = (0..N)
                 .filter(|&t| DIR[t].state.load(Acquire) != EMPTY && group(t) == j)
                 .count();
@@ -121,7 +122,7 @@ fn query(i: usize, op: u64, p: u64, k: u64, lock: &mut Guard) -> Result<Row, u64
                 r.effective.load(Acquire),
             ])
         }
-        93 if k < N as u64 => {
+        super::sysno::INSPECT_THREAD if k < N as u64 => {
             let t = &DIR[k as usize];
             let s = t.state.load(Acquire);
             if s == EMPTY || group(k as usize) != j {
@@ -138,7 +139,7 @@ fn query(i: usize, op: u64, p: u64, k: u64, lock: &mut Guard) -> Result<Row, u64
                 t.detached.load(Acquire),
             ])
         }
-        98 => {
+        super::sysno::INSPECT_THREAD_STATS => {
             let t = index(k);
             if DIR[t].state.load(Acquire) == EMPTY || group(t) != j || DIR[t].pid.load(Acquire) != k
             {
@@ -146,14 +147,14 @@ fn query(i: usize, op: u64, p: u64, k: u64, lock: &mut Guard) -> Result<Row, u64
             }
             stats::task(t)
         }
-        94 | 95 => {
+        super::sysno::INSPECT_HEAP | super::sysno::INSPECT_MAPPING => {
             // HEAPS release-publishes initialized tables. cleanup sets CLOSED
             // under this same guard before dropping any heap or image page.
             if shm::closed(p) {
                 return Err(2);
             }
             let root = unsafe { el0::inspect_root(j) }.ok_or(2u64)?;
-            if op == 95 {
+            if op == super::sysno::INSPECT_MAPPING {
                 return mapping(root, k, p);
             }
             if k != 0 {

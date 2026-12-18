@@ -33,6 +33,12 @@ class VirtXhciArgsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             virt_xhci_usb_device_args(IMAGE, hub=True, hub_port=9)
 
+    def test_no_storage_leaves_controller_only(self):
+        args = virt_xhci_usb_device_args(IMAGE, storage=False)
+
+        self.assertIn("qemu-xhci,id=xhci", args)
+        self.assertFalse([a for a in args if "usb-storage" in a])
+
 
 if __name__ == "__main__":
     unittest.main()
