@@ -21,7 +21,7 @@ import tempfile
 from pathlib import Path
 
 from el0_build import build_userspace, build_zero_init
-from qemu_common import find_qemu, repo_root
+from qemu_common import find_qemu, repo_root, require_irq_wakes
 from qemu_zero2w import build_dtb, check_serial, run_serial, zero2w_qemu_argv
 from qemu_usb import ensure_smoke_image, smoke_image_path, zero2w_usb_device_args
 import io
@@ -38,6 +38,7 @@ NEEDLES = (
     b"usbd: msc ready blocks=16384 block=512",
     b"usbd: bot sector0 OK",
     b"usb: hc halted",
+    b"usbd: ready",
 )
 
 
@@ -116,6 +117,7 @@ def main() -> int:
         )
         serial, missing = run_serial(cmd, root, NEEDLES, timeout)
         check_serial("qemu-zero2w-usb-bot", serial, missing)
+        require_irq_wakes("qemu-zero2w-usb-bot", serial)
         print(
             "raspi3ap rpi-zero2w: Dwc2 BOT READ(10) LBA0 OK (usbd: bot sector0 OK)",
             flush=True,

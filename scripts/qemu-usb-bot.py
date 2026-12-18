@@ -26,7 +26,7 @@ import os
 import subprocess
 import sys
 
-from qemu_common import find_qemu, repo_root, stop_session, stream_until
+from qemu_common import find_qemu, repo_root, require_irq_wakes, stop_session, stream_until
 
 
 def _strict_qemu() -> bool:
@@ -77,6 +77,7 @@ def main() -> int:
         b"usbd: bot sector0 OK",
         b"usbd: vfs published",
         b"usb: hc halted",
+        b"usbd: ready",
     )
     try:
         found, captured = stream_until(proc, list(needles), timeout)
@@ -94,6 +95,7 @@ def main() -> int:
             + "s\n--- serial tail ---\n"
             + tail
         )
+    require_irq_wakes("qemu-usb-bot", captured)
     print("qemu-usb-bot: PASS", flush=True)
     return 0
 

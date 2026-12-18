@@ -9,7 +9,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from qemu_common import cargo_target_dir, kernel_elf, repo_root, stream_until  # noqa: E402
+from qemu_common import (  # noqa: E402
+    cargo_target_dir,
+    irq_wakes,
+    kernel_elf,
+    repo_root,
+    stream_until,
+)
 
 
 class StreamUntilTest(unittest.TestCase):
@@ -81,3 +87,17 @@ class MachineTest(unittest.TestCase):
 
         self.assertEqual(hits, [])
         self.assertFalse(hasattr(__import__("qemu_common"), "qemu_machine_usb_xhci"))
+
+
+class IrqWakesTest(unittest.TestCase):
+    def test_reads_count(self):
+        self.assertEqual(irq_wakes(b"x\nusbd: irq wakes=12\nusbd: ready\n"), 12)
+
+    def test_zero_wakes_is_zero(self):
+        self.assertEqual(irq_wakes(b"usbd: irq wakes=0\n"), 0)
+
+    def test_missing_line_is_zero(self):
+        self.assertEqual(irq_wakes(b"usbd: bot sector0 OK\n"), 0)
+
+    def test_truncated_number_is_not_counted(self):
+        self.assertEqual(irq_wakes(b"usbd: irq wakes="), 0)

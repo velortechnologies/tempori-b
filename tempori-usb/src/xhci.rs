@@ -3,6 +3,7 @@
 //! Register programming lives in `usbd`. This module does not touch hardware.
 
 pub mod ext_caps;
+pub mod ring;
 
 /// Bytes per Transfer Request Block (xHCI §4.11).
 pub const TRB_SIZE: usize = 16;

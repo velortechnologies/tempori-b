@@ -17,6 +17,7 @@
 
 mod dwc2;
 mod enumerate;
+mod irq;
 mod log;
 mod transport;
 mod xhci;

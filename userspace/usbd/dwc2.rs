@@ -2,12 +2,12 @@
 //! QEMU `raspi3ap`.
 //!
 //! Buffer-DMA host channels via mapped [`Regs`] MMIO. Completions are
-//! **polled** (`HCINT.CHH`) — Zero's IRQ model is BCM2836 local; EL0 has no
-//! USB wait edge yet. HCDMA takes the bus address the kernel
+//! **IRQ-driven** (`HCINT.CHH` raises the core IRQ). HCDMA takes the bus address the kernel
 //! computes from the DTB `dma-ranges` ([`UsbHost::bus_addr`]). Success ends with `usbd: bot sector0 OK` only when
 //! `TEMPORI-USB-SECTOR0` matches.
 
 use crate::enumerate::{self, CONFIG_BUF_LEN};
+use crate::irq::UsbIrq;
 use crate::log::{write_dec, write_hex8, write_msd};
 use crate::transport::{self, Dwc2Bulk};
 use tempori::driver::{Regs, UsbHost};
@@ -19,6 +19,7 @@ use tempori_usb::hc::{
     Completion, DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE, DeviceAddress, Endpoint, HostController,
     PortId, SetupPacket, TransferStatus,
 };
+use tempori_usb::irq::complete_after_irq;
 use tempori_usb::msc::{DataDir, XferError};
 
 /// BCM2835/2836/2837 (and Zero 2 W / QEMU raspi3*) USB DWC2 register base.
@@ -27,6 +28,8 @@ use tempori_usb::msc::{DataDir, XferError};
 const GAHBCFG: u64 = 0x008;
 const GUSBCFG: u64 = 0x00c;
 const GRSTCTL: u64 = 0x010;
+/// Longest wait for a channel halt. The IRQ wakes the wait earlier. This is a watchdog only.
+const WATCHDOG_NS: u64 = 2_000_000_000;
 const GINTSTS: u64 = 0x014;
 const GINTMSK: u64 = 0x018;
 const GSNPSID: u64 = 0x040;
@@ -53,8 +56,6 @@ const GUSBCFG_FORCEHOST: u32 = 1 << 29;
 const GRSTCTL_CSFTRST: u32 = 1 << 0;
 const GRSTCTL_AHBIDLE: u32 = 1 << 31;
 
-const GINTSTS_HCHINT: u32 = 1 << 25;
-const GINTSTS_PRTINT: u32 = 1 << 24;
 const GINTMSK_HCHINT: u32 = 1 << 25;
 const GINTMSK_PRTINT: u32 = 1 << 24;
 
@@ -116,7 +117,7 @@ mod pool {
 
 /// DWC2 host controller with mapped MMIO + pool DMA buffers.
 pub struct Dwc2 {
-    host: UsbHost,
+    irq: UsbIrq,
     regs: Regs,
     pool_va: *mut u8,
     /// Address assigned to the MSC (0 until SET_ADDRESS).
@@ -139,7 +140,7 @@ impl Dwc2 {
         write(b"\n");
 
         let mut hc = Self {
-            host,
+            irq: UsbIrq::new(host),
             regs,
             pool_va,
             dev_addr: 0,
@@ -178,6 +179,9 @@ impl Dwc2 {
         write(b"usbd: dwc2 configured\n");
 
         hc.bot_read10_lba0()?;
+        write(b"usbd: irq wakes=");
+        write_dec(hc.irq.wakes());
+        write(b"\n");
         Ok(hc)
     }
 
@@ -191,8 +195,10 @@ impl Dwc2 {
                 if grst & GRSTCTL_CSFTRST == 0 {
                     break;
                 }
+                // DWC2 databook: poll `GRSTCTL.CSFTRST` until the core clears it (register wait, no IRQ).
                 sleep_until(now() + 1_000_000);
             }
+            // DWC2 databook: wait for the PHY clock after core soft reset.
             sleep_until(now() + 1_000_000);
         }
 
@@ -287,7 +293,8 @@ impl Dwc2 {
         self.wr(base + HCCHAR, hcchar)?;
 
         self.wr(base + HCINT, HCINT_ALL)?;
-        self.wr(base + HCINTMSK, HCINT_CHH | HCINT_XFRC)?;
+        // Every halt cause ends in CHH in DMA mode, so CHH alone raises the IRQ.
+        self.wr(base + HCINTMSK, HCINT_CHH)?;
         self.wr(base + HCTSIZ, (len as u32) | (pktcnt << 19) | (pid << 29))?;
         self.wr(base + HCDMA, bus)?;
 
@@ -332,36 +339,42 @@ impl Dwc2 {
         Err(6)
     }
 
+    /// Waits for the channel halt interrupt (`HCINT.CHH`). The controller IRQ wakes the wait.
     fn wait_ch_halt(&mut self, ch: u8) -> Result<u32, u64> {
         let base = hc_base(ch);
-        for _ in 0..5000 {
-            // Ack port / channel global ints so the core keeps moving.
-            let gst = self.rd(GINTSTS)?;
-            if gst & GINTSTS_PRTINT != 0 {
-                let hprt = self.rd(HPRT0)?;
-                self.wr(HPRT0, hprt & !HPRT0_W1C | (hprt & HPRT0_W1C))?;
+        let Self { irq, regs, .. } = self;
+        let deadline = now() + WATCHDOG_NS;
+        let done = complete_after_irq(
+            irq,
+            deadline,
+            || {
+                let hcint = regs.read32(base + HCINT);
+                (hcint & HCINT_CHH != 0).then_some(hcint)
+            },
+            || {
+                // Port changes also raise the core IRQ. Clear them so the level line can drop.
+                let hprt = regs.read32(HPRT0);
+                // ENA is write-1-to-disable: keep it clear. The change bits clear on write 1.
+                regs.write32(HPRT0, hprt & !HPRT0_ENA);
+            },
+        );
+        let hcint = match done {
+            Ok(hcint) => hcint,
+            Err(e) => {
+                write(b"usbd: dwc2 ch timeout\n");
+                // Best-effort halt.
+                let hcchar = self.rd(base + HCCHAR).unwrap_or(0);
+                let _ = self.wr(base + HCCHAR, hcchar | HCCHAR_CHDIS | HCCHAR_CHENA);
+                return Err(u64::from(e));
             }
-            if gst & GINTSTS_HCHINT != 0 {
-                self.wr(GINTSTS, GINTSTS_HCHINT)?;
-            }
-
-            let hcint = self.rd(base + HCINT)?;
-            if hcint & HCINT_CHH != 0 {
-                self.wr(base + HCINT, HCINT_ALL)?;
-                // Ensure channel disabled.
-                let hcchar = self.rd(base + HCCHAR)?;
-                if hcchar & HCCHAR_CHENA != 0 {
-                    self.wr(base + HCCHAR, (hcchar | HCCHAR_CHDIS) & !HCCHAR_CHENA)?;
-                }
-                return Ok(hcint);
-            }
-            sleep_until(now() + 200_000);
+        };
+        self.wr(base + HCINT, HCINT_ALL)?;
+        // Ensure channel disabled.
+        let hcchar = self.rd(base + HCCHAR)?;
+        if hcchar & HCCHAR_CHENA != 0 {
+            self.wr(base + HCCHAR, (hcchar | HCCHAR_CHDIS) & !HCCHAR_CHENA)?;
         }
-        write(b"usbd: dwc2 ch timeout\n");
-        // Best-effort halt.
-        let hcchar = self.rd(base + HCCHAR).unwrap_or(0);
-        let _ = self.wr(base + HCCHAR, hcchar | HCCHAR_CHDIS | HCCHAR_CHENA);
-        Err(ERR_TIMEOUT)
+        Ok(hcint)
     }
 
     fn dma_bus(&self, off: usize) -> Result<u32, u64> {
@@ -369,7 +382,7 @@ impl Dwc2 {
         // within-page byte offset into the returned PA.
         let page = off & !0xfff;
         let within = (off & 0xfff) as u64;
-        let bus = self.host.bus_addr(page, 4096)? + within;
+        let bus = self.irq.host.bus_addr(page, 4096)? + within;
         // HCDMA is 32 bits wide.
         u32::try_from(bus).map_err(|_| 5)
     }
@@ -397,6 +410,7 @@ impl HostController for Dwc2 {
     fn port_reset(&mut self, _port: PortId) -> Result<(), u64> {
         // Power on.
         self.hprt_rmw(0, HPRT0_PWR)?;
+        // USB 2.0 §7.2.4.1: wait for VBUS power-up before reset.
         sleep_until(now() + 10_000_000);
 
         // Clear connect-detect if latched, then assert reset ≥50 ms.
@@ -405,13 +419,16 @@ impl HostController for Dwc2 {
             self.wr(HPRT0, (h & !HPRT0_W1C) | HPRT0_CONNDET)?;
         }
         self.hprt_rmw(0, HPRT0_RST)?;
+        // USB 2.0 §7.1.7.5: TDRSTR, hold port reset for at least 50 ms.
         sleep_until(now() + 60_000_000);
         self.hprt_rmw(HPRT0_RST, 0)?;
+        // USB 2.0 §7.1.7.5: TRSTRCY, 10 ms reset recovery.
         sleep_until(now() + 10_000_000);
 
         // Pulse W1C enable-change / connect-det so QEMU re-latches PED
         // (eggman / raspi3 bare-metal sequence).
         self.wr(HPRT0, HPRT0_PWR | HPRT0_ENCHNG | HPRT0_CONNDET)?;
+        // QEMU latches PED after the enable-change pulse; the port change IRQ is not modeled.
         sleep_until(now() + 5_000_000);
 
         let mut enabled = false;
@@ -427,6 +444,7 @@ impl HostController for Dwc2 {
                 enabled = true;
                 break;
             }
+            // USB 2.0 §7.1.7.3: wait for the port to report enabled after reset (register wait).
             sleep_until(now() + 5_000_000);
         }
         if !enabled {

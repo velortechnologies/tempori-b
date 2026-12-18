@@ -17,7 +17,11 @@ use kernel::{
 };
 
 static CPU: A = A::new(NONE);
-static EVENT: A = A::new(0);
+/// Last IRQ event sequence not yet acked by the owner. 0 = none.
+static PENDING: A = A::new(0);
+static SERIAL: A = A::new(0);
+/// GIC INTID of the controller line, valid while bound.
+static INTID: A = A::new(0);
 static POOL: A = A::new(0);
 static POOL_PA: A = A::new(0);
 /// Bus address of the pool start as the controller sees it (`dma-ranges`).
@@ -43,15 +47,50 @@ pub(super) fn quarantined(pa: usize) -> bool {
 }
 
 pub(super) fn pending() -> bool {
-    EVENT.load(Acquire) != 0
+    PENDING.load(Acquire) != 0
 }
 
-/// Future MSI/SPI path. No GIC ITS route is wired for qemu-xhci yet.
-#[allow(dead_code)]
+/// GIC INTID of the bound controller. 0 while unbound.
+fn intid() -> u32 {
+    INTID.load(Acquire) as u32
+}
+
+/// Indicates whether `id` is the interrupt line of the bound controller.
+pub(crate) fn owns(id: u32) -> bool {
+    id != 0 && id == intid()
+}
+
+/// Runs on the owning PE with interrupts masked. Masks the level line and publishes a sequence.
 pub(crate) fn interrupt() {
-    if CPU.load(Acquire) == sched::cpu_id() as u64 {
-        EVENT.store(1, Release)
+    if CPU.load(Acquire) != sched::cpu_id() as u64 {
+        return;
     }
+    line_mask();
+    if let Some(seq) = SERIAL.load(Relaxed).checked_add(1) {
+        SERIAL.store(seq, Relaxed);
+        PENDING.store(seq, Release);
+    }
+}
+
+fn line_route(cpu: usize) {
+    #[cfg(board = "qemu_virt")]
+    kernel::bsp::gic::spi::route(intid(), cpu);
+    #[cfg(board = "rpi_zero2w")]
+    kernel::bsp::gic::usb::route(cpu);
+}
+
+fn line_mask() {
+    #[cfg(board = "qemu_virt")]
+    kernel::bsp::gic::spi::mask(intid());
+    #[cfg(board = "rpi_zero2w")]
+    kernel::bsp::gic::usb::mask();
+}
+
+fn line_unmask() {
+    #[cfg(board = "qemu_virt")]
+    kernel::bsp::gic::spi::unmask(intid());
+    #[cfg(board = "rpi_zero2w")]
+    kernel::bsp::gic::usb::unmask();
 }
 
 pub(super) fn cleanup(i: usize) {
@@ -59,11 +98,14 @@ pub(super) fn cleanup(i: usize) {
     if driver::device(pid) != Some(USB) || CPU.load(Acquire) == NONE {
         return;
     }
+    line_mask();
     quiesce();
     halt_and_unmap(i);
+    INTID.store(0, Release);
+    PENDING.store(0, Release);
     CPU.store(NONE, Release);
     POOL.store(0, Release);
-    EVENT.store(0, Release);
+    PENDING.store(0, Release);
     WINDOWS.store(0, Release);
     QUIESCED.store(0, Release);
     BAR_BASE.store(0, Release);
@@ -151,7 +193,7 @@ fn quiesce() {
     // Without MSI we cannot wait for HC halt; clear soft state so a dead owner
     // cannot wake a peer. BAR MMIO stays mapped until the next bind.
     QUIESCED.store(1, Release);
-    EVENT.store(0, Release);
+    PENDING.store(0, Release);
     unsafe { asm!("dsb sy", options(nostack)) }
 }
 
@@ -177,11 +219,12 @@ fn bind(pid: u64, pool: u64) -> Result<u64, u64> {
     if POISON.load(Acquire) != 0 || CPU.load(Acquire) != NONE {
         return Err(2);
     }
-    let (base, size, backend) = {
+    let (base, size, backend, intid) = {
         #[cfg(board = "qemu_virt")]
         {
             let bar = unsafe { kernel::hal::qemu_virt::pci::probe_xhci_bar0() }.ok_or(5u64)?;
-            (bar.base, bar.size, USB_BACKEND_XHCI_PCI)
+            let intid = kernel::hal::qemu_virt::pci::intx_intid(bar.devfn, bar.pin).ok_or(5u64)?;
+            (bar.base, bar.size, USB_BACKEND_XHCI_PCI, intid)
         }
         #[cfg(board = "rpi_zero2w")]
         {
@@ -189,6 +232,7 @@ fn bind(pid: u64, pool: u64) -> Result<u64, u64> {
                 kernel::usb_dwc2::MMIO_BASE,
                 kernel::usb_dwc2::MMIO_SIZE,
                 USB_BACKEND_DWC2,
+                kernel::bsp::gic::usb::IRQ,
             )
         }
     };
@@ -200,13 +244,23 @@ fn bind(pid: u64, pool: u64) -> Result<u64, u64> {
     POOL_PA.store(pa as u64, Release);
     POOL_BUS.store(bus, Release);
     POOL.store(pool, Release);
-    EVENT.store(0, Release);
+    PENDING.store(0, Release);
     QUIESCED.store(0, Release);
     BAR_BASE.store(base, Release);
     BAR_SIZE.store(size, Release);
     WINDOWS.store(1, Release);
     BACKEND.store(backend, Release);
+    INTID.store(u64::from(intid), Release);
+    PENDING.store(0, Release);
     CPU.store(sched::cpu_id() as u64, Release);
+    line_route(sched::cpu_id());
+    // Armed from bind: an IRQ that lands between two waits stays pending for the next wait.
+    line_unmask();
+    kernel::bsp::uart::puts("usb: irq intid=");
+    kernel::bsp::uart::put_u64_decimal(u64::from(intid));
+    kernel::bsp::uart::puts(" cpu=");
+    kernel::bsp::uart::put_u64_decimal(sched::cpu_id() as u64);
+    kernel::bsp::uart::puts("\n");
     Ok(backend)
 }
 
@@ -279,8 +333,18 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, _c: u64) -> Result<u64, u6
         135 => map_window(i, a),
         137 => bus_addr(a, if b == 0 { 4096 } else { b }),
         138 => {
+            if !pending() {
+                line_unmask();
+            }
             wait(i, Block::Usb, a)?;
-            Ok(EVENT.swap(0, AcqRel))
+            Ok(PENDING.load(Acquire))
+        }
+        140 => {
+            policy::usb_ack(PENDING.load(Acquire), a)?;
+            PENDING.store(0, Release);
+            unsafe { asm!("dsb sy", options(nostack)) }
+            line_unmask();
+            Ok(0)
         }
         139 => {
             cleanup(i);

@@ -190,9 +190,16 @@ impl UsbHost {
     pub fn bus_addr(&self, offset: usize, len: usize) -> Result<u64, u64> {
         invoke(137, offset as u64, len as u64, 0)
     }
-    /// Wait for a host-controller edge. No IRQ is wired for qemu-xhci yet.
+    /// Blocks until the controller IRQ fires or the absolute `deadline_ns` passes.
+    ///
+    /// Returns the event sequence to pass to [`Self::ack()`]. `Err(6)` means the deadline passed.
     pub fn wait(&self, deadline_ns: u64) -> Result<u64, u64> {
         invoke(138, deadline_ns, 0, 0)
+    }
+
+    /// Re-arms the controller line for `event`. Clear the device interrupt source first.
+    pub fn ack(&self, event: u64) -> Result<(), u64> {
+        invoke(140, event, 0, 0).map(|_| ())
     }
     /// Soft quiesce + unpin. Hardware HC halt needs a live MMIO window.
     pub fn reset(self) -> Result<(), u64> {

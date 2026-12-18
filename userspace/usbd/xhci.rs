@@ -11,6 +11,7 @@
 //! issue Disable Slot yet.
 
 use crate::enumerate::{self, CONFIG_BUF_LEN};
+use crate::irq::UsbIrq;
 use crate::log::{write_dec, write_hex2, write_hex8, write_msd};
 use crate::transport::{self, XhciBulk};
 use tempori::driver::{Regs, UsbHost};
@@ -26,8 +27,10 @@ use tempori_usb::hub::{
     CLASS_HUB, DESCRIPTOR_TYPE_HUB, HubDescriptor, HubRequest, PortFeature, PortStatus,
     route_string,
 };
+use tempori_usb::irq::{WaitError, complete_with};
 use tempori_usb::msc::{DataDir, XferError};
 use tempori_usb::xhci::ext_caps::{Protocol, ProtocolTable};
+use tempori_usb::xhci::ring::{EventRing, ProducerRing};
 use tempori_usb::xhci::{
     ErstEntry, RING_TRBS, Trb, cap, context_size_64, crcr, dci, doorbell_offset, ep_type,
     max_ports, max_scratchpads, max_slots, op, pool, portsc, portsc_offset, rt, trb_cc, trb_type,
@@ -36,6 +39,11 @@ use tempori_usb::xhci::{
 
 /// Highest hub port a one-tier route string can name (four bits per tier).
 const MAX_ROUTE_PORT: u8 = 15;
+/// `IMAN` Interrupt Enable and Interrupt Pending (RW1C) bits.
+const IMAN_IE: u32 = 1 << 1;
+const IMAN_IP: u32 = 1;
+/// Longest wait for a controller event. The IRQ wakes the wait earlier. This is a watchdog only.
+const WATCHDOG_NS: u64 = 2_000_000_000;
 const REQ_SET_CONFIGURATION: u8 = 9;
 const REQ_CLEAR_FEATURE: u8 = 1;
 const REQ_BOT_RESET: u8 = 0xff;
@@ -58,8 +66,7 @@ struct SlotState {
     slot_id: u8,
     dev_ctx_off: usize,
     ep0_ring_off: usize,
-    ep0_cycle: bool,
-    ep0_idx: usize,
+    ep0: ProducerRing,
     root_port: u8,
     route_string: u32,
     device_speed: u32,
@@ -67,7 +74,7 @@ struct SlotState {
 
 /// xHCI HostController with DMA pool state for rings and BOT buffers.
 pub struct Xhci {
-    host: UsbHost,
+    irq: UsbIrq,
     regs: Regs,
     pool_va: *mut u8,
     op_base: u64,
@@ -75,16 +82,13 @@ pub struct Xhci {
     db_base: u64,
     max_ports: u8,
     ctx64: bool,
-    cmd_cycle: bool,
-    cmd_idx: usize,
-    evt_cycle: bool,
-    evt_idx: usize,
-    ep0_cycle: bool,
-    ep0_idx: usize,
-    ep_out_cycle: bool,
-    ep_out_idx: usize,
-    ep_in_cycle: bool,
-    ep_in_idx: usize,
+    cmd: ProducerRing,
+    events: EventRing,
+    /// Bus address of the event ring segment.
+    evt_bus: u64,
+    ep0: ProducerRing,
+    ep_out: ProducerRing,
+    ep_in: ProducerRing,
     slot_id: u8,
     /// Active output Device Context page for [`Self::slot_id`].
     dev_ctx_off: usize,
@@ -184,7 +188,6 @@ impl Xhci {
         write64(&regs, op_base + op::DCBAAP, dcbaap)?;
 
         let cmd_bus = host.bus_addr(pool::CMD_RING_OFF, 4096)?;
-        init_ring_link(pool_va, pool::CMD_RING_OFF, cmd_bus);
         write64(&regs, op_base + op::CRCR, cmd_bus | crcr::RCS)?;
 
         let evt_bus = host.bus_addr(pool::EVT_RING_OFF, 4096)?;
@@ -201,8 +204,11 @@ impl Xhci {
         let max_slots_en = if slots == 0 { 1 } else { slots };
         regs.write32(op_base + op::CONFIG, max_slots_en);
 
+        // Interrupter 0: no moderation, IRQ enabled; clear a stale pending bit (RW1C).
+        regs.write32(rt_base + rt::IMOD, 0);
+        regs.write32(rt_base + rt::IMAN, IMAN_IE | IMAN_IP);
         let cmd = regs.read32(op_base + op::USBCMD);
-        regs.write32(op_base + op::USBCMD, (cmd & !usbcmd::INTE) | usbcmd::RS);
+        regs.write32(op_base + op::USBCMD, cmd | usbcmd::INTE | usbcmd::RS);
 
         let mut ran = false;
         for _ in 0..100 {
@@ -211,6 +217,7 @@ impl Xhci {
                 ran = true;
                 break;
             }
+            // xHCI §5.4.1: HCH clears within 16 ms after Run (register wait, no IRQ).
             sleep_until(now() + 1_000_000);
         }
         if !ran {
@@ -227,7 +234,7 @@ impl Xhci {
         write_port_ranges(&ports_table);
 
         let mut xhci = Self {
-            host,
+            irq: UsbIrq::new(host),
             regs,
             pool_va,
             op_base,
@@ -235,16 +242,12 @@ impl Xhci {
             db_base,
             max_ports: ports,
             ctx64,
-            cmd_cycle: true,
-            cmd_idx: 0,
-            evt_cycle: true,
-            evt_idx: 0,
-            ep0_cycle: true,
-            ep0_idx: 0,
-            ep_out_cycle: true,
-            ep_out_idx: 0,
-            ep_in_cycle: true,
-            ep_in_idx: 0,
+            cmd: ProducerRing::new(RING_TRBS),
+            events: EventRing::new(RING_TRBS),
+            evt_bus,
+            ep0: ProducerRing::new(RING_TRBS),
+            ep_out: ProducerRing::new(RING_TRBS),
+            ep_in: ProducerRing::new(RING_TRBS),
             slot_id: 0,
             dev_ctx_off: pool::DEV_CTX_OFF,
             ep0_ring_off: pool::EP0_RING_OFF,
@@ -266,12 +269,26 @@ impl Xhci {
             return Ok(xhci);
         }
 
-        if let Err(e) = xhci.enumerate_and_bot() {
-            write(b"usbd: xhci enum/BOT stopped err=");
-            write_dec(e as u32);
-            write(b"\n");
-            // Bring-up itself succeeded (Run bit); leave Xhci usable for debug.
-            let _ = e;
+        match xhci.enumerate_and_bot() {
+            Ok(()) => {
+                let Self {
+                    irq,
+                    regs,
+                    rt_base,
+                    op_base,
+                    ..
+                } = &mut xhci;
+                irq.reap(|| ack_source(regs, *rt_base, *op_base));
+                write(b"usbd: irq wakes=");
+                write_dec(xhci.irq.wakes());
+                write(b"\n");
+            }
+            Err(e) => {
+                write(b"usbd: xhci enum/BOT stopped err=");
+                write_dec(e as u32);
+                write(b"\n");
+                // Bring-up itself succeeded (Run bit); leave Xhci usable for debug.
+            }
         }
 
         Ok(xhci)
@@ -310,7 +327,8 @@ impl Xhci {
     ///
     /// This is the first status read of a root hub. The loop is bounded.
     fn scan_ports(&mut self) -> Result<(), u64> {
-        for _ in 0..400u32 {
+        let deadline = now() + WATCHDOG_NS;
+        loop {
             for port in 1..=self.max_ports {
                 if self.ports.protocol_of(port).is_none() {
                     continue;
@@ -323,15 +341,14 @@ impl Xhci {
                 }
                 self.on_port_change(port)?;
             }
-            while let Some(ev) = self.poll_event()? {
-                if ev.trb_type() == trb_type::PORT_STATUS_CHANGE {
-                    self.on_port_change(ev.port_id())?;
-                }
-            }
+            self.drain_events()?;
             if self.pending_len > 0 {
                 return Ok(());
             }
-            sleep_until(now() + 5_000_000);
+            // The next attach arrives as a Port Status Change event.
+            if self.next_event(deadline).is_err() {
+                break;
+            }
         }
         write(b"usbd: xhci port CCS timeout\n");
         for port in 1..=self.max_ports {
@@ -435,6 +452,7 @@ impl Xhci {
                     self.clear_port_change(port)?;
                     return Ok(());
                 }
+                // USB 3.2 §7.5.4: link training to U0 posts no event on every controller; poll PORTSC.
                 sleep_until(now() + 1_000_000);
             }
         }
@@ -484,6 +502,7 @@ impl Xhci {
             .saturating_mul(2)
             .max(50);
         for _ in 0..(settle_ms + 9) / 10 {
+            // USB 2.0 §11.11: hub bPwrOn2PwrGood settle after port power.
             sleep_until(now() + 10_000_000);
         }
 
@@ -497,6 +516,7 @@ impl Xhci {
             if connected != 0 {
                 break;
             }
+            // USB 2.0 §11.11: hub port status needs the hub interrupt endpoint, which `usbd` does not read.
             sleep_until(now() + 5_000_000);
         }
         if connected == 0 {
@@ -543,6 +563,7 @@ impl Xhci {
                 enabled = true;
                 break;
             }
+            // USB 2.0 §7.1.7.5: TDRSTR, hold hub port reset for at least 50 ms.
             sleep_until(now() + 5_000_000);
         }
         if !enabled {
@@ -582,8 +603,7 @@ impl Xhci {
             slot_id: self.slot_id,
             dev_ctx_off: self.dev_ctx_off,
             ep0_ring_off: self.ep0_ring_off,
-            ep0_cycle: self.ep0_cycle,
-            ep0_idx: self.ep0_idx,
+            ep0: self.ep0,
             root_port: self.root_port,
             route_string: self.route_string,
             device_speed: self.device_speed,
@@ -595,8 +615,7 @@ impl Xhci {
         self.slot_id = state.slot_id;
         self.dev_ctx_off = state.dev_ctx_off;
         self.ep0_ring_off = state.ep0_ring_off;
-        self.ep0_cycle = state.ep0_cycle;
-        self.ep0_idx = state.ep0_idx;
+        self.ep0 = state.ep0;
         self.root_port = state.root_port;
         self.route_string = state.route_string;
         self.device_speed = state.device_speed;
@@ -615,9 +634,9 @@ impl Xhci {
     ) -> Result<(), u64> {
         let _ = (is_hub, nbr_ports); // Hub bit applied in Configure Endpoint.
         // Drain any port-status events from the reset.
-        let _ = self.drain_events_until(trb_type::COMMAND_COMPLETION, 0, 5);
+        self.drain_events()?;
 
-        self.enqueue_cmd(Trb::enable_slot(self.cmd_cycle))?;
+        self.enqueue_cmd(Trb::enable_slot(self.cmd.cycle()))?;
         self.doorbell(0, 0)?;
         let ev = self.wait_cmd_completion()?;
         if ev.completion_code() != trb_cc::SUCCESS {
@@ -641,15 +660,15 @@ impl Xhci {
         self.init_ep_ring(ep0_ring_off)?;
         self.build_address_input(speed, root_port, route_string, ep0_ring_off)?;
 
-        let input_bus = self.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
-        let dev_bus = self.host.bus_addr(dev_ctx_off, 4096)?;
+        let input_bus = self.irq.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
+        let dev_bus = self.irq.host.bus_addr(dev_ctx_off, 4096)?;
         unsafe {
             let dcbaa = self.pool_va.add(pool::DCBAA_OFF) as *mut u64;
             dcbaa.add(slot as usize).write_volatile(dev_bus);
             core::ptr::write_bytes(self.pool_va.add(dev_ctx_off), 0, 0x1000);
         }
 
-        self.enqueue_cmd(Trb::address_device(input_bus, slot, self.cmd_cycle))?;
+        self.enqueue_cmd(Trb::address_device(input_bus, slot, self.cmd.cycle()))?;
         self.doorbell(0, 0)?;
         let ev = self.wait_cmd_completion()?;
         if ev.completion_code() != trb_cc::SUCCESS {
@@ -686,11 +705,11 @@ impl Xhci {
         let ep0_off = pool::INPUT_CTX_OFF + 2 * cs;
         let dw1 = (3 << 1) | (ep_type::CONTROL << 3) | ((actual as u32) << 16);
         self.write_ctx_u32(ep0_off, 4, dw1)?;
-        let input_bus = self.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
+        let input_bus = self.irq.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
         self.enqueue_cmd(Trb::evaluate_context(
             input_bus,
             self.slot_id,
-            self.cmd_cycle,
+            self.cmd.cycle(),
         ))?;
         self.doorbell(0, 0)?;
         let ev = self.wait_cmd_completion()?;
@@ -726,7 +745,7 @@ impl Xhci {
         self.write_ctx_u32(slot_off, 4, dw1)?;
 
         let ep0_off = slot_off + cs;
-        let ep0_bus = self.host.bus_addr(ep0_ring_off, 4096)?;
+        let ep0_bus = self.irq.host.bus_addr(ep0_ring_off, 4096)?;
         // EP0: Control Bi, CErr=3, Max Packet Size, dequeue | DCS=1.
         let ep_dw1 = (3 << 1) | (ep_type::CONTROL << 3) | ((default_ep0_mps(speed) as u32) << 16);
         self.write_ctx_u32(ep0_off, 0, 0)?;
@@ -753,11 +772,11 @@ impl Xhci {
         self.write_ctx_u32(slot_off, 0, dw0)?;
         self.write_ctx_u32(slot_off, 4, dw1)?;
 
-        let input_bus = self.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
+        let input_bus = self.irq.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
         self.enqueue_cmd(Trb::configure_endpoint(
             input_bus,
             self.slot_id,
-            self.cmd_cycle,
+            self.cmd.cycle(),
         ))?;
         self.doorbell(0, 0)?;
         let ev = self.wait_cmd_completion()?;
@@ -798,8 +817,8 @@ impl Xhci {
         self.write_ctx_u32(slot_off, 0, dw0)?;
         self.write_ctx_u32(slot_off, 4, dw1)?;
 
-        let out_bus = self.host.bus_addr(pool::EP_OUT_RING_OFF, 4096)?;
-        let in_bus = self.host.bus_addr(pool::EP_IN_RING_OFF, 4096)?;
+        let out_bus = self.irq.host.bus_addr(pool::EP_OUT_RING_OFF, 4096)?;
+        let in_bus = self.irq.host.bus_addr(pool::EP_IN_RING_OFF, 4096)?;
         self.write_ep_ctx(
             slot_off + cs * dci_out as usize,
             ep_type::BULK_OUT,
@@ -813,11 +832,11 @@ impl Xhci {
             &msd.bulk_in,
         )?;
 
-        let input_bus = self.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
+        let input_bus = self.irq.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
         self.enqueue_cmd(Trb::configure_endpoint(
             input_bus,
             self.slot_id,
-            self.cmd_cycle,
+            self.cmd.cycle(),
         ))?;
         self.doorbell(0, 0)?;
         let ev = self.wait_cmd_completion()?;
@@ -935,90 +954,46 @@ impl Xhci {
         unsafe {
             core::ptr::write_bytes(self.pool_va.add(ring_off), 0, 0x1000);
         }
-        let bus = self.host.bus_addr(ring_off, 4096)?;
-        init_ring_link(self.pool_va, ring_off, bus);
         if ring_off == pool::EP0_RING_OFF || ring_off == pool::EP0_RING2_OFF {
-            self.ep0_cycle = true;
-            self.ep0_idx = 0;
+            self.ep0 = ProducerRing::new(RING_TRBS);
         } else if ring_off == pool::EP_OUT_RING_OFF {
-            self.ep_out_cycle = true;
-            self.ep_out_idx = 0;
+            self.ep_out = ProducerRing::new(RING_TRBS);
         } else if ring_off == pool::EP_IN_RING_OFF {
-            self.ep_in_cycle = true;
-            self.ep_in_idx = 0;
+            self.ep_in = ProducerRing::new(RING_TRBS);
         }
         Ok(())
     }
 
-    fn enqueue_cmd(&mut self, mut trb: Trb) -> Result<(), u64> {
-        if self.cmd_idx >= RING_TRBS - 1 {
-            return Err(5);
-        }
-        // Preserve type/flags from constructor; force cycle bit.
-        if self.cmd_cycle {
-            trb.d3 |= 1;
-        } else {
-            trb.d3 &= !1;
-        }
-        unsafe {
-            let p = self.pool_va.add(pool::CMD_RING_OFF + self.cmd_idx * 16) as *mut Trb;
-            p.write_volatile(trb);
-        }
-        self.cmd_idx += 1;
+    /// Pushes `trb` onto the ring at pool offset `ring_off`. The ring writes the link TRB at the
+    /// last slot and wraps.
+    fn push_trb(
+        &mut self,
+        ring: fn(&mut Self) -> &mut ProducerRing,
+        ring_off: usize,
+        trb: Trb,
+    ) -> Result<(), u64> {
+        let bus = self.irq.host.bus_addr(ring_off, 4096)?;
+        let slots = unsafe {
+            core::slice::from_raw_parts_mut(self.pool_va.add(ring_off) as *mut Trb, RING_TRBS)
+        };
+        ring(self).push(slots, trb, bus);
         Ok(())
     }
 
-    fn enqueue_ep0(&mut self, mut trb: Trb) -> Result<(), u64> {
-        if self.ep0_idx >= RING_TRBS - 1 {
-            return Err(5);
-        }
-        if self.ep0_cycle {
-            trb.d3 |= 1;
-        } else {
-            trb.d3 &= !1;
-        }
-        unsafe {
-            let p = self.pool_va.add(self.ep0_ring_off + self.ep0_idx * 16) as *mut Trb;
-            p.write_volatile(trb);
-        }
-        self.ep0_idx += 1;
-        Ok(())
+    fn enqueue_cmd(&mut self, trb: Trb) -> Result<(), u64> {
+        self.push_trb(|x| &mut x.cmd, pool::CMD_RING_OFF, trb)
     }
 
-    fn enqueue_ep_out(&mut self, mut trb: Trb) -> Result<(), u64> {
-        if self.ep_out_idx >= RING_TRBS - 1 {
-            return Err(5);
-        }
-        if self.ep_out_cycle {
-            trb.d3 |= 1;
-        } else {
-            trb.d3 &= !1;
-        }
-        unsafe {
-            let p = self
-                .pool_va
-                .add(pool::EP_OUT_RING_OFF + self.ep_out_idx * 16) as *mut Trb;
-            p.write_volatile(trb);
-        }
-        self.ep_out_idx += 1;
-        Ok(())
+    fn enqueue_ep0(&mut self, trb: Trb) -> Result<(), u64> {
+        self.push_trb(|x| &mut x.ep0, self.ep0_ring_off, trb)
     }
 
-    fn enqueue_ep_in(&mut self, mut trb: Trb) -> Result<(), u64> {
-        if self.ep_in_idx >= RING_TRBS - 1 {
-            return Err(5);
-        }
-        if self.ep_in_cycle {
-            trb.d3 |= 1;
-        } else {
-            trb.d3 &= !1;
-        }
-        unsafe {
-            let p = self.pool_va.add(pool::EP_IN_RING_OFF + self.ep_in_idx * 16) as *mut Trb;
-            p.write_volatile(trb);
-        }
-        self.ep_in_idx += 1;
-        Ok(())
+    fn enqueue_ep_out(&mut self, trb: Trb) -> Result<(), u64> {
+        self.push_trb(|x| &mut x.ep_out, pool::EP_OUT_RING_OFF, trb)
+    }
+
+    fn enqueue_ep_in(&mut self, trb: Trb) -> Result<(), u64> {
+        self.push_trb(|x| &mut x.ep_in, pool::EP_IN_RING_OFF, trb)
     }
 
     fn doorbell(&self, slot: u8, target: u8) -> Result<(), u64> {
@@ -1027,41 +1002,56 @@ impl Xhci {
         Ok(())
     }
 
-    fn wait_cmd_completion(&mut self) -> Result<Trb, u64> {
-        for _ in 0..500 {
-            if let Some(ev) = self.poll_event()? {
-                match ev.trb_type() {
-                    trb_type::COMMAND_COMPLETION => return Ok(ev),
-                    trb_type::PORT_STATUS_CHANGE => {
-                        self.on_port_change(ev.port_id())?;
-                    }
-                    _ => {}
-                }
-            } else {
-                sleep_until(now() + 1_000_000);
+    /// Blocks for the next event of any type and returns it. Port changes are handled first.
+    ///
+    /// The controller IRQ wakes the call. `deadline_ns` is only a watchdog.
+    fn next_event(&mut self, deadline_ns: u64) -> Result<Trb, u64> {
+        let Self {
+            irq,
+            events,
+            regs,
+            pool_va,
+            rt_base,
+            op_base,
+            evt_bus,
+            ..
+        } = self;
+        let ev = complete_with(
+            irq,
+            deadline_ns,
+            || pop_event(events, *pool_va, regs, *rt_base, *evt_bus),
+            || ack_source(regs, *rt_base, *op_base),
+        )
+        .map_err(watchdog_code)?;
+        if ev.trb_type() == trb_type::PORT_STATUS_CHANGE {
+            self.on_port_change(ev.port_id())?;
+        }
+        Ok(ev)
+    }
+
+    /// Blocks until an event of type `want` arrives. Other events are consumed.
+    fn wait_event(&mut self, want: u32) -> Result<Trb, u64> {
+        let deadline = now() + WATCHDOG_NS;
+        loop {
+            let ev = self.next_event(deadline)?;
+            if ev.trb_type() == want {
+                return Ok(ev);
             }
         }
-        write(b"usbd: xhci cmd completion timeout\n");
-        Err(6)
+    }
+
+    fn wait_cmd_completion(&mut self) -> Result<Trb, u64> {
+        self.wait_event(trb_type::COMMAND_COMPLETION)
+            .inspect_err(|_| {
+                write(b"usbd: xhci cmd completion timeout\n");
+            })
     }
 
     /// Waits for the next Transfer Event and returns `(completion code, residual bytes)`.
     fn wait_transfer_event(&mut self) -> Result<(u32, u32), u64> {
-        for _ in 0..500 {
-            if let Some(ev) = self.poll_event()? {
-                match ev.trb_type() {
-                    trb_type::TRANSFER_EVENT => return Ok((ev.completion_code(), ev.residual())),
-                    trb_type::PORT_STATUS_CHANGE => {
-                        self.on_port_change(ev.port_id())?;
-                    }
-                    _ => {}
-                }
-            } else {
-                sleep_until(now() + 1_000_000);
-            }
-        }
-        write(b"usbd: xhci transfer timeout\n");
-        Err(6)
+        self.wait_event(trb_type::TRANSFER_EVENT)
+            .map(|ev| (ev.completion_code(), ev.residual()))
+            .inspect_err(|_| write(b"usbd: xhci transfer timeout\n"))
     }
 
     fn wait_transfer_ok(&mut self) -> Result<(), u64> {
@@ -1075,53 +1065,24 @@ impl Xhci {
         Err(6)
     }
 
-    fn drain_events_until(
-        &mut self,
-        want: u32,
-        _slot: u8,
-        max_idle: u32,
-    ) -> Result<Option<Trb>, u64> {
-        let mut idle = 0u32;
-        while idle < max_idle {
-            if let Some(ev) = self.poll_event()? {
-                idle = 0;
-                if ev.trb_type() == want {
-                    return Ok(Some(ev));
-                }
-                if ev.trb_type() == trb_type::PORT_STATUS_CHANGE {
-                    self.on_port_change(ev.port_id())?;
-                }
-            } else {
-                idle += 1;
-                sleep_until(now() + 500_000);
+    /// Consumes every event that is already queued, without blocking.
+    fn drain_events(&mut self) -> Result<(), u64> {
+        while let Some(ev) = self.poll_event()? {
+            if ev.trb_type() == trb_type::PORT_STATUS_CHANGE {
+                self.on_port_change(ev.port_id())?;
             }
         }
-        Ok(None)
+        Ok(())
     }
 
     fn poll_event(&mut self) -> Result<Option<Trb>, u64> {
-        let trb = unsafe {
-            let p = self.pool_va.add(pool::EVT_RING_OFF + self.evt_idx * 16) as *const Trb;
-            p.read_volatile()
-        };
-        if trb.cycle() != self.evt_cycle {
-            return Ok(None);
-        }
-        self.evt_idx += 1;
-        if self.evt_idx == RING_TRBS {
-            self.evt_idx = 0;
-            self.evt_cycle = !self.evt_cycle;
-        }
-        // Advance ERDP to next dequeue position (clear EHB).
-        let evt_bus = self.host.bus_addr(pool::EVT_RING_OFF, 4096)?;
-        let erdp = evt_bus + (self.evt_idx as u64) * 16;
-        write64(&self.regs, self.rt_base + rt::ERDP, erdp)?;
-        // Clear USBSTS EINT if set (RW1C).
-        let sts = self.regs.read32(self.op_base + op::USBSTS);
-        if sts & usbsts::EINT != 0 {
-            self.regs.write32(self.op_base + op::USBSTS, usbsts::EINT);
-        }
-        Ok(Some(trb))
+        Ok(pop_event(
+            &mut self.events,
+            self.pool_va,
+            &self.regs,
+            self.rt_base,
+            self.evt_bus,
+        ))
     }
 
     fn clear_port_change(&self, port: u8) -> Result<(), u64> {
@@ -1166,7 +1127,8 @@ impl HostController for Xhci {
         self.regs.write32(off, v);
 
         let mut ped = false;
-        for _ in 0..500 {
+        let deadline = now() + WATCHDOG_NS;
+        loop {
             let s = self.regs.read32(off);
             if s & portsc::PR == 0 && s & portsc::PED != 0 {
                 ped = true;
@@ -1183,13 +1145,10 @@ impl HostController for Xhci {
                     .write32(off, (s & portsc::PRESERVE) | clear | portsc::PP);
                 break;
             }
-            // Consume PSC events while waiting.
-            while let Some(ev) = self.poll_event()? {
-                if ev.trb_type() == trb_type::PORT_STATUS_CHANGE {
-                    // already clearing via PORTSC poll
-                }
+            // Reset completion posts a Port Status Change event (PRC).
+            if self.next_event(deadline).is_err() {
+                break;
             }
-            sleep_until(now() + 1_000_000);
         }
         if !ped {
             write(b"usbd: xhci port reset PED timeout PORTSC=0x");
@@ -1225,10 +1184,10 @@ impl HostController for Xhci {
         } else {
             2
         };
-        self.enqueue_ep0(Trb::setup_stage(pkt, trt, self.ep0_cycle))?;
+        self.enqueue_ep0(Trb::setup_stage(pkt, trt, self.ep0.cycle()))?;
 
         if has_data {
-            let xfer_page = self.host.bus_addr(pool::XFER_BUF_OFF, 4096)?;
+            let xfer_page = self.irq.host.bus_addr(pool::XFER_BUF_OFF, 4096)?;
             let ctrl_bus = xfer_page + xfer_off::CTRL as u64;
             if !dir_in {
                 unsafe {
@@ -1251,14 +1210,14 @@ impl HostController for Xhci {
                 ctrl_bus,
                 len as u32,
                 dir_in,
-                self.ep0_cycle,
+                self.ep0.cycle(),
                 false,
             ))?;
         }
 
         // Status DIR: IN if no data or OUT data; OUT if IN data.
         let status_in = !has_data || !dir_in;
-        self.enqueue_ep0(Trb::status_stage(status_in, self.ep0_cycle, true))?;
+        self.enqueue_ep0(Trb::status_stage(status_in, self.ep0.cycle(), true))?;
         self.doorbell(self.slot_id, 1)?;
         self.wait_transfer_ok()?;
 
@@ -1308,8 +1267,13 @@ impl Xhci {
         unsafe {
             core::ptr::copy_nonoverlapping(data.as_ptr(), self.data_va(), data.len());
         }
-        self.enqueue_ep_out(Trb::normal(bus, data.len() as u32, self.ep_out_cycle, true))
-            .map_err(|_| XferError::Device)?;
+        self.enqueue_ep_out(Trb::normal(
+            bus,
+            data.len() as u32,
+            self.ep_out.cycle(),
+            true,
+        ))
+        .map_err(|_| XferError::Device)?;
         self.doorbell(self.slot_id, dci(msd.bulk_out.number, false))
             .map_err(|_| XferError::Device)?;
         let residual = self.finish_bulk(data.len())?;
@@ -1323,7 +1287,7 @@ impl Xhci {
         unsafe {
             core::ptr::write_bytes(self.data_va(), 0, buf.len());
         }
-        self.enqueue_ep_in(Trb::normal(bus, buf.len() as u32, self.ep_in_cycle, true))
+        self.enqueue_ep_in(Trb::normal(bus, buf.len() as u32, self.ep_in.cycle(), true))
             .map_err(|_| XferError::Device)?;
         self.doorbell(self.slot_id, dci(msd.bulk_in.number, true))
             .map_err(|_| XferError::Device)?;
@@ -1344,21 +1308,22 @@ impl Xhci {
                 msd.bulk_in,
                 true,
                 pool::EP_IN_RING_OFF,
-                self.ep_in_idx,
-                self.ep_in_cycle,
+                self.ep_in.index(),
+                self.ep_in.cycle(),
             ),
             DataDir::Out => (
                 msd.bulk_out,
                 false,
                 pool::EP_OUT_RING_OFF,
-                self.ep_out_idx,
-                self.ep_out_cycle,
+                self.ep_out.index(),
+                self.ep_out.cycle(),
             ),
         };
         let index = dci(ep.number, dir_in);
         if self.ep_state(index) == EP_STATE_HALTED {
-            self.command_ok(Trb::reset_endpoint(self.slot_id, index, self.cmd_cycle))?;
+            self.command_ok(Trb::reset_endpoint(self.slot_id, index, self.cmd.cycle()))?;
             let ring_bus = self
+                .irq
                 .host
                 .bus_addr(ring_off, 4096)
                 .map_err(|_| XferError::Device)?;
@@ -1368,7 +1333,7 @@ impl Xhci {
                 cycle,
                 self.slot_id,
                 index,
-                self.cmd_cycle,
+                self.cmd.cycle(),
             ))?;
         }
         let setup = SetupPacket {
@@ -1410,6 +1375,7 @@ impl Xhci {
 
     fn data_bus(&self) -> Result<u64, XferError> {
         let page = self
+            .irq
             .host
             .bus_addr(pool::XFER_BUF_OFF, 4096)
             .map_err(|_| XferError::Device)?;
@@ -1465,14 +1431,39 @@ fn xfer_error_code(e: XferError) -> u64 {
     }
 }
 
-fn init_ring_link(pool_va: *mut u8, ring_off: usize, ring_bus: u64) {
-    let link = Trb::link(ring_bus, true, true);
-    unsafe {
-        let slot = pool_va.add(ring_off + (RING_TRBS - 1) * 16) as *mut Trb;
-        slot.write_volatile(link);
-    }
+/// Takes the next event off the ring and moves `ERDP` past it.
+fn pop_event(
+    events: &mut EventRing,
+    pool_va: *mut u8,
+    regs: &Regs,
+    rt_base: u64,
+    evt_bus: u64,
+) -> Option<Trb> {
+    let ring = unsafe {
+        core::slice::from_raw_parts(pool_va.add(pool::EVT_RING_OFF) as *const Trb, RING_TRBS)
+    };
+    let trb = events.pop(ring)?;
+    let erdp = events.erdp(evt_bus);
+    regs.write32(rt_base + rt::ERDP, erdp as u32);
+    regs.write32(rt_base + rt::ERDP + 4, (erdp >> 32) as u32);
+    Some(trb)
 }
 
+/// Clears the controller interrupt source so the level line can drop: `IMAN.IP`, then
+/// `USBSTS.EINT`.
+fn ack_source(regs: &Regs, rt_base: u64, op_base: u64) {
+    regs.write32(rt_base + rt::IMAN, IMAN_IE | IMAN_IP);
+    regs.write32(op_base + op::USBSTS, usbsts::EINT);
+}
+
+fn watchdog_code(e: WaitError) -> u64 {
+    if e == WaitError::Watchdog {
+        write(b"usbd: xhci watchdog\n");
+    }
+    u64::from(e)
+}
+
+/// Spec wait: xHCI §5.4.1 allows 16 ms for `HCH`, and the reset to clear `HCRST`.
 fn halt_and_reset(regs: &Regs, op_base: u64) -> Result<(), u64> {
     let sts = regs.read32(op_base + op::USBSTS);
     if sts & usbsts::HCH == 0 {
@@ -1482,6 +1473,7 @@ fn halt_and_reset(regs: &Regs, op_base: u64) -> Result<(), u64> {
             if regs.read32(op_base + op::USBSTS) & usbsts::HCH != 0 {
                 break;
             }
+            // xHCI §5.4.1: HCH clears within 16 ms after Run/Stop is cleared (register wait).
             sleep_until(now() + 1_000_000);
         }
     }
@@ -1493,6 +1485,7 @@ fn halt_and_reset(regs: &Regs, op_base: u64) -> Result<(), u64> {
         if c & usbcmd::HCRST == 0 && s & usbsts::CNR == 0 {
             return Ok(());
         }
+        // xHCI §5.4.1: HCRST clears within 1 ms (register wait).
         sleep_until(now() + 1_000_000);
     }
     Err(6)

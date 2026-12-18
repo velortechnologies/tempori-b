@@ -867,7 +867,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         #[cfg(board = "qemu_virt")]
         109..=115 => virtio::call(i, op, a, b, c),
         #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
-        132..=139 => usb::call(i, op, a, b, c),
+        132..=140 => usb::call(i, op, a, b, c),
         #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         100..=108 => driver::call(i, op, a, b),
         90..=98 => inspect::call(i, op, a, b, c),

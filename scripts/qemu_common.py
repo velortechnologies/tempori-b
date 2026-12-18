@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import select
 import signal
 import shutil
@@ -81,6 +82,21 @@ def stream_until(proc, needles, timeout, *, echo=True):
         for n in needles:
             found[n] = found[n] or n in data
     return found, bytes(data)
+
+
+def irq_wakes(serial: bytes) -> int:
+    """IRQ deliveries `usbd` reports on `usbd: irq wakes=<n>` (0 when the line is missing)."""
+    m = re.search(rb"usbd: irq wakes=([0-9]+)\n", serial)
+    return int(m.group(1)) if m else 0
+
+
+def require_irq_wakes(name: str, serial: bytes) -> None:
+    """Exit unless the controller IRQ woke `usbd` at least once."""
+    if irq_wakes(serial) == 0:
+        raise SystemExit(
+            f"{name} FAILED; no `usbd: irq wakes=<n>` with n > 0\n--- serial ---\n"
+            + serial.decode(errors="replace")[-4000:]
+        )
 
 
 def qemu_machine() -> str:

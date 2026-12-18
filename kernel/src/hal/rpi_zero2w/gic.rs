@@ -20,8 +20,23 @@ const MBOX0_SET: u64 = LOCAL_BASE + 0x80;
 /// Mailbox 0 read/clear — +0x10*core.
 const MBOX0_CLR: u64 = LOCAL_BASE + 0xc0;
 
+/// GPU IRQ routing — bits 1:0 pick the core for IRQ, bits 3:2 for FIQ.
+#[cfg(feature = "smp")]
+const GPU_INT_ROUTING: u64 = LOCAL_BASE + 0x0c;
+/// ARMCTRL pending-1 (GPU IRQs 0..31).
+#[cfg(feature = "smp")]
+const ARMCTRL_PENDING1: u64 = super::ARMCTRL_IC_BASE + 0x04;
+/// ARMCTRL enable-1 / disable-1 (GPU IRQs 0..31).
+#[cfg(feature = "smp")]
+const ARMCTRL_ENABLE1: u64 = super::ARMCTRL_IC_BASE + 0x10;
+#[cfg(feature = "smp")]
+const ARMCTRL_DISABLE1: u64 = super::ARMCTRL_IC_BASE + 0x1c;
+
 const CNTPNS_BIT: u32 = 1 << 1;
 const MAILBOX0_BIT: u32 = 1 << 4;
+/// Core IRQ source: GPU interrupt line (ARMCTRL).
+#[cfg(feature = "smp")]
+const GPU_BIT: u32 = 1 << 8;
 
 /// Synthetic IAR id for mailbox-0 IPI (matches virt/rpi4 `MAIL_SGI` usage).
 #[cfg(feature = "smp")]
@@ -62,9 +77,31 @@ pub fn iar1() -> u32 {
         {
             1023
         }
+    } else if gpu_irq(src) {
+        usb_irq(src)
     } else {
         1023
     }
+}
+
+#[cfg(feature = "smp")]
+fn gpu_irq(src: u32) -> bool {
+    src & GPU_BIT != 0
+}
+
+#[cfg(not(feature = "smp"))]
+fn gpu_irq(_src: u32) -> bool {
+    false
+}
+
+#[cfg(feature = "smp")]
+fn usb_irq(src: u32) -> u32 {
+    crate::driver_policy::zero_decode_irq(src, mmio::read32(ARMCTRL_PENDING1))
+}
+
+#[cfg(not(feature = "smp"))]
+fn usb_irq(_src: u32) -> u32 {
+    1023
 }
 
 #[inline]
@@ -101,4 +138,33 @@ pub mod uart1 {
     pub fn unmask() {}
     pub fn clear() {}
     pub fn route(_cpu: usize) {}
+}
+
+/// DWC2 on the legacy ARMCTRL: GPU IRQ 9, steered to one core by the BCM2836 routing register.
+#[cfg(feature = "smp")]
+pub mod usb {
+    use super::*;
+
+    /// Synthetic INTID reported by [`iar1()`].
+    pub const IRQ: u32 = crate::driver_policy::ZERO_USB_IRQ;
+    const BIT: u32 = 1 << 9;
+
+    /// Masks the line.
+    pub fn mask() {
+        mmio::write32(ARMCTRL_DISABLE1, BIT);
+        unsafe { asm!("dsb sy", options(nostack)) }
+    }
+
+    /// Unmasks the line.
+    pub fn unmask() {
+        unsafe { asm!("dsb sy", options(nostack)) }
+        mmio::write32(ARMCTRL_ENABLE1, BIT);
+    }
+
+    /// Steers GPU IRQs to `cpu`. Leaves the line masked.
+    pub fn route(cpu: usize) {
+        assert!(cpu < 4);
+        mask();
+        mmio::write32(GPU_INT_ROUTING, cpu as u32);
+    }
 }
