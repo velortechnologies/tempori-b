@@ -1,10 +1,10 @@
 # USB host leases · Driver SDK
 
-Extends the exclusive Device grant path (`Device::Usb0`) used by UART, fw_cfg
-and VirtIO. One controller lease per process; the supervisor grants before
-resume. No EL0-supplied physical addresses, IOVA or IRQ numbers.
+`Device::Usb0` extends the exclusive Device grant path used by UART, fw_cfg and
+VirtIO. One controller lease per process. The supervisor grants before resume.
+EL0 never supplies a physical address, an IOVA or an IRQ number.
 
-See also [drivers](drivers.md), [usb](usb.md), [network](network.md) (VirtIO DMA).
+See also [drivers](drivers.md), [usb](usb.md), [network](network.md).
 
 ## Grant
 
@@ -12,104 +12,99 @@ See also [drivers](drivers.md), [usb](usb.md), [network](network.md) (VirtIO DMA
 tempori::driver::grant(pid, Device::Usb0)?;
 ```
 
-Requires the Driver SDK profile (`user=drivers` / `drivers=virt`, `ENABLE=1`).
-The net profile (`ENABLE=2`) remains VirtIO-only. Ownership is exclusive: a
-process may hold at most one of UART1 / FwCfg / Virtio0 / Usb0.
+This needs the Driver SDK profile (`user=usb` sets it). A process holds at most
+one of UART1, FwCfg, Virtio0 and Usb0.
 
-## Bind and DMA pool
+## Bind, pool and bus addresses
 
 ```text
 let pool = shm::create(USB_POOL_PAGES)?;
-let host = UsbHost::bind(pool)?; // backend = XhciPci on qemu_virt today
-let bus = host.bus_addr(0, 4096)?; // identity PA on QEMU virt (no IOMMU)
-let cap = host.read(0, 0)?;        // CAPLENGTH dword at BAR0+0 when live
+let va = pool.map(Access::ReadWrite)?;  // before bind
+let host = UsbHost::bind(pool)?;        // backend id
+let bus = host.bus_addr(0, 4096)?;      // address the controller sees
 ```
 
-The kernel pins a **private** 16-page SHM object for command/event/transfer
-rings and device contexts. `bus_addr` resolves a page-aligned span to a bus
-address; EL0 never learns an arbitrary PA. On QEMU `virt` DMA is coherent and
-identity-mapped — not a general IOMMU API.
+The kernel pins the pool. `bus_addr` returns the bus address of a page-aligned
+span. The kernel reads the `/soc` `dma-ranges` window from the boot DTB and
+translates the pool once at bind (`DmaRange::to_bus`). On `virt` the window is
+identity. On Zero the window is the GPU bus alias. Zero bind fails with
+`usb: no dma-ranges` when the DTB has no window.
 
 ## Resource catalogue
 
-| Backend | Window | Size | MMIO live on qemu_virt |
-|---|---|---|---|
-| `XhciPci` (1) | BAR0 composite (CAP/OP/RT/doorbell offsets) | from PCI size | **yes** after bind (see PCI below) |
-| `Dwc2` (2) | core @ `0x3f98_0000` / 64 KiB | fixed | **yes** on `rpi-zero2w` kernel smoke (`usb_dwc2`); EL0 bind still blocked |
+| Backend | Window | Board |
+|---|---|---|
+| `XhciPci` (1) | PCI BAR0, size from the BAR | `virt` |
+| `Dwc2` (2) | core at `0x3f98_0000`, 64 KiB | `rpi-zero2w` |
 
-`window_count` / `window(i)` publish the closed catalogue. Bit41 of the window
-word is `mmio_live`. Mediated `read`/`write` succeed for 4-byte aligned offsets
-inside the programmed BAR once bind has completed PCI setup.
+`window_count` and `window(i)` publish the closed catalogue.
 
-## PCI for qemu-xhci (QEMU-only)
+## Register mapping
 
-VirtIO on this tree uses a **fixed** virtio-mmio base. qemu-xhci is a **PCI**
-device (`1b36:000d`); with `-kernel` there is no firmware to assign BARs.
+Op 135 maps the controller window into the lease owner as EL0 Device memory
+(`Regs` in the SDK). `usbd` reads and writes registers directly. The old SVC
+register read and write are retired (op 136 returns error 8).
 
-| Piece | Value / rule |
-|---|---|
-| Machine | `virt,gic-version=3,highmem-ecam=off` (USB scripts / `USB_XHCI=1`) |
-| ECAM | `0x3f00_0000` (default high ECAM at `0x4010_0000_0000` is **not** mapped) |
-| PCI MMIO window | `0x1000_0000` |
-| BAR0 assignment | sized via all-ones probe, placed at `0x1000_0000`, MEM+BusMaster |
-| Identity map | 2 MiB device blocks for ECAM + PCI MMIO (`hal/qemu_virt/mmu.rs`) |
-| Code | `hal/qemu_virt/pci.rs` → Usb0 bind in `primary/dynamic/usb.rs` |
+## Trust model
 
-Without `highmem-ecam=off`, bind returns **5** (ECAM walk sees empty config).
+There is no IOMMU. `usbd` writes bus addresses into TRBs and `HCDMA`, so the
+owner can make the controller read or write any RAM. `Usb0` is a trusted-DMA
+lease. Mediating register access never gave DMA safety.
 
-## IRQ and reset
+Shared memory does not grant DMA. A peer gets data through a copy by `usbd`.
 
-- `wait` uses the same absolute-ns sleep path as VirtIO. **No GIC ITS / MSI is
-  wired for qemu-xhci yet**; the event latch stays clear until an MSI path lands.
-- `reset` / process teardown soft-quiesce the lease (clear event, unpin). They
-  **do not** halt the HC DMA engine via USBCMD.Run/Stop yet. A failed hard reset
-  would quarantine the pool (VirtIO pattern); that path is reserved, not exercised.
+## PCI for qemu-xhci
+
+qemu-xhci is a PCI device. With `-kernel` no firmware assigns BARs.
+
+- The kernel reads the `pci-host-ecam-generic` node from the DTB: ECAM window,
+  first 32-bit MMIO range and `interrupt-map`.
+- It maps the bus-0 ECAM block and the MMIO block at boot.
+- Bind sizes BAR0 with an all-ones probe, places it in the MMIO range and sets MEM and BusMaster.
+- The default `virt` machine works. No `highmem-ecam=off` flag is needed.
+
+Code: `hal/qemu_virt/pci.rs`, `primary/dynamic/usb.rs`.
+
+## IRQ
+
+- Op 138 `wait` sleeps until the controller IRQ or the deadline.
+- Op 140 `ack` clears the event and re-arms the line.
+- **virt:** qemu-xhci asserts PCI INTx. The DTB `interrupt-map` gives the SPI
+  (observed INTID 37). The line is level-sensitive. MSI and the GIC ITS are not used.
+- **Zero:** the DWC2 raises ARMCTRL GPU IRQ 9. The BCM2836 GPU interrupt
+  routing register steers it to the `usbd` core (INTID 73).
+
+## Release and reset
+
+Lease release halts the controller before the pool returns to the allocator.
+xHCI clears Run/Stop and waits for `HCH`. DWC2 disables the channels, clears
+`DMA_EN` and soft resets the core. A timeout poisons the pool and the existing
+quarantine path keeps it. Boot prints `usb: hc halted` after a clean halt.
 
 ## SVC 26 ops (Usb0 owner)
 
 | Op | Role |
 |---|---|
 | 100 | `grant(pid, Usb0=4)` |
-| 132 | `bind(pool_token)` → backend id (probes PCI BAR0) |
+| 132 | `bind(pool_token)` returns the backend id |
 | 133 | window count |
 | 134 | window info (size, kind, flags) |
-| 135/136 | mediated MMIO read/write (live after bind) |
-| 137 | `bus_addr(offset, len)` |
-| 138 | wait (absolute ns) → event |
-| 139 | reset / unbind |
+| 135 | map the controller window as EL0 Device memory |
+| 136 | retired, returns 8 |
+| 137 | `bus_addr(offset, len)` from `dma-ranges` |
+| 138 | wait for the IRQ (absolute ns) |
+| 139 | reset or unbind |
+| 140 | ack the IRQ |
 
-Errors match the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
+Errors follow the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
 8 denied, 12 no frames.
 
-## Gaps (honest)
+## Limits
 
-1. **xHCI + BOT (QEMU virt)** — `user=usb` + `USB_XHCI=1` → port PED, Address
-   Device, Configure Endpoint (QEMU MSD EP1 IN / EP2 OUT), BOT READ(10) LBA0
-   → `usbd: bot sector0 OK` (`just test-usb-bot`). Event ring is polled.
-2. **MSI → GIC ITS** — no IRQ wake; usbd polls the event ring with `sleep_until`.
-3. **Hub / USB_HUB=1** — hub walk + route string; `just test-usb-bot-hub`.
-4. **DWC2 EL0 on `rpi_zero2w`** — `just test-zero2w-usb-el0` → Usb0 grant +
-   `UsbHost::bind` backend=Dwc2 + mediated GSNPSID from usbd. Host channels +
-   BOT remain TODO (do not claim BOT on Zero yet).
+- No IOMMU and no cache maintenance. QEMU is coherent.
+- INTx only. No MSI and no ITS.
+- Unplug handling is not implemented.
+- Zero BOT behind a hub is out of scope.
+- `just test` never uses `Usb0`.
 
-5. **Noncoherent sync / IOMMU** — out of scope; QEMU virt is coherent identity.
-6. **Default `just test` machine** — unchanged (`highmem-ecam` stays on unless
-   USB scripts / `USB_XHCI=1` add `highmem-ecam=off`).
-
-### Board cfg gap · `RTOS_BOARD=rpi-zero2w` + `Usb0` / `user=usb`
-
-**Done (kernel + EL0):** shared [`kernel/src/usb_dwc2.rs`](../kernel/src/usb_dwc2.rs)
-catalogue + EL1 smoke (`just test-zero2w`) + EL0 Usb0/usbd Dwc2 bind
-(`just test-zero2w-usb-el0`).
-
-**Still missing for Zero BOT:**
-
-| Missing on Zero | Where |
-|---|---|
-| DWC2 host channels + BOT READ(10) | `userspace/usbd/dwc2.rs` (`just test-zero2w-usb-bot`) |
-
-EL0 hello: [`docs/zero2w-el0.md`](zero2w-el0.md) (`just test-zero2w-el0`).
-EL0 Usb0+Dwc2: `just test-zero2w-usb-el0`.
-
-Guest probes: `just test-usb-xhci-ops`, `just test-usb-bot`, `just test-zero2w`,
-`just test-zero2w-usb-el0`.
+Related: [`usb-usbd.md`](usb-usbd.md), [`zero2w-el0.md`](zero2w-el0.md).

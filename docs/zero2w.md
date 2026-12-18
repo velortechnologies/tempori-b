@@ -33,26 +33,29 @@ python3 scripts/qemu-zero2w-boot.py probe
 ```
 
 `scripts/qemu-zero2w-boot.py` objcopies the ELF to `target/zero2w-kernel.img` and
-runs `qemu-system-aarch64 -M raspi3ap -nographic -kernel …`. QEMU `raspi*` does
-not pass an FDT in `x0` for bare `-kernel`; usermode-1 skips when FDT is absent.
+runs `qemu-system-aarch64 -M raspi3ap -nographic -kernel …`. The script also passes a checked-in
+minimal DTS (`scripts/dts/zero2w-qemu.dts`, compiled by `dtc`) with `-dtb`, the initrd
+with `-initrd` and the boot arguments with `-append`. QEMU `raspi3ap` then hands the DTB
+to the kernel in `x0`. This is the same `/chosen` contract as `virt`.
 
 Boot also peeks the onboard DWC2 core (GSNPSID + HPRT0) and prints
-`usb: dwc2 GSNPSID=… HPRT0=…`, then runs the **EL0-ready lease catalogue smoke**
-(`usb: lease backend=Dwc2 window=0x3f980000 … mmio_live=1` and
-`usb: lease GSNPSID=… (mediated)` via `kernel/src/usb_dwc2.rs`). With
+`usb: dwc2 GSNPSID=… HPRT0=…`, then runs the lease catalogue smoke
+(`usb: lease backend=Dwc2 window=0x3f980000 …` via `kernel/src/usb_dwc2.rs`). With
 `USB_ATTACH=1` (and optional `USB_HUB=1`) the same script attaches `usb-storage`
 on `usb-bus.0` so HPRT0 ConnSts can show `usb: dwc2 port connected`.
 
 ### `user=usb` / `Usb0` on this board
 
-**Catalogue / mediated MMIO:** proven at EL1 on raspi3ap (`just test-zero2w`).
-
 **EL0 hello / initrd:** `el0` / `ram` / `space` + unified GiB-0 MMU are compiled
-for this board; fixed initrd at `0x1f00_0000` — see [`docs/zero2w-el0.md`](zero2w-el0.md)
-(`just test-zero2w-el0` → `zero-el0: hello`).
+for this board. The kernel reads RAM, the initrd and the boot arguments from the
+DTB. See [`docs/zero2w-el0.md`](zero2w-el0.md) (`just test-zero2w-el0` →
+`zero-el0: hello`).
 
-**EL0 `usbinit`/`usbd` / Usb0:** still blocked (`primary`/`dynamic` + DWC2 BOT) —
-see [`docs/usb-leases.md`](usb-leases.md) “Board cfg gap”.
+**EL0 `usbinit` / `usbd` / `Usb0`:** `just test-zero2w-usb-bot` runs the DWC2
+host channels, reads LBA 0 through `/bird/dev/sda` and checks it in `blkread`.
+The DWC2 IRQ is ARMCTRL GPU IRQ 9, routed to the `usbd` core. See
+[`docs/usb-leases.md`](usb-leases.md). The Zero initrd has no shell, so the shell
+checks run on `virt` only (`just test-usb-vfs`).
 
 ## QEMU USB topology (DWC2)
 

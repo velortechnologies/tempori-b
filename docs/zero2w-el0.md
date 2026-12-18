@@ -8,10 +8,11 @@ Goal: run a tiny EL0 `_start` on `RTOS_BOARD=rpi-zero2w` under QEMU
 
 | Fact | Consequence |
 |---|---|
-| `raspi3ap` has **no** `dumpdtb` / no FDT in `x0` for bare `-kernel` | No virt-style `linux,initrd-*` merge; use a **fixed PA loader** |
+| `raspi3ap` passes a DTB in `x0` for a raw `-kernel` image only when `-dtb` is given | The harness passes a checked-in minimal DTS, compiled by `dtc` |
 | Low peripherals at `0x3f00_0000` share **VA GiB 0** with RAM | Identity MMU needs a **unified L2** (not separate GIC/RAM GiB slots) |
-| Guest RAM is **512 MiB** from PA 0 | `phys::BASE = 0`; do **not** map virt PCI windows into RAM |
-| Thin HAL historically omitted `el0` / `ram` / `space` | Those modules are now cfg-enabled for this board |
+| Guest RAM is **512 MiB** from PA 0 | `phys::BASE = 0`; the kernel reads RAM from `/memory` in the DTB |
+| The DTB sits at `0x0820_0000`, above the 16 MiB early map | The kernel maps the DTB blocks early (`mmu::map_boot_blob`) |
+| Peripherals see RAM through a GPU bus alias (`0xC000_0000`) | `dma-ranges` in the DTS gives the window. See [`usb-leases.md`](usb-leases.md) |
 
 ## Cfg / module graph
 
@@ -19,54 +20,46 @@ Goal: run a tiny EL0 `_start` on `RTOS_BOARD=rpi-zero2w` under QEMU
 
 ```text
 main.rs
-  ├── el0          cfg(qemu_virt | rpi4 | rpi_zero2w)
-  ├── ram          cfg(qemu_virt | rpi4 | rpi_zero2w)
-  ├── space        cfg(qemu_virt | rpi4 | rpi_zero2w)
-  ├── asm.rs       el0.s for the same boards
-  └── primary      cfg(feature = "smp") + qemu_virt|rpi4|rpi_zero2w
+  ├── el0, ram, space   cfg(qemu_virt | rpi4 | rpi_zero2w)
+  ├── asm.rs            el0.s for the same boards
+  └── primary           cfg(feature = "smp") + qemu_virt|rpi4|rpi_zero2w
 
 hal/rpi_zero2w
   ├── uart, gic (BCM2836 shim + mailbox-0 IPI), usb (EL1 DWC2 smoke)
   ├── mmu  → path qemu_virt/mmu.rs  (unified GiB-0 L2 + LOCAL @ 0x4000_0000)
   └── aspace → path qemu_virt/aspace.rs
 
-hal/mod.rs
-  └── init_mmu_el1_identity / sched_resolved_ttbr0 include rpi_zero2w
-
 boot (primary/boot.rs)
-  ├── ram::init_fixed(GUEST_RAM_BYTES)   // no FDT
-  ├── usermode1 fixed initrd @ ZERO_INITRD_LOAD
-  ├── el0::run(/sbin/init) when initrd has no usbinit
-  └── if /sbin/usbinit present + --features smp → synthetic smp=2 user=usb
+  ├── map the DTB early, ram::init from /memory
+  ├── usermode1: initrd from /chosen linux,initrd-start/end (plain ustar)
+  ├── user= tokens from /chosen bootargs
+  └── el0::run(/sbin/init) or the user=usb profile
 
-Usb0 / usbd (this slice, --features smp + packed usbinit/usbd):
+Usb0 / usbd (--features smp + packed usbinit/usbd/blkread):
   ├── primary/dynamic/{driver,usb,shm} for rpi_zero2w
-  ├── UsbHost::bind → backend=Dwc2 + mediated GSNPSID
+  ├── UsbHost::bind → backend=Dwc2, bus address from dma-ranges
   └── DWC2 host channels + BOT READ(10) → `just test-zero2w-usb-bot`
 ```
 
-## Fixed initrd contract
+## Boot contract
 
 | Item | Value |
 |---|---|
-| Load PA | `ZERO_INITRD_LOAD` = `0x1f00_0000` |
-| Max size | `ZERO_INITRD_MAX` = 1 MiB |
-| Format | `u64` LE length + uncompressed ustar with `/sbin/init` |
-| Host packing | `-device loader,file=…,addr=0x1f000000,force-raw=on` |
-| Guest detect | length prefix; `ustar` magic at tar offset 257 |
+| DTB | `scripts/dts/zero2w-qemu.dts`, compiled to a temporary `.dtb`, QEMU `-dtb` |
+| Initrd | plain ustar, QEMU `-initrd`; the DTB `/chosen` holds its range |
+| Boot arguments | QEMU `-append` becomes `/chosen/bootargs` |
+| Helpers | `scripts/qemu_zero2w.py` (`zero2w_qemu_argv`, `run_serial`, `check_serial`) |
 
-QEMU `raspi3ap` accepts the generic loader device (same idea as virt’s
-`-device loader` for initrd bytes). There is still **no** `/chosen` bootargs:
-hello path runs `/sbin/init`; if `/sbin/usbinit` is packed and the kernel is
-built with `--features smp`, boot synthesizes `smp=2 user=usb`.
+Real Zero 2 W firmware passes a DTB in `x0` the same way. The serial log must
+never show a fixed initrd address. `check_serial` fails on such a line.
 
 ## Recipes
 
 ```sh
-just test-zero2w          # HAL only (no initrd loader) — must keep passing
+just test-zero2w          # HAL only (no initrd) — must keep passing
 just test-zero2w-el0      # build zero-el0 userspace + initrd + require hello
-just test-zero2w-usb-el0  # smp + usbinit/usbd → Dwc2 bind + GSNPSID (+ usb-storage)
-just test-zero2w-usb-bot  # same + DWC2 channels → usbd: bot sector0 OK
+just test-zero2w-usb-el0  # smp + usbinit/usbd → Dwc2 bind + regs mapped (+ usb-storage)
+just test-zero2w-usb-bot  # same + DWC2 channels → blkread: /bird/dev/sda lba0 OK
 just test-usb-bot         # qemu_virt xHCI BOT — must stay green
 ```
 
@@ -78,21 +71,22 @@ BOT: `scripts/qemu-zero2w-usb-bot.py`.
 
 1. `temporis stage0: boot OK` / `Board: rpi-zero2w` / `CurrentEL=1`
 2. `mmu-a: EL1 stage-1 MMU on (identity PA==VA)`
-3. `usermode-1: fixed initrd at ZERO_INITRD_LOAD`
+3. `usermode-1` finds the initrd range in `/chosen`
 4. `[usermode-1] /sbin/init: located, valid ELF`
 5. `zero-el0: hello`
 6. `el0: init exit 0`
 7. `0: ready`
 
-## Usb0 / usbd status (honest)
+## Usb0 / usbd status
 
-**Done:** `just test-zero2w-usb-el0` → `usbd: UsbHost bound backend=Dwc2` +
-`usbd: Dwc2 GSNPSID mediated OK` (kernel `--features smp`, fixed initrd with
-`usbinit`/`usbd`, synthetic `smp=2 user=usb`, `usb-storage` on `usb-bus.0`).
+`just test-zero2w-usb-el0` → `usbd: UsbHost bound backend=Dwc2` and
+`usbd: regs mapped` (kernel `--features smp`, initrd with `usbinit`/`usbd`,
+`user=usb` from `-append`, `usb-storage` on `usb-bus.0`).
 
-**BOT:** `just test-zero2w-usb-bot` → same bind path plus DWC2 host channels
-(port reset, control, bulk) and BOT READ(10) LBA0 → `usbd: bot sector0 OK`.
-Completions are polled (`HCINT`); BCM2836 USB IRQ is not yet wired to EL0
-`UsbHost::wait`. xHCI BOT remains virt-only via `just test-usb-bot`.
+`just test-zero2w-usb-bot` adds the DWC2 host channels (port reset, control,
+bulk), the Bulk-Only probe and `/bird/dev/sda`. The peer `blkread` reads LBA 0
+and prints `blkread: /bird/dev/sda lba0 OK`. Completions wait for the DWC2 IRQ
+(ARMCTRL GPU IRQ 9, routed to the `usbd` core).
 
-EL1 lease smoke remains: `just test-zero2w` → `usb: lease backend=Dwc2` + mediated GSNPSID.
+Limits: the initrd has no shell, so the shell checks run on `virt`. BOT behind
+a hub needs DWC2 split transactions and is out of scope.
