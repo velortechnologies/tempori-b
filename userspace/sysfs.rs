@@ -4,6 +4,33 @@ pub struct Sys;
 fn metric(key: u64, id: u64) -> i64 {
     super::metric_call(key, id)
 }
+/// Bridge codes answered by `usbinit` (see `userspace/usbinit/main.rs`).
+const USB_BACKEND: u64 = 176;
+const USB_PORTS: u64 = 177;
+const USB_BLOCKS: u64 = 178;
+const USB_BLOCK_LEN: u64 = 179;
+fn usb(code: u64) -> i64 {
+    tempori::bootctl::request(code)
+}
+/// Name of the storage device, `usb1-<port>` or `usb1-<port>.<hub port>`. `None` without storage.
+fn usb_device(out: &mut [u8; 8]) -> Option<&[u8]> {
+    if usb(USB_BACKEND) <= 0 {
+        return None;
+    }
+    let ports = usb(USB_PORTS);
+    let (port, hub) = ((ports & 0xff) as u8, ((ports >> 8) & 0xff) as u8);
+    if !(1..=9).contains(&port) || hub > 9 {
+        return None;
+    }
+    out[..5].copy_from_slice(b"usb1-");
+    out[5] = b'0' + port;
+    if hub == 0 {
+        return Some(&out[..6]);
+    }
+    out[6] = b'.';
+    out[7] = b'0' + hub;
+    Some(&out[..8])
+}
 fn count() -> usize {
     metric(0, 0).clamp(1, 8) as usize
 }
@@ -63,15 +90,28 @@ fn lookup(p: &[u8]) -> Option<Node<'static>> {
         b"/processes/dynamic_slots_used" => Number(metric(5, 0)),
         b"/drivers" => Dir(&[b"leases"], false),
         b"/drivers/leases" => Number(metric(6, 0)),
-        // USB sketch stubs (paths match `tempori::usb::vfs_names`). Live register
-        // / metric keys are not wired yet — see docs/usb-vfs.md.
         b"/usb" => Dir(&[b"controllers", b"devices"], true),
         b"/usb/controllers" => Dir(&[b"0"], true),
-        b"/usb/controllers/0" => Text(b"stub"),
-        b"/usb/devices" => Dir(&[b"usb1"], true),
-        b"/usb/devices/usb1" => Dir(&[b"usb1-1"], true),
-        b"/usb/devices/usb1-1" => Text(b"stub"),
-        b"/usb/devices/usb1-1.1" => Text(b"stub"),
+        b"/usb/controllers/0" => match usb(USB_BACKEND) {
+            1 => Text(b"xhci"),
+            2 => Text(b"dwc2"),
+            _ => return None,
+        },
+        // The names are written by `list`; this entry only proves the directory exists.
+        b"/usb/devices" => Dir(&[], true),
+        _ if p.starts_with(b"/usb/devices/") => {
+            let mut parts = p[13..].split(|&c| c == b'/');
+            let mut name = [0; 8];
+            if parts.next()? != usb_device(&mut name)? {
+                return None;
+            }
+            match parts.next() {
+                None => Dir(&[b"blocks", b"block_len"], false),
+                Some(b"blocks") => Number(usb(USB_BLOCKS)),
+                Some(b"block_len") => Number(usb(USB_BLOCK_LEN)),
+                _ => return None,
+            }
+        }
         _ if p.starts_with(b"/bare/") => {
             let mut parts = p[6..].split(|&c| c == b'/');
             let i = id(parts.next()?)?;
@@ -142,6 +182,17 @@ impl Backend for Sys {
         let Node::Dir(names, dirs) = node else {
             return -20;
         };
+        if p == b"/usb/devices" {
+            let mut name = [0; 8];
+            return match usb_device(&mut name) {
+                Some(n) if i == 0 && out.len() >= n.len() => {
+                    out[..n.len()].copy_from_slice(n);
+                    n.len() as i64 + 65536
+                }
+                Some(n) if i == 0 && out.len() < n.len() => -34,
+                _ => 0,
+            };
+        }
         let Some(&name) = names
             .iter()
             .filter(|s| p != b"/bare" || id(s).is_some_and(bare))

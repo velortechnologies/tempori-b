@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 TARGET = "aarch64-unknown-none-softfloat"
-USB_APPS = frozenset({"usbinit", "usbd"})
+USB_APPS = frozenset({"usbinit", "usbd", "blkread"})
 
 
 def _rlib(root: Path, name: str, src: str, out: Path, *, deny_warnings: bool, externs: dict[str, Path]) -> Path:

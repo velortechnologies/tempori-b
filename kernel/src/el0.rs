@@ -165,7 +165,7 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
         #[cfg(feature = "smp")]
         (native::GATE, 124)
             if ctx.identity == 2
-                && (regs[0] == 40 || (180..=254).contains(&regs[0]))
+                && (regs[0] == 40 || (176..=254).contains(&regs[0]))
                 && crate::primary::dynamic::console::ENABLE
                     .load(core::sync::atomic::Ordering::Acquire)
                     != 0 =>

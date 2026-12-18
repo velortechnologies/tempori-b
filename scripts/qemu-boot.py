@@ -12,6 +12,7 @@ Env:
   NO_BUILD=1 — skip `cargo build`
   RTOS_KERNEL_RELEASE=1 — `cargo build --release` and run `target/.../release/kernel`
   USB_XHCI=1 — attach ``qemu-xhci`` + ``usb-storage`` (opt-in; default boot unchanged)
+  USB_NO_STORAGE=1 — attach the controller only (no ``usb-storage``)
   USB_HUB=1 / USB_IMAGE / USB_RW=1 — same knobs as ``scripts/qemu_usb.py`` when USB_XHCI is set
 
 CLI (consumed, not passed to ``-append``):
@@ -186,6 +187,7 @@ def main() -> int:
                 hub=_env_flag("USB_HUB"),
                 hub_port=int(os.environ.get("USB_HUB_PORT", "1")),
                 readonly=not _env_flag("USB_RW"),
+                storage=not _env_flag("USB_NO_STORAGE"),
             )
         )
     if uart1:

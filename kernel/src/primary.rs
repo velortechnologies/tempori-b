@@ -463,6 +463,7 @@ pub unsafe fn prepare_jobs(
         } else if net {
             &b"/sbin/netinit"[..]
         } else if usb {
+            dynamic::console::ENABLE.store(2, Release);
             &b"/sbin/usbinit"[..]
         } else if drivers {
             &b"/sbin/drvinit"[..]
@@ -496,7 +497,7 @@ pub unsafe fn prepare_jobs(
         }
         unsafe { dynamic::boot(fs, root) };
         DEMO.store(
-            if drivers || usb || user == Some(b"user=nettest") || user == Some(b"user=dynamic") {
+            if drivers || user == Some(b"user=nettest") || user == Some(b"user=dynamic") {
                 17
             } else {
                 0

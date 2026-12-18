@@ -1,6 +1,13 @@
 //! Device path protocol for scheduled EL0 clients. One decimal instance (v1).
 pub const REGISTER: u64 = 0x52454700;
 pub const OPEN: u64 = 0x4f504e00;
+/// Instance id of the USB block endpoint `/bird/dev/sda`.
+pub const SDA_ID: u64 = 48;
+/// `usbd` reply to the registry when the bus has no storage interface ("NOD\0").
+pub const NO_DEVICE: u64 = 0x4e4f_4400;
+pub fn block_instance(path: &str) -> Option<u64> {
+    (path == "/bird/dev/sda").then_some(SDA_ID)
+}
 pub fn instance(path: &str) -> Option<u8> {
     let [n] = path.strip_prefix("/bird/dev/i2c")?.as_bytes() else {
         return None;
@@ -29,6 +36,12 @@ pub fn parse(arg: u64) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sda_path() {
+        assert_eq!(block_instance("/bird/dev/sda"), Some(SDA_ID));
+        assert_eq!(block_instance("/bird/dev/sdb"), None);
+        assert_eq!(block_instance("/dev/sda"), None);
+    }
     #[test]
     fn canonical() {
         for id in 0..10 {

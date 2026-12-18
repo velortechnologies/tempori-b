@@ -4,8 +4,9 @@
 Expects serial lines from usbd after xHCI enum + MSC BOT:
   - ``usbd: xhci ports usb3=1..4 usb2=5..8`` (Supported Protocol capabilities of qemu-xhci)
   - ``usbd: msd if=0 in=0x81 out=0x02`` (endpoints parsed from the descriptors)
-  - ``usbd: bot sector0 OK``
-  - ``usbd: vfs published`` (path stub after BOT)
+  - ``usbd: registered sda`` and ``usbinit: registered /bird/dev/sda blocks=16384``
+  - ``blkread: /bird/dev/sda lba0 OK`` (the peer process compares the sector-0 bytes itself)
+  - ``usbinit: peer read OK`` and ``usbinit: registry online``
 
 With ``USB_HUB=1``, QEMU inserts ``usb-hub`` and usbd walks every hub port
 before BOT (same success banners).
@@ -74,10 +75,12 @@ def main() -> int:
         b"usbd: xhci ports usb3=1..4 usb2=5..8",
         b"usbd: msd if=0 in=0x81 out=0x02",
         b"usbd: msc ready blocks=16384 block=512",
-        b"usbd: bot sector0 OK",
-        b"usbd: vfs published",
-        b"usb: hc halted",
+        b"usbd: registered sda",
         b"usbd: ready",
+        b"usbinit: registered /bird/dev/sda blocks=16384",
+        b"blkread: /bird/dev/sda lba0 OK",
+        b"usbinit: peer read OK",
+        b"usbinit: registry online",
     )
     try:
         found, captured = stream_until(proc, list(needles), timeout)
