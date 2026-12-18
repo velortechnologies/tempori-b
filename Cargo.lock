@@ -105,3 +105,7 @@ dependencies = [
  "tempori",
  "tempori-cia402",
 ]
+
+[[package]]
+name = "tempori-usb"
+version = "0.0.0"

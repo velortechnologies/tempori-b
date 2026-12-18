@@ -54,7 +54,10 @@ fn use_edf_sched() -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum ThreadState {
-    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(all(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        feature = "smp"
+    ))]
     MailWait(Option<TaskId>),
     Runnable,
     Sleeping,
@@ -109,7 +112,7 @@ const _: () = assert!(core::mem::offset_of!(SchedIrqSwitch, do_switch) == 24);
 
 const NCPU: usize = if cfg!(all(
     any(
-        any(board = "qemu_virt", board = "rpi4"),
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
         board = "odroid_n2"
     ),
     feature = "smp"
@@ -250,7 +253,10 @@ unsafe fn push_synthetic_frame(stack_base: *const u8, stack_size: usize, entry: 
 }
 
 #[cfg(all(
-    any(any(board = "qemu_virt", board = "rpi4"), board = "odroid_n2"),
+    any(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        board = "odroid_n2"
+    ),
     feature = "smp"
 ))]
 pub unsafe fn init_idle() {
@@ -282,7 +288,7 @@ pub unsafe fn init(boot_mode: BootMode) {
         #[cfg(all(
             target_os = "none",
             not(test),
-            any(board = "qemu_virt", board = "rpi4")
+            any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w")
         ))]
         {
             use kernel::bsp::aspace::{Aspace, USER_GIB4_BASE};
@@ -320,7 +326,7 @@ pub unsafe fn init(boot_mode: BootMode) {
         #[cfg(not(all(
             target_os = "none",
             not(test),
-            any(board = "qemu_virt", board = "rpi4")
+            any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w")
         )))]
         {
             for i in 1..MAX_THREADS {
@@ -458,9 +464,15 @@ unsafe fn pick_next_runnable(from: usize) -> usize {
 unsafe fn pick_excluding(from: usize, sleeping: bool) -> usize {
     // On secondary PEs idle is a fallback, not a time slice.
     if cpu_id() != 0 {
-        #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+        #[cfg(all(
+            any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+            feature = "smp"
+        ))]
         let levels = crate::primary::priorities(cpu_id());
-        #[cfg(not(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp")))]
+        #[cfg(not(all(
+            any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+            feature = "smp"
+        )))]
         let levels = [0u8; MAX_THREADS];
         let mut best = 0;
         for step in 1..=MAX_THREADS {
@@ -513,7 +525,10 @@ pub unsafe fn on_timer_tick_with_now(now: u64) {
             (*local()).current = next;
         }
     }
-    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(all(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        feature = "smp"
+    ))]
     account_static(cur, cur != 0);
 }
 
@@ -536,7 +551,10 @@ pub unsafe fn yield_current(_frame: *mut El1IrqFrame) {
     if next != cur && try_request_switch(cur, next) {
         (*local()).current = next;
     }
-    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(all(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        feature = "smp"
+    ))]
     account_static(cur, false);
 }
 
@@ -565,7 +583,10 @@ pub unsafe fn sleep_until_current(_frame: *mut El1IrqFrame, deadline: u64) {
     }
     (*local()).current = next;
     arch_timer::rearm();
-    #[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+    #[cfg(all(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        feature = "smp"
+    ))]
     account_static(cur, false);
 }
 
@@ -849,7 +870,10 @@ pub extern "C" fn mmu_b_thread2_main() -> ! {
 /// Install jobs before enabling local IRQs. Each saved frame belongs to
 /// exactly one PE; neither task stacks nor run queues are shared.
 #[cfg(all(
-    any(any(board = "qemu_virt", board = "rpi4"), board = "odroid_n2"),
+    any(
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+        board = "odroid_n2"
+    ),
     feature = "smp"
 ))]
 pub unsafe fn install_job(
@@ -874,7 +898,10 @@ pub unsafe fn install_job(
 
 // Local IRQs remain masked from the empty check through the switch.
 // None is the EL1 CPU0 probe; Some(source) is a scheduled EL0 receiver.
-#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+    feature = "smp"
+))]
 pub unsafe fn wait_mail(frame: *mut El1IrqFrame, source: Option<TaskId>, deadline: u64) {
     let cur = (*local()).current;
     sleep_until_current(frame, deadline);
@@ -882,7 +909,10 @@ pub unsafe fn wait_mail(frame: *mut El1IrqFrame, source: Option<TaskId>, deadlin
         (*local()).threads[cur].state = ThreadState::MailWait(source);
     }
 }
-#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+    feature = "smp"
+))]
 pub unsafe fn wake_mail() {
     let cur = (*local()).current;
     let mut next = None;
@@ -905,16 +935,25 @@ pub unsafe fn wake_mail() {
 }
 
 // Caller holds local IRQs masked through the matching TTBR0 write.
-#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+    feature = "smp"
+))]
 pub unsafe fn current_root(root: u64) {
     (*local()).threads[(*local()).current].ttbr0_root = root;
 }
 
-#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+    feature = "smp"
+))]
 pub(crate) unsafe fn new_frame(pa: usize, size: usize, entry: extern "C" fn() -> !) -> u64 {
     push_synthetic_frame(pa as *const u8, size, entry as *const () as usize)
 }
-#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+    feature = "smp"
+))]
 pub(crate) unsafe fn switch_dynamic(old: *mut u64, sp: u64, root: u64) {
     assert!(sp != 0);
     (*local()).switch = SchedIrqSwitch {
@@ -926,7 +965,10 @@ pub(crate) unsafe fn switch_dynamic(old: *mut u64, sp: u64, root: u64) {
     fence(Ordering::SeqCst);
 }
 
-#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+    feature = "smp"
+))]
 unsafe fn account_static(old: usize, tick: bool) {
     let l = &*local();
     let (mut ready, mut blocked) = (0, 0);

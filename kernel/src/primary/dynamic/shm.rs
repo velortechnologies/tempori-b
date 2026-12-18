@@ -72,7 +72,9 @@ impl Object {
             self.remove(slot, j)
         }
         #[cfg(board = "qemu_virt")]
-        let reclaim = !virtio::quarantined(self.pa);
+        let reclaim = !virtio::quarantined(self.pa) && !usb::quarantined(self.pa);
+        #[cfg(board = "rpi_zero2w")]
+        let reclaim = !usb::quarantined(self.pa);
         #[cfg(board = "rpi4")]
         let reclaim = true;
         if reclaim {
@@ -245,7 +247,7 @@ pub(super) fn process_usage(lock: &mut Guard, pid: u64) -> (u64, u64) {
 
 // Only a mapped owner's own full-generation handle may be pinned. Device
 // ring memory must be private; its descriptor table remains kernel-only.
-#[cfg(board = "qemu_virt")]
+#[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
 pub(super) fn dma_owner(
     g: &mut Guard,
     pid: u64,

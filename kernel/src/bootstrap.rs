@@ -63,7 +63,7 @@ pub(crate) fn park() -> ! {
     }
 }
 
-#[cfg(board = "rpi4")]
+#[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
 global_asm!(
     r#"
 .section .text.pe,"ax"
@@ -93,12 +93,12 @@ pi4_pe:
     eret
 "#
 );
-#[cfg(board = "rpi4")]
+#[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
 unsafe extern "C" {
     fn pi4_pe();
 }
 pub fn start(plan: &Plan) {
-    #[cfg(board = "rpi4")]
+    #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
     assert!(plan.count <= 4);
     for id in 1..plan.count {
         primary::record_role(
@@ -110,7 +110,7 @@ pub fn start(plan: &Plan) {
                 Role::Bare => 4,
             },
         );
-        #[cfg(board = "rpi4")]
+        #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
         let status = unsafe {
             // Firmware armstub waits in EL2 on the low-memory spin table.
             let slot = (0xd8 + 8 * id) as *mut u64;

@@ -37,6 +37,12 @@ fn initrd_phys_range_ok(start: u64, end: u64) -> bool {
     {
         start >= 0x1000 && end <= 0x000f_ffff_ffff_f000u64
     }
+    #[cfg(board = "rpi_zero2w")]
+    {
+        // raspi3ap / Zero 2 W: 512 MiB from PA 0; fixed loader PA also accepted.
+        let hi = crate::bsp::GUEST_RAM_BYTES;
+        start >= 0x1000 && end <= hi && end > start
+    }
 }
 
 /// Locate `/sbin/init` in a tar ramdisk and validate ELF (host unit tests).
@@ -54,6 +60,12 @@ pub unsafe fn probe_usermode1_from_dtb(dtb: *const u8, loaded: impl FnOnce(&[u8]
 
     let Some(blob) = (unsafe { dtb_as_slice(dtb) }) else {
         puts("usermode-1: FDT unreadable\n");
+        #[cfg(board = "rpi_zero2w")]
+        {
+            puts("usermode-1: skipped (no FDT)\n");
+            return;
+        }
+        #[cfg(not(board = "rpi_zero2w"))]
         fail_line("usermode-1: panic (FDT)\n");
     };
 
@@ -61,6 +73,13 @@ pub unsafe fn probe_usermode1_from_dtb(dtb: *const u8, loaded: impl FnOnce(&[u8]
         puts("usermode-1: no linux,initrd-start/end in /chosen (skipped)\n");
         return;
     };
+
+    finish_initrd(start, end, loaded);
+}
+
+#[cfg(target_os = "none")]
+fn finish_initrd(start: u64, end: u64, loaded: impl FnOnce(&[u8], &RamFs<'_>)) {
+    use crate::bsp::uart::puts;
 
     if !initrd_phys_range_ok(start, end) {
         puts("usermode-1: initrd phys range rejected\n");

@@ -19,9 +19,10 @@ if [ "${1:-}" = --pi4-ramfs ]; then
 fi
 tmp=$(mktemp -d)
 mkdir "$tmp/bin"
-trap 'rm -f "$tmp"/bin/*; rmdir "$tmp/bin"; rm -f "$tmp/libtempori_cia402.rlib" "$tmp/motor-demo" "$tmp/motor-mode" "$tmp/motor-bench" "$tmp/libtempori_tgz.rlib" "$tmp/libtempori_bare_sdk.rlib" "$tmp/encoder" "$tmp/devinit" "$tmp/dhcpd" "$tmp/cyw43455" "$tmp/broadcom-genet" "$tmp/ethercatd" "$tmp/ecprobe" "$tmp/ecat-ctl" "$tmp/imuread" "$tmp/imud" "$tmp/ioinit" "$tmp/gpiod" "$tmp/i2cd" "$tmp/libtempori.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd" "$tmp/udpd" "$tmp/bareio" "$tmp/bclient" "$tmp/broot" "$tmp/vfsd" "$tmp/barectl" "$tmp/bareignore" "$tmp/beacon"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp"/bin/*; rmdir "$tmp/bin"; rm -f "$tmp/libtempori_cia402.rlib" "$tmp/motor-demo" "$tmp/motor-mode" "$tmp/motor-bench" "$tmp/libtempori_tgz.rlib" "$tmp/libtempori_bare_sdk.rlib" "$tmp/encoder" "$tmp/devinit" "$tmp/dhcpd" "$tmp/cyw43455" "$tmp/broadcom-genet" "$tmp/ethercatd" "$tmp/ecprobe" "$tmp/ecat-ctl" "$tmp/imuread" "$tmp/imud" "$tmp/ioinit" "$tmp/gpiod" "$tmp/i2cd" "$tmp/libtempori.rlib" "$tmp/libtempori_usb.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/usbinit" "$tmp/usbd" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd" "$tmp/udpd" "$tmp/bareio" "$tmp/bclient" "$tmp/broot" "$tmp/vfsd" "$tmp/barectl" "$tmp/bareignore" "$tmp/beacon"; rmdir "$tmp"' EXIT
 opts=""; case " $* " in *" user=devfs "*) opts="--cfg pi_lab";; esac
 rustc $opts --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes userspace/lib.rs -o "$tmp/libtempori.rlib"
+rustc -D warnings --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori_usb --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes tempori-usb/src/lib.rs -o "$tmp/libtempori_usb.rlib"
 rustc --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori_bare_sdk --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes tempori-bare-sdk/src/lib.rs -o "$tmp/libtempori_bare_sdk.rlib"
 if "$pi4" || [ -n "$opts" ] || [ "${TEMPORI_MOTOR_SIM:-0}" = 1 ]; then
  rustc --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori_cia402 --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes tempori-cia402/src/lib.rs -o "$tmp/libtempori_cia402.rlib"
@@ -34,6 +35,7 @@ case " $* " in *" user=unified "*) apps="$apps vfsd virtio-netd netd udpd beacon
 for word do case "$word" in user=dynamic|dynroot=*) apps="$apps dyninit dynchild";; user=aspace) apps="$apps ascheck aschild";; user=bird) apps="$apps bird pltest";; user=proc) apps="$apps pltest";; user=caps) apps="$apps captest";; esac; done
 case " $* " in *" user=net "*|*" user=nettest "*) apps="$apps netinit virtio-netd netd udpd";; esac
 case " $* " in *" user=drivers "*|*" drivers=virt "*) apps="$apps drvinit uartd dmad";; esac
+case " $* " in *" user=usb "*) apps="$apps usbinit usbd";; esac
 case " $* " in *" bare="*) apps="$apps barecheck barefault bareio"; case " $* " in *" user=bsh "*) apps="$apps barectl bareignore";; *"dynroot=/sbin/broot "*) apps="$apps broot bclient";; esac;; esac
 if [ "${TEMPORI_MOTOR_SIM:-0}" = 1 ] && [ -z "$opts" ]; then apps="$apps motor-demo"; fi
 commands="netstat readlink ping nslookup nc ps ip start restart enable imu gpiotest"
@@ -54,6 +56,7 @@ for app in $apps; do
     fi
     if [ "$app" = cyw43455 ] && [ -n "${BIRD_WIFI_ASSETS:-}" ]; then extra="--cfg wifi_fw"; fi
     case "$app" in barefault) extra="--cfg bare_fault";; esac
+    case "$app" in usbinit|usbd) extra="-D warnings -Ldependency=$tmp --extern tempori_usb=$tmp/libtempori_usb.rlib";; esac
     case "$app" in ethercatd) extra="-C link-arg=-Tuserspace/ethercatd/stack.ld -Ldependency=$tmp --extern tempori_tgz=$tmp/libtempori_tgz.rlib";; encoder|motor-demo|motor-mode) extra="-Ldependency=$tmp --extern tempori_tgz=$tmp/libtempori_tgz.rlib";; esac
     src=$app
     case " $* " in *" user=unified "*) case "$app" in init) src=unified; if [ "${TEMPORI_FD_TEST:-0}" = 1 ]; then extra="--cfg fd_test"; fi;; procd) src=manager; if [ "${TEMPORI_ENABLE_BEACON:-0}" = 1 ]; then extra="--cfg enable_beacon"; fi;; beacon) if [ "${TEMPORI_TEST_BEACON_FAULT:-0}" = 1 ]; then extra="--cfg fault_once"; fi;; esac;; esac

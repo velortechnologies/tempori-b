@@ -211,3 +211,68 @@ pub mod virtio0 {
         sync()
     }
 }
+
+/// Level-sensitive SPI with a runtime INTID, for PCI INTx routed through the DTB.
+#[cfg(feature = "smp")]
+pub mod spi {
+    use super::*;
+
+    fn bit(intid: u32) -> u32 {
+        1 << (intid % 32)
+    }
+
+    fn word(base: u64, intid: u32) -> u64 {
+        GICD_BASE + base + u64::from(intid / 32) * 4
+    }
+
+    fn sync() {
+        while mmio::read32(GICD_BASE) & (1 << 31) != 0 {
+            core::hint::spin_loop()
+        }
+        unsafe { asm!("dsb sy", "isb", options(nostack)) }
+    }
+
+    /// Masks the line.
+    pub fn mask(intid: u32) {
+        mmio::write32(word(0x180, intid), bit(intid));
+        sync()
+    }
+
+    /// Unmasks the line.
+    pub fn unmask(intid: u32) {
+        unsafe { asm!("dsb sy", options(nostack)) }
+        mmio::write32(word(0x100, intid), bit(intid));
+        sync()
+    }
+
+    /// Clears a latched pending state.
+    pub fn clear(intid: u32) {
+        mmio::write32(word(0x280, intid), bit(intid));
+        sync()
+    }
+
+    /// Group 1, priority `0x60`, level-sensitive, routed to `cpu`. Leaves the line masked.
+    pub fn route(intid: u32, cpu: usize) {
+        assert!((32..1020).contains(&intid) && (1..8).contains(&cpu));
+        mask(intid);
+        let rmw = |reg: u64, clear: u32, set: u32| {
+            mmio::write32(reg, (mmio::read32(reg) & !clear) | set);
+        };
+        rmw(word(0x80, intid), 0, bit(intid));
+        let shift = (intid % 4) * 8;
+        rmw(
+            GICD_BASE + 0x400 + u64::from(intid / 4) * 4,
+            0xff << shift,
+            0x60 << shift,
+        );
+        let cfg = (intid % 16) * 2;
+        rmw(GICD_BASE + 0xc00 + u64::from(intid / 16) * 4, 3 << cfg, 0);
+        unsafe {
+            core::ptr::write_volatile(
+                (GICD_BASE + 0x6000 + 8 * u64::from(intid)) as *mut u64,
+                cpu as u64,
+            )
+        };
+        clear(intid);
+    }
+}

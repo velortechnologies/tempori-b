@@ -11,6 +11,11 @@ alone). TEMPORI_RAM_MIB selects both DTB and guest RAM (default 64). Requires ``
 Env:
   NO_BUILD=1 — skip `cargo build`
   RTOS_KERNEL_RELEASE=1 — `cargo build --release` and run `target/.../release/kernel`
+  USB_XHCI=1 — attach ``qemu-xhci`` + ``usb-storage`` (opt-in; default boot unchanged)
+  USB_HUB=1 / USB_IMAGE / USB_RW=1 — same knobs as ``scripts/qemu_usb.py`` when USB_XHCI is set
+
+CLI (consumed, not passed to ``-append``):
+  --usb-xhci — same as ``USB_XHCI=1``
 
 Exit with an error if QEMU is missing (no silent skip — this target is for humans).
 """
@@ -23,13 +28,23 @@ import sys
 import tempfile
 from pathlib import Path
 
-from qemu_common import find_qemu, kernel_elf, qemu_machine, repo_root
+from qemu_common import (
+    find_qemu,
+    kernel_elf,
+    qemu_machine,
+    repo_root,
+)
 
 _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
+from qemu_usb import ensure_smoke_image, smoke_image_path, virt_xhci_usb_device_args
 from qemu_virt_initrd import INITRD_PHYS_LOAD, merge_virt_dtb_initrd_chosen
 from usermode1_common import write_initrd_tar
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "") in ("1", "true", "yes")
 
 
 def main() -> int:
@@ -45,7 +60,9 @@ def main() -> int:
         )
         return 1
 
-    words = " ".join(sys.argv[1:]).split()
+    raw_words = " ".join(sys.argv[1:]).split()
+    usb_xhci = _env_flag("USB_XHCI") or ("--usb-xhci" in raw_words)
+    words = [w for w in raw_words if w != "--usb-xhci"]
     counts = [arg[4:] for arg in words if arg.startswith("smp=")]
     count = counts[0] if counts else "1"
     if len(counts)>1 or count not in ("probe", *map(str, range(1,9))):
@@ -54,8 +71,11 @@ def main() -> int:
     uart1 = "user=drivers" in words or "drivers=virt" in words
     if uart1 and (count=="probe" or cpus<2 or not ("user=drivers" in words or any(w.startswith("dynroot=") for w in words))):
         raise SystemExit("use smp=2..8 and user=drivers or drivers=virt dynroot=/...")
+    usb_user = "user=usb" in words
+    if usb_user and (count == "probe" or cpus < 2 or uart1 or any(w.startswith(("mode=", "dynroot=")) for w in words)):
+        raise SystemExit("use smp=2..8 user=usb (optionally USB_XHCI=1)")
     network = any(w in ("user=net","user=nettest","user=unified") for w in words)
-    if network and (count=="probe" or cpus<2 or uart1 or any(w.startswith(("mode=", "dynroot=")) for w in words)):
+    if network and (count=="probe" or cpus<2 or uart1 or usb_user or any(w.startswith(("mode=", "dynroot=")) for w in words)):
         raise SystemExit("use smp=2..8 user=net or user=nettest")
     users = [w for w in words if w.startswith("user=")]
     if any(w in ("user=dynamic", "user=aspace", "user=bird", "user=proc", "user=caps", "user=heap", "user=heap-fault", "user=load", "user=contract", "user=cycle", "user=donate", "user=pi", "user=pi-fault", "user=quad", "user=gone") for w in users):
@@ -157,9 +177,20 @@ def main() -> int:
                    if socket_path else "user,id=lan,restrict=on")
         cmd.extend(["-global","virtio-mmio.force-legacy=false","-netdev",backend,
                     "-device","virtio-net-device,netdev=lan,bus=virtio-mmio-bus.0,mac=52:54:00:12:34:56"])
+    if usb_xhci:
+        image_env = os.environ.get("USB_IMAGE")
+        image = ensure_smoke_image(Path(image_env) if image_env else smoke_image_path())
+        cmd.extend(
+            virt_xhci_usb_device_args(
+                image,
+                hub=_env_flag("USB_HUB"),
+                hub_port=int(os.environ.get("USB_HUB_PORT", "1")),
+                readonly=not _env_flag("USB_RW"),
+            )
+        )
     if uart1:
         cmd.extend(["-serial","mon:stdio","-serial",os.environ.get("TEMPORI_UART1","null")])
-    append = " ".join(sys.argv[1:]).strip()
+    append = " ".join(words).strip()
     if append:
         cmd.extend(["-append", append])
 

@@ -1,11 +1,13 @@
 //! Driver SDK v1. One exclusive device assigned before resume. No PA API.
-use super::{caps::invoke, process::Pid};
+use super::{caps::invoke, process::Pid, shm::Handle};
 #[repr(u64)]
 #[derive(Clone, Copy)]
 pub enum Device {
     Uart1 = 1,
     FwCfg = 2,
     Virtio0 = 3,
+    /// USB host controller (qemu-xhci PCI stand-in or DWC2 catalogue).
+    Usb0 = 4,
 }
 pub fn grant(pid: Pid, device: Device) -> Result<(), u64> {
     invoke(100, pid, device as u64, 0).map(|_| ())
@@ -72,5 +74,135 @@ impl DmaBuffer {
     }
     pub fn free(self) -> Result<(), u64> {
         invoke(108, 0, 0, 0).map(|_| ())
+    }
+}
+
+/// Pages the USB host lease expects in the private DMA pool (rings + contexts).
+pub const USB_POOL_PAGES: usize = 16;
+
+#[repr(u64)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UsbBackend {
+    /// qemu-xhci / VL805 path — BAR0 via PCI ECAM; MSI still pending.
+    XhciPci = 1,
+    /// Synopsys DWC2 fixed MMIO (Zero 2 W / raspi3ap).
+    Dwc2 = 2,
+}
+
+/// One window descriptor from the closed USB resource catalogue.
+#[derive(Clone, Copy)]
+pub struct UsbWindow {
+    pub index: u64,
+    /// Byte length; zero means unknown until BAR discovery.
+    pub size: u32,
+    /// 1 = xHCI BAR0 composite, 2 = DWC2 core (see docs/usb-leases.md).
+    pub kind: u8,
+    pub fixed_pa: bool,
+    pub mmio_live: bool,
+}
+
+/// Device-memory register window owned by this process. Offsets in bytes.
+pub struct Regs {
+    base: *mut u32,
+    len: usize,
+}
+
+impl Regs {
+    /// Reads the 32-bit register at `off`.
+    ///
+    /// # Panics
+    /// Panics when `off` is unaligned or outside the window.
+    pub fn read32(&self, off: u64) -> u32 {
+        unsafe { self.reg(off).read_volatile() }
+    }
+
+    /// Writes the 32-bit register at `off`.
+    ///
+    /// # Panics
+    /// Panics when `off` is unaligned or outside the window.
+    pub fn write32(&self, off: u64, value: u32) {
+        unsafe { self.reg(off).write_volatile(value) }
+    }
+
+    /// Window length in bytes.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Indicates whether the window is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn reg(&self, off: u64) -> *mut u32 {
+        assert!(
+            off % 4 == 0 && (off as usize) < self.len,
+            "register offset outside window"
+        );
+        unsafe { self.base.add(off as usize / 4) }
+    }
+}
+
+/// Bound USB host-controller lease. On qemu_virt, bind programs qemu-xhci BAR0.
+pub struct UsbHost {
+    backend: UsbBackend,
+}
+impl UsbHost {
+    /// Pin a private SHM pool (`USB_POOL_PAGES`) for rings and device contexts.
+    pub fn bind(pool: Handle) -> Result<Self, u64> {
+        let b = invoke(132, pool.token(), 0, 0)?;
+        let backend = match b {
+            1 => UsbBackend::XhciPci,
+            2 => UsbBackend::Dwc2,
+            _ => return Err(5),
+        };
+        Ok(Self { backend })
+    }
+    pub fn backend(&self) -> UsbBackend {
+        self.backend
+    }
+    pub fn window_count(&self) -> Result<u64, u64> {
+        invoke(133, 0, 0, 0)
+    }
+    pub fn window(&self, index: u64) -> Result<UsbWindow, u64> {
+        let w = invoke(134, index, 0, 0)?;
+        Ok(UsbWindow {
+            index,
+            size: w as u32,
+            kind: ((w >> 32) & 0xff) as u8,
+            fixed_pa: (w >> 40) & 1 != 0,
+            mmio_live: (w >> 41) & 1 != 0,
+        })
+    }
+    /// Maps controller window `window` into this process as Device memory.
+    ///
+    /// The kernel grants the mapping under the exclusive `Usb0` lease and halts the controller on
+    /// release.
+    pub fn map(&self, window: u64) -> Result<Regs, u64> {
+        let size = self.window(window)?.size as usize;
+        let va = invoke(135, window, 0, 0)?;
+        Ok(Regs {
+            base: va as *mut u32,
+            len: size,
+        })
+    }
+    /// Bus address, as the controller sees it, for a page-aligned span inside the pinned pool.
+    pub fn bus_addr(&self, offset: usize, len: usize) -> Result<u64, u64> {
+        invoke(137, offset as u64, len as u64, 0)
+    }
+    /// Blocks until the controller IRQ fires or the absolute `deadline_ns` passes.
+    ///
+    /// Returns the event sequence to pass to [`Self::ack()`]. `Err(6)` means the deadline passed.
+    pub fn wait(&self, deadline_ns: u64) -> Result<u64, u64> {
+        invoke(138, deadline_ns, 0, 0)
+    }
+
+    /// Re-arms the controller line for `event`. Clear the device interrupt source first.
+    pub fn ack(&self, event: u64) -> Result<(), u64> {
+        invoke(140, event, 0, 0).map(|_| ())
+    }
+    /// Soft quiesce + unpin. Hardware HC halt needs a live MMIO window.
+    pub fn reset(self) -> Result<(), u64> {
+        invoke(139, 0, 0, 0).map(|_| ())
     }
 }

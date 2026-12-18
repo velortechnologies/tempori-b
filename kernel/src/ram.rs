@@ -76,6 +76,34 @@ pub unsafe fn init(dtb: *const u8) {
     INITIAL.store(total, Release);
     LOW.store(top, Release);
 }
+
+/// No FDT in `x0`: fixed 512 MiB bank from PA 0. EL0 stays off because there is no initrd.
+#[cfg(board = "rpi_zero2w")]
+pub unsafe fn init_fixed(bytes: u64) {
+    BOOT_NS.store(crate::time::monotonic_ns(), Release);
+    unsafe extern "C" {
+        static __stack_top: u8;
+    }
+    let top = core::ptr::addr_of!(__stack_top) as usize;
+    assert!(bytes >= kernel::bsp::RAM_IDENTITY_SIZE && bytes <= kernel::bsp::GUEST_RAM_BYTES);
+    assert!(top < BASE + bytes as usize);
+    unsafe { kernel::hal::mmu::configure_ram(bytes) };
+    let total = with(|p| {
+        p.init(bytes as usize);
+        p.reserve(BASE as u64, top as u64);
+        p.reserve(
+            kernel::phys::BASE as u64 + 0xa00000,
+            kernel::phys::BASE as u64 + 0xa02000,
+        );
+        p.reserve(
+            kernel::phys::BASE as u64 + 0xc00000,
+            kernel::phys::BASE as u64 + 0xc01000,
+        );
+        p.available()
+    });
+    INITIAL.store(total, Release);
+    LOW.store(top, Release);
+}
 pub fn owns(addr: usize) -> bool {
     let low = LOW.load(Acquire);
     low != 0 && addr >= low && addr < BASE + kernel::hal::ram_bytes() as usize

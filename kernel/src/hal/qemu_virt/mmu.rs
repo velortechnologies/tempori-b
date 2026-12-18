@@ -5,7 +5,11 @@
 use core::arch::asm;
 use core::ptr::addr_of;
 
-use super::{DTB_RAM_BASE, GICD_BASE, PL011_BASE, RAM_IDENTITY_SIZE};
+#[cfg(board = "rpi_zero2w")]
+use super::LOCAL_BASE;
+use super::{DTB_RAM_BASE, RAM_IDENTITY_SIZE};
+#[cfg(not(board = "rpi_zero2w"))]
+use super::{GICD_BASE, PL011_BASE};
 
 /// [`TCR_EL1`] bit 23 — TTBR1_EL1 disabled so upper VA does not silently hit an empty TTBR1.
 pub const TCR_EL1_EPD1_TTBR1_DISABLED: u64 = 1 << 23;
@@ -158,7 +162,7 @@ fn classify_l3_page(
     if pages_overlap(page, dstart, stack_top) {
         return pte_l3_page(page, ATTR_NORMAL, AP_RW_EL1, 1, uxn);
     }
-    #[cfg(board = "rpi4")]
+    #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
     if page == 0 {
         return pte_l3_page(0, ATTR_NORMAL, AP_RW_EL1, 1, 1);
     }
@@ -210,37 +214,53 @@ pub unsafe fn init_identity_el1() {
     l2_r.fill(0);
     l3.fill(0);
 
-    l1_tbl[(GICD_BASE >> 30) as usize] = pte_l1_table(l2_mmio as u64);
-    l1_tbl[(DTB_RAM_BASE >> 30) as usize] = pte_l1_table(l2_ram as u64);
-
-    let gic_block = (GICD_BASE >> 21) << 21;
-    let uart_block = (PL011_BASE >> 21) << 21;
-    let gic_ix = (gic_block >> 21) as usize & 511;
-    let uart_ix = (uart_block >> 21) as usize & 511;
-    /*
-     * Device memory still needs a writable AP encoding on some EL1 stage-1 paths (QEMU `virt`
-     * PL011/GIC stores faulted with `AP_RO` in bring-up — the Throne cares about working MMIO).
-     */
-    l2_m[gic_ix] = pte_l2_block(gic_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
-    #[cfg(all(feature = "smp", board = "qemu_virt"))]
+    #[cfg(board = "rpi_zero2w")]
     {
-        l2_m[0xa000000 >> 21] = pte_l2_block(0xa000000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        // RAM (0..512 MiB) and BCM283x low peripherals (0x3f00_0000) share GiB 0 —
+        // one L2; never map virt PCI windows (they punch holes in guest RAM).
+        l1_tbl[0] = pte_l1_table(l2_ram as u64);
+        l1_tbl[1] = pte_l1_table(l2_mmio as u64);
+        l2_m[0] = pte_l2_block(LOCAL_BASE, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        // 0x3f00_0000..0x4000_0000 — UART, ARMCTRL, DWC2, …
+        for i in (0x3f00_0000u64 >> 21)..(0x4000_0000u64 >> 21) {
+            let pa = i << 21;
+            l2_r[(i as usize) & 511] = pte_l2_block(pa, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        }
     }
-    l2_m[uart_ix] = pte_l2_block(uart_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
-    #[cfg(board = "rpi4")]
+    #[cfg(not(board = "rpi_zero2w"))]
     {
-        #[cfg(feature = "smp")]
+        l1_tbl[(GICD_BASE >> 30) as usize] = pte_l1_table(l2_mmio as u64);
+        l1_tbl[(DTB_RAM_BASE >> 30) as usize] = pte_l1_table(l2_ram as u64);
+
+        let gic_block = (GICD_BASE >> 21) << 21;
+        let uart_block = (PL011_BASE >> 21) << 21;
+        let gic_ix = (gic_block >> 21) as usize & 511;
+        let uart_ix = (uart_block >> 21) as usize & 511;
+        /*
+         * Device memory still needs a writable AP encoding on some EL1 stage-1 paths (QEMU `virt`
+         * PL011/GIC stores faulted with `AP_RO` in bring-up — the Throne cares about working MMIO).
+         */
+        l2_m[gic_ix] = pte_l2_block(gic_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        #[cfg(all(feature = "smp", board = "qemu_virt"))]
         {
-            l2_m[(0xfd40_0000u64 >> 21) as usize & 511] =
-                pte_l2_block(0xfd40_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+            l2_m[0xa000000 >> 21] = pte_l2_block(0xa000000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
         }
-        #[cfg(feature = "smp")]
+        l2_m[uart_ix] = pte_l2_block(uart_block, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        #[cfg(board = "rpi4")]
         {
-            l2_m[(0xfe00_0000u64 >> 21) as usize & 511] =
-                pte_l2_block(0xfe00_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+            #[cfg(feature = "smp")]
+            {
+                l2_m[(0xfd40_0000u64 >> 21) as usize & 511] =
+                    pte_l2_block(0xfd40_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+            }
+            #[cfg(feature = "smp")]
+            {
+                l2_m[(0xfe00_0000u64 >> 21) as usize & 511] =
+                    pte_l2_block(0xfe00_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+            }
+            l2_m[(0xfe80_0000u64 >> 21) as usize & 511] =
+                pte_l2_block(0xfe80_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
         }
-        l2_m[(0xfe80_0000u64 >> 21) as usize & 511] =
-            pte_l2_block(0xfe80_0000, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
     }
 
     l2_r[0] = pte_l2_table(l3_ram as u64);
@@ -249,6 +269,14 @@ pub unsafe fn init_identity_el1() {
     for i in 1..ram_2mb_slots {
         let base = DTB_RAM_BASE + (i as u64) * 2 * 1024 * 1024;
         l2_r[i] = pte_l2_block(base, ATTR_NORMAL, AP_RW_EL1, 1, 1, 3);
+    }
+    #[cfg(board = "rpi_zero2w")]
+    {
+        // Re-assert device slots after RAM fill (indices 1..8 only above).
+        for i in (0x3f00_0000u64 >> 21)..(0x4000_0000u64 >> 21) {
+            let pa = i << 21;
+            l2_r[(i as usize) & 511] = pte_l2_block(pa, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+        }
     }
 
     let ram_low = DTB_RAM_BASE;
@@ -266,7 +294,7 @@ pub unsafe fn init_identity_el1() {
     }
     unsafe {
         DEFAULT_KERNEL_TTBR0 = ttbr;
-        #[cfg(board = "rpi4")]
+        #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
         asm!("dc cvac, {}", "dsb sy", in(reg)addr_of!(DEFAULT_KERNEL_TTBR0),options(nostack));
     }
 }
@@ -373,6 +401,103 @@ pub(super) fn user_leaf(pa: u64, code: bool) -> u64 {
     pte_l3_page(pa, ATTR_NORMAL, ap, 1, u64::from(!code)) | (1 << 11) // nG: ASID-local
 }
 
+/// Why [`map_device_block_2m`] refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MapError {
+    /// `pa` is not 2 MiB aligned.
+    Unaligned,
+    /// The L1 slot is a user bank, a 1 GiB block, or the L2 slot holds another mapping.
+    Occupied,
+    /// The page-table pool is empty.
+    NoPage,
+}
+
+/// Map one 2 MiB Device block (EL1 RW, never executable) into the kernel identity map.
+/// Idempotent for the same `pa`.
+/// # Safety
+/// CPU0 only, at boot before roots are cloned (same rule as [`configure_ram`]).
+pub unsafe fn map_device_block_2m(pa: u64) -> Result<(), MapError> {
+    const BLOCK: u64 = 2 << 20;
+    if pa % BLOCK != 0 {
+        return Err(MapError::Unaligned);
+    }
+    let l1_ix = (pa >> 30) as usize;
+    if l1_ix >= 512 || pa >> 30 == super::aspace::USER_GIB4_BASE >> 30 {
+        return Err(MapError::Occupied);
+    }
+    let desc = pte_l2_block(pa, ATTR_DEVICE, AP_RW_EL1, 1, 1, 0);
+    unsafe {
+        let root = default_kernel_ttbr0() as *mut u64;
+        let l1e = root.add(l1_ix).read_volatile();
+        let l2 = match l1e & 3 {
+            0 => {
+                let t = alloc_pt_page().ok_or(MapError::NoPage)? as *mut u64;
+                t.write_bytes(0, 512);
+                dsb_ishst();
+                root.add(l1_ix).write_volatile(pte_l1_table(t as u64));
+                t
+            }
+            3 => (l1e & 0x0000_ffff_ffff_f000) as *mut u64,
+            _ => return Err(MapError::Occupied),
+        };
+        let slot = l2.add(((pa >> 21) & 511) as usize);
+        match slot.read_volatile() {
+            0 => slot.write_volatile(desc),
+            d if d == desc => {}
+            _ => return Err(MapError::Occupied),
+        }
+        dsb_ishst();
+        tlb_invalidate_local_el1();
+    }
+    Ok(())
+}
+
+/// Map the 2 MiB RAM blocks that hold the boot DTB so `ram::init` can read it before
+/// [`configure_ram`] extends the identity map. Returns `false` unless `pa` points at a
+/// valid FDT header below the peripheral window.
+/// # Safety
+/// CPU0 only, once, before [`configure_ram`]. The caller guarantees `pa` is the `x0` value.
+#[cfg(board = "rpi_zero2w")]
+pub unsafe fn map_boot_blob(pa: u64) -> bool {
+    use crate::fdt::boot_blob_blocks;
+    const LIMIT: u64 = 0x3f00_0000;
+    const FDT_MAGIC: u32 = 0xd00d_feed;
+    const FDT_MAX: u64 = 16 << 20;
+    if pa % 8 != 0 {
+        return false;
+    }
+    let map = |first: u64, end: u64| unsafe {
+        // Same descriptor as `configure_ram`, so the later pass rewrites an identical value.
+        let l2 = (default_kernel_ttbr0() as *mut u64).add(2 * 512);
+        for blk in (first..end).step_by(2 << 20) {
+            let slot = l2.add((blk >> 21) as usize);
+            if blk >= RAM_IDENTITY_SIZE && slot.read_volatile() == 0 {
+                slot.write_volatile(pte_l2_block(blk, ATTR_NORMAL, AP_RW_EL1, 1, 1, 3));
+            }
+        }
+        dsb_ishst();
+        tlb_invalidate_local_el1();
+    };
+    let Some((first, end)) = boot_blob_blocks(pa, 8, LIMIT) else {
+        return false;
+    };
+    map(first, end);
+    let (magic, total) = unsafe {
+        (
+            u32::from_be((pa as *const u32).read_volatile()),
+            u32::from_be(((pa + 4) as *const u32).read_volatile()),
+        )
+    };
+    if magic != FDT_MAGIC || u64::from(total) > FDT_MAX {
+        return false;
+    }
+    let Some((first, end)) = boot_blob_blocks(pa, u64::from(total), LIMIT) else {
+        return false;
+    };
+    map(first, end);
+    true
+}
+
 /// Extend the low bootstrap map exactly to the end of the DT bank.
 /// # Safety
 /// CPU0 only, before cloning roots, once. Never replace a live descriptor.
@@ -418,7 +543,12 @@ pub unsafe fn configure_ram(bytes: u64) {
 }
 
 #[cfg(feature = "smp")]
-pub(super) fn driver_uart_leaf() -> u64 {
+pub(super) fn driver_device_leaf(pa: u64) -> u64 {
     // Match the EL1 identity alias: Device, non-shareable. User RW, nG, NX.
-    (pte_l3_page(0x0904_0000, ATTR_DEVICE, 1 << 6, 1, 1) & !(3 << 8)) | (1 << 11)
+    (pte_l3_page(pa, ATTR_DEVICE, 1 << 6, 1, 1) & !(3 << 8)) | (1 << 11)
+}
+
+#[cfg(feature = "smp")]
+pub(super) fn driver_uart_leaf() -> u64 {
+    driver_device_leaf(0x0904_0000)
 }

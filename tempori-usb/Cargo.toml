@@ -1,0 +1,5 @@
+[package]
+name = "tempori-usb"
+edition = "2024"
+publish = false
+description = "USB host protocol logic (descriptors, BOT/SCSI, xHCI rings) for EL0 drivers."

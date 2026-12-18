@@ -35,4 +35,6 @@ pub mod aspace;
 pub mod gic;
 #[cfg(all(target_os = "none", not(test)))]
 pub mod mmu;
+#[cfg(all(target_os = "none", not(test), feature = "smp"))]
+pub mod pci;
 pub mod uart;

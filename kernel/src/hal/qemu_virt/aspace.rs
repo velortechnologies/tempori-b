@@ -401,6 +401,29 @@ pub unsafe fn driver_install(root: u64, l3: usize, run: Option<(usize, usize)>) 
     }
     USER_GIB4_BASE + (48 << 21)
 }
+/// Maps `pages` consecutive device pages from `pa` into the driver bank.
+///
+/// # Safety
+/// Caller owns the private L3 and the current process's reserved L2 slot. `pa` is a
+/// kernel-chosen controller window, never a caller-provided address.
+#[cfg(feature = "smp")]
+pub unsafe fn driver_install_device(root: u64, l3: usize, pa: u64, pages: usize) -> u64 {
+    unsafe {
+        let d = ((root + 4096) as *mut u64).add(48);
+        assert_eq!(d.read_volatile(), 0);
+        assert!((1..=64).contains(&pages));
+        (l3 as *mut u8).write_bytes(0, 4096);
+        for k in 0..pages {
+            (l3 as *mut u64)
+                .add(k)
+                .write(super::mmu::driver_device_leaf(pa + (k * 4096) as u64));
+        }
+        core::arch::asm!("dsb ishst");
+        d.write_volatile(pte_l1_table_for_pa(l3 as u64));
+        core::arch::asm!("dsb ishst", "isb");
+    }
+    USER_GIB4_BASE + (48 << 21)
+}
 /// # Safety
 /// Live root and ASID, exclusive device owner with mapping installed.
 #[cfg(feature = "smp")]

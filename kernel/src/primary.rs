@@ -145,7 +145,7 @@ pub(crate) fn enter(id: usize) -> ! {
     }
     #[cfg(board = "qemu_virt")]
     kernel::bsp::gic::init_local(id);
-    #[cfg(board = "rpi4")]
+    #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
     kernel::bsp::gic::init_local();
     if role == Role::Shared {
         kernel::bsp::gic::enable_mail();
@@ -436,12 +436,14 @@ pub unsafe fn prepare_jobs(
     let unified = user == Some(b"user=unified");
     let net = unified || matches!(user, Some(b"user=net" | b"user=nettest"));
     let drivers = user == Some(b"user=drivers");
+    let usb = user == Some(b"user=usb");
     let device_profile = boot
         .split(|b| b.is_ascii_whitespace() || *b == 0)
         .any(|s| s == b"drivers=virt");
     if net
         || devfs
         || drivers
+        || usb
         || user == Some(b"user=dynamic")
         || boot
             .split(|b| b.is_ascii_whitespace() || *b == 0)
@@ -460,6 +462,8 @@ pub unsafe fn prepare_jobs(
             &b"/sbin/init"[..]
         } else if net {
             &b"/sbin/netinit"[..]
+        } else if usb {
+            &b"/sbin/usbinit"[..]
         } else if drivers {
             &b"/sbin/drvinit"[..]
         } else {
@@ -467,14 +471,18 @@ pub unsafe fn prepare_jobs(
         };
         #[cfg(board = "rpi4")]
         assert!(
-            !net && !drivers && !device_profile,
+            !net && !drivers && !usb && !device_profile,
             "virtual devices unavailable"
         );
         #[cfg(board = "qemu_virt")]
         if net {
             dynamic::driver::ENABLE.store(2, Release);
             dynamic::virtio::TEST.store((user == Some(b"user=nettest")) as u64, Release)
-        } else if device_profile || drivers {
+        } else if device_profile || drivers || usb {
+            dynamic::driver::ENABLE.store(1, Release)
+        }
+        #[cfg(board = "rpi_zero2w")]
+        if usb {
             dynamic::driver::ENABLE.store(1, Release)
         }
         assert!(plan.count > 1 && plan.roles[1] == Role::Shared);
@@ -488,7 +496,7 @@ pub unsafe fn prepare_jobs(
         }
         unsafe { dynamic::boot(fs, root) };
         DEMO.store(
-            if drivers || user == Some(b"user=nettest") || user == Some(b"user=dynamic") {
+            if drivers || usb || user == Some(b"user=nettest") || user == Some(b"user=dynamic") {
                 17
             } else {
                 0

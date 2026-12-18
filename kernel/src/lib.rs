@@ -11,7 +11,9 @@ pub mod edf;
 mod elf_aarch64;
 pub use elf_aarch64::{IMAGE_BASE, Program, STACK_TOP, program, program_for_stack};
 mod fdt;
-pub use fdt::{VirtRam, virt_ram};
+pub use fdt::{
+    DmaRange, IntxMap, PciHost, VirtRam, dma_range, pci_host, pci_intx_map, pci_intx_spi, virt_ram,
+};
 #[cfg(any(test, feature = "smp"))]
 pub mod caps;
 pub mod ipc;
@@ -81,7 +83,12 @@ static KERNEL_BOOT_MODE: AtomicU8 = AtomicU8::new(0);
 #[cfg(board = "qemu_virt")]
 pub static BOOT_ASM_EL2_GICV3_SRE_ENABLE: u64 = 1;
 #[unsafe(no_mangle)]
-#[cfg(any(board = "rpi4", board = "rpi5", board = "odroid_n2"))]
+#[cfg(any(
+    board = "rpi4",
+    board = "rpi5",
+    board = "odroid_n2",
+    board = "rpi_zero2w"
+))]
 pub static BOOT_ASM_EL2_GICV3_SRE_ENABLE: u64 = 0;
 
 /// Pi 5 early boot: clear `SCTLR_ELx.M|C` (MMU + D-cache off), `ic iallu(is)` + `isb`, `dsb sy` after
@@ -90,7 +97,12 @@ pub static BOOT_ASM_EL2_GICV3_SRE_ENABLE: u64 = 0;
 #[cfg(board = "qemu_virt")]
 pub static BOOT_ASM_DCACHE_OFF_FOR_MMIO: u64 = 0;
 #[unsafe(no_mangle)]
-#[cfg(any(board = "rpi4", board = "rpi5", board = "odroid_n2"))]
+#[cfg(any(
+    board = "rpi4",
+    board = "rpi5",
+    board = "odroid_n2",
+    board = "rpi_zero2w"
+))]
 pub static BOOT_ASM_DCACHE_OFF_FOR_MMIO: u64 = 1;
 
 /// RP1 `io_bank0` FUNCSEL for GPIO14/15 → UART before first PL011 byte (`boot.s`). QEMU: off.
@@ -99,7 +111,12 @@ pub static BOOT_ASM_DCACHE_OFF_FOR_MMIO: u64 = 1;
 pub static BOOT_ASM_RP1_GPIO_MUX_ENABLE: u64 = 0;
 #[unsafe(no_mangle)]
 /// Firmware + `enable_uart=1` leave pins correct; probe skipped this mux (`pi-c` silence suspect).
-#[cfg(any(board = "rpi4", board = "rpi5", board = "odroid_n2"))]
+#[cfg(any(
+    board = "rpi4",
+    board = "rpi5",
+    board = "odroid_n2",
+    board = "rpi_zero2w"
+))]
 pub static BOOT_ASM_RP1_GPIO_MUX_ENABLE: u64 = 0;
 
 #[inline]
@@ -172,9 +189,23 @@ mod tests {
 }
 
 pub mod runqueue;
+/// DWC2 lease catalogue helpers (Zero smoke today; EL0 bind later).
+pub mod usb_dwc2;
 
-#[cfg(any(test, all(feature = "smp", any(board = "qemu_virt", board = "rpi4"))))]
+#[cfg(any(
+    test,
+    all(
+        feature = "smp",
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w")
+    )
+))]
 pub mod accounting;
 
-#[cfg(any(test, all(feature = "smp", any(board = "qemu_virt", board = "rpi4"))))]
+#[cfg(any(
+    test,
+    all(
+        feature = "smp",
+        any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w")
+    )
+))]
 pub mod driver_policy;

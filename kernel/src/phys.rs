@@ -1,5 +1,9 @@
 //! Bitmap of 4 KiB frames for the contiguous virt bank. Bit 1 is unavailable.
-pub const BASE: usize = if cfg!(board = "rpi4") { 0 } else { 0x4000_0000 };
+pub const BASE: usize = if cfg!(any(board = "rpi4", board = "rpi_zero2w")) {
+    0
+} else {
+    0x4000_0000
+};
 pub const PAGE: usize = 4096;
 pub const MAX: usize = (3usize << 30) / PAGE;
 pub struct Pages {

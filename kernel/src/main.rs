@@ -11,9 +11,12 @@ mod asm;
 #[cfg(all(board = "odroid_n2", feature = "smp"))]
 #[path = "hal/odroid_n2/smp.rs"]
 mod board_smp;
-#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+    feature = "smp"
+))]
 mod bootstrap;
-#[cfg(any(board = "qemu_virt", board = "rpi4"))]
+#[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
 mod el0;
 #[cfg(feature = "rt-bench")]
 mod hard_realtime;
@@ -22,16 +25,22 @@ mod intr_count;
 mod irq_latency;
 mod logging;
 mod native;
-#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+    feature = "smp"
+))]
 mod primary;
-#[cfg(any(board = "qemu_virt", board = "rpi4"))]
+#[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
 mod ram;
 mod sched;
-#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+    feature = "smp"
+))]
 mod secondary;
 #[cfg(board = "qemu_virt")]
 mod smp;
-#[cfg(any(board = "qemu_virt", board = "rpi4"))]
+#[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
 mod space;
 mod time;
 
@@ -115,7 +124,10 @@ pub extern "C" fn kernel_rust_entry(dtb: *const u8) -> ! {
 #[path = "primary/boot.rs"]
 mod primary_boot;
 
-#[cfg(all(any(board = "qemu_virt", board = "rpi4"), feature = "smp"))]
+#[cfg(all(
+    any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
+    feature = "smp"
+))]
 fn prepare_domains(
     plan: &kernel::topology::Plan,
     boot_mode: BootMode,

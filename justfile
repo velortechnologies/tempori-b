@@ -165,6 +165,107 @@ test-bare:
 test-drivers:
     python3 scripts/driver-smoke.py 3
 
+# Raw USB Mass Storage smoke image (known LBA 0/1 markers) → target/usb-smoke.img
+usb-image:
+    python3 scripts/qemu-zero2w-usb.py prepare
+
+# QEMU raspi3ap (Zero 2 W stand-in): onboard DWC2 + usb-storage topology probe (paused).
+# Env: USB_HUB=1, USB_IMAGE=…, USB_RW=1, QEMU_AARCH64 — see docs/zero2w.md and docs/usb.md.
+test-usb-qemu:
+    python3 scripts/qemu-zero2w-usb.py probe
+
+# Interactive QEMU monitor for the Zero 2 W USB stand-in (paused; no Tempori guest yet).
+qemu-zero2w-usb:
+    python3 scripts/qemu-zero2w-usb.py run
+
+# QEMU virt + qemu-xhci + usb-storage topology probe (paused). Profile B — docs/usb.md.
+# Env: USB_HUB=1, USB_IMAGE=…, USB_RW=1, QEMU_AARCH64.
+test-usb-virt:
+    python3 scripts/qemu-virt-xhci-usb.py probe
+
+# Interactive QEMU monitor for virt xHCI USB stand-in (paused; topology only).
+# Guest boot with the same devices: USB_XHCI=1 ./run  (or --usb-xhci).
+boot-usb-virt:
+    python3 scripts/qemu-virt-xhci-usb.py run
+
+# Aggregate USB smoke: smoke image + raspi3ap DWC2 topology + virt xHCI topology.
+# Optional Zero HAL boot probe: USB_TEST_ZERO2W=1 just test-usb
+# Prints PASS/FAIL per step; exits non-zero if any required step fails.
+test-usb:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    FAILED=0
+    run_step() {
+        local name="$1"
+        shift
+        echo "==> ${name}"
+        if "$@"; then
+            echo "PASS: ${name}"
+        else
+            echo "FAIL: ${name}"
+            FAILED=1
+        fi
+    }
+    run_step usb-image just usb-image
+    run_step test-usb-qemu just test-usb-qemu
+    run_step test-usb-virt just test-usb-virt
+    if [[ "${USB_TEST_ZERO2W:-}" == "1" || "${USB_TEST_ZERO2W:-}" == "true" || "${USB_TEST_ZERO2W:-}" == "yes" ]]; then
+        run_step test-zero2w just test-zero2w
+    else
+        echo "SKIP: test-zero2w (set USB_TEST_ZERO2W=1 to enable)"
+    fi
+    if [[ "${FAILED}" -ne 0 ]]; then
+        echo "test-usb: FAILED"
+        exit 1
+    fi
+    echo "test-usb: PASS"
+
+# Host USB e2e: BOT markers vs bot.rs, virt + raspi3ap topology probes, missing-device break-check.
+test-usb-e2e:
+    python3 scripts/qemu-usb-e2e.py
+
+# Guest xHCI ops bring-up: USB_XHCI=1 ./run smp=2 user=usb → usbd caps + run banners.
+# Env: QEMU_USB_XHCI_TIMEOUT (default 45), STRICT_QEMU=1, QEMU_AARCH64.
+test-usb-xhci-ops:
+    python3 scripts/qemu-usb-xhci-ops.py
+
+# Guest BOT READ(10) LBA0 via qemu-xhci + usb-storage: greps `usbd: bot sector0 OK`.
+# Env: QEMU_USB_BOT_TIMEOUT (default 60), USB_HUB=1, STRICT_QEMU=1, QEMU_AARCH64.
+test-usb-bot:
+    python3 scripts/qemu-usb-bot.py
+
+# Same as test-usb-bot with storage behind QEMU usb-hub (USB_HUB=1).
+test-usb-bot-hub:
+    USB_HUB=1 python3 scripts/qemu-usb-bot.py
+
+# Guest BOT on every QEMU topology: virt direct, virt behind usb-hub (ports 1 and 3), Zero DWC2 direct.
+# A future merge that drops one of the three recipes fails here.
+test-usb-guest:
+    STRICT_QEMU=1 python3 scripts/qemu-usb-bot.py
+    STRICT_QEMU=1 USB_HUB=1 python3 scripts/qemu-usb-bot.py
+    STRICT_QEMU=1 USB_HUB=1 USB_HUB_PORT=3 python3 scripts/qemu-usb-bot.py
+    STRICT_QEMU=1 python3 scripts/qemu-zero2w-usb-bot.py
+
+# Build RTOS_BOARD=rpi-zero2w → target/zero2w-kernel.img and boot on QEMU raspi3ap.
+boot-zero2w:
+    python3 scripts/qemu-zero2w-boot.py run
+
+# Non-interactive: require stage0 banner + Board: rpi-zero2w + CurrentEL=1 on raspi3ap.
+test-zero2w:
+    python3 scripts/qemu-zero2w-boot.py probe
+
+# Zero 2 W EL0 + DTB initrd on raspi3ap: greps `zero-el0: hello` (see docs/zero2w-el0.md).
+test-zero2w-el0:
+    python3 scripts/qemu-zero2w-el0.py
+
+# Zero 2 W EL0 usbinit/usbd + Dwc2 bind (GSNPSID); usb-storage attached, no BOT claim.
+test-zero2w-usb-el0:
+    python3 scripts/qemu-zero2w-usb-el0.py
+
+# Zero 2 W EL0 DWC2 host channels + BOT READ(10) LBA0 → `usbd: bot sector0 OK`.
+test-zero2w-usb-bot:
+    python3 scripts/qemu-zero2w-usb-bot.py
+
 test-net:
     cargo test --locked -p kernel --lib
     cargo test --locked -p tempori --lib

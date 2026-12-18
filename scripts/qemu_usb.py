@@ -1,0 +1,114 @@
+"""QEMU USB helpers for Tempori-B host bring-up (Zero 2 W / DWC2 and virt xHCI)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from qemu_common import repo_root
+
+# Known marker at LBA 0 for BOT READ(10) smoke (ASCII, padded to 512).
+SECTOR0_MARK = b"TEMPORI-USB-SECTOR0"
+SECTOR1_MARK = b"TEMPORI-USB-SECTOR1"
+
+DEFAULT_IMAGE = "target/usb-smoke.img"
+DEFAULT_IMAGE_MIB = 8
+
+
+def smoke_image_path(root: Path | None = None) -> Path:
+    return (root or repo_root()) / DEFAULT_IMAGE
+
+
+def ensure_smoke_image(
+    path: Path | None = None,
+    *,
+    size_mib: int = DEFAULT_IMAGE_MIB,
+) -> Path:
+    """Create or refresh a small raw disk with known sector markers."""
+    if size_mib < 1:
+        raise ValueError("size_mib must be >= 1")
+    out = path or smoke_image_path()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    size = size_mib << 20
+    data = bytearray(size)
+    data[0:512] = SECTOR0_MARK.ljust(512, b"\0")
+    data[512:1024] = SECTOR1_MARK.ljust(512, b"\0")
+    out.write_bytes(data)
+    return out
+
+
+def zero2w_machine() -> str:
+    """Closest QEMU stand-in for Raspberry Pi Zero 2 W (DWC2, 512 MiB, 4x A53)."""
+    return "raspi3ap"
+
+
+def zero2w_usb_device_args(
+    image: Path,
+    *,
+    hub: bool = False,
+    readonly: bool = True,
+) -> list[str]:
+    """Attach usb-storage to the onboard dwc2 (`usb-bus.0`) on raspi3ap/raspi3b."""
+    drive = (
+        f"if=none,id=usbstick,format=raw,file={image}"
+        + (",readonly=on" if readonly else "")
+    )
+    args = ["-drive", drive]
+    if hub:
+        args.extend(
+            [
+                "-device",
+                "usb-hub,bus=usb-bus.0,port=1,id=usbhub0",
+                "-device",
+                "usb-storage,bus=usb-bus.0,port=1.1,drive=usbstick,id=usbmsd0",
+            ]
+        )
+    else:
+        args.extend(
+            [
+                "-device",
+                "usb-storage,bus=usb-bus.0,port=1,drive=usbstick,id=usbmsd0",
+            ]
+        )
+    return args
+
+
+def virt_xhci_usb_device_args(
+    image: Path,
+    *,
+    hub: bool = False,
+    hub_port: int = 1,
+    readonly: bool = True,
+) -> list[str]:
+    """Attach qemu-xhci + usb-storage on QEMU `virt` (Pi 4 / VL805 path stand-in).
+
+    With ``hub``, the storage sits on port ``hub_port`` (1..=8) of a ``usb-hub``.
+    """
+    if hub and not 1 <= hub_port <= 8:
+        raise ValueError(f"hub_port must be 1..=8, got {hub_port}")
+    drive = (
+        f"if=none,id=usbstick,format=raw,file={image}"
+        + (",readonly=on" if readonly else "")
+    )
+    args = [
+        "-device",
+        "qemu-xhci,id=xhci",
+        "-drive",
+        drive,
+    ]
+    if hub:
+        args.extend(
+            [
+                "-device",
+                "usb-hub,bus=xhci.0,port=1,id=usbhub0",
+                "-device",
+                f"usb-storage,bus=xhci.0,port=1.{hub_port},drive=usbstick,id=usbmsd0",
+            ]
+        )
+    else:
+        args.extend(
+            [
+                "-device",
+                "usb-storage,bus=xhci.0,port=1,drive=usbstick,id=usbmsd0",
+            ]
+        )
+    return args
