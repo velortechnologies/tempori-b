@@ -4,17 +4,22 @@
 //! programs share one x8 number space at the EL0 gate. `native` is the EL1 gate.
 //! `boot` holds the numbers that the boot context serves with another meaning.
 #![allow(dead_code)]
+mod sealed {
+    pub trait Sealed {}
+}
 /// A typed selector. Wrappers take `impl Syscall`, so a bare number does not compile.
-pub trait Syscall: Copy {
+/// The trait is sealed: only the registry `Selector` enums implement it.
+pub trait Syscall: Copy + sealed::Sealed {
     fn number(self) -> u64;
 }
 // Duplicate discriminants are a hard compile error even for different board profiles.
 macro_rules! registry {
-    ($trait:path; $($name:ident = $value:expr,)*) => {
+    ($trait:path, $sealed:path; $($name:ident = $value:expr,)*) => {
         #[allow(non_camel_case_types)]
         #[repr(u64)]
         #[derive(Clone, Copy)]
         pub enum Selector { $($name = $value,)* }
+        impl $sealed for Selector {}
         impl $trait for Selector {
             fn number(self) -> u64 {
                 self as u64
@@ -25,7 +30,7 @@ macro_rules! registry {
     };
 }
 registry! {
-    Syscall;
+    Syscall, sealed::Sealed;
     WRITE = 5,
     EXIT = 6,
     READ_BYTE = 7,
@@ -183,7 +188,7 @@ const _: () = {
 /// EL1 gate (`kernel/src/native.rs`). Tasks that run at EL1 use these numbers.
 pub mod native {
     registry! {
-        super::Syscall;
+        super::Syscall, super::sealed::Sealed;
         YIELD = 0,
         SLEEP = 1,
         POLL = 2,
@@ -201,7 +206,7 @@ pub mod native {
 /// (`kernel/src/primary/dynamic.rs` `invoke`). A boot program uses these names.
 pub mod boot {
     registry! {
-        super::Syscall;
+        super::Syscall, super::sealed::Sealed;
         SDK_PATH_GET = 12,
         SDK_PATH_SET = 13,
         SHELL_METRIC = 14,
