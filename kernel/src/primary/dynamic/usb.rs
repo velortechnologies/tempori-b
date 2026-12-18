@@ -316,6 +316,7 @@ fn map_window(i: usize, index: u64) -> Result<u64, u64> {
     Ok(va)
 }
 
+#[deny(unreachable_patterns)]
 pub(super) fn call(i: usize, op: u64, a: u64, b: u64, _c: u64) -> Result<u64, u64> {
     let pid = DIR[i].pid.load(Acquire);
     if !leader(i) || driver::device(pid) != Some(USB) {

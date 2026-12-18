@@ -11,7 +11,12 @@ use kernel::{
 };
 mod image;
 use image::BareImage;
-core::arch::global_asm!(include_str!("secondary/runtime.s"), options(raw));
+core::arch::global_asm!(
+    include_str!("secondary/runtime.s"),
+    exit = const crate::sysno::EXIT,
+    cpu_id = const crate::sysno::CPU_ID,
+    clock_ns = const crate::sysno::CLOCK_NS,
+);
 unsafe extern "C" {
     fn secondary_entry(
         state: *const AtomicU64,

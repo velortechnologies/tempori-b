@@ -1,6 +1,6 @@
 // One self-contained, position-independent EL1 page. No external symbols.
 // Entry is nonreturning, already on this PE's private EL1 stack.
-// x0 state, x1 done, x2 {root,entry,sp}, x3 kernel root, x4 CPU, x5 online.
+// x0 state, x1 done, x2 {{root,entry,sp}}, x3 kernel root, x4 CPU, x5 online.
 .section .secondary,"ax"
 .balign 4096
 .Lvectors:
@@ -71,11 +71,11 @@ secondary_entry:
     and x2,x2,x3
     cmp x2,#0xc0
     b.ne .Lbad
-    cmp x8,#6
+    cmp x8,#{exit}
     b.eq .Lexit
-    cmp x8,#82
+    cmp x8,#{cpu_id}
     b.eq .Lcpu
-    cmp x8,#26
+    cmp x8,#{clock_ns}
     b.eq .Lclock
     mov x0,#-38
     mov x1,#38

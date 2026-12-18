@@ -1,5 +1,5 @@
 //! Trusted, synchronous boot programs before GIC/scheduler initialization.
-use crate::native;
+use crate::{native, sysno};
 use core::cell::Cell;
 use core::{arch::asm, ptr};
 use kernel::bsp::{aspace, mmu, uart};
@@ -11,19 +11,36 @@ use crate::space::{SP, Slot, Space};
 // Authority follows the immutable RAMFS image, never PATH or argv[0].
 fn console_tool(fs: &RamFs<'_>, image: &[u8]) -> &'static [u8] {
     const TOOLS: &[&[u8]] = &[
-        b"/bin/netstat", b"/bin/ping", b"/bin/nc", b"/bin/nslookup",
-        b"/bin/ps", b"/bin/ip", b"/bin/start", b"/bin/restart", b"/bin/enable",
-        b"/bin/imu", b"/bin/gpiotest", b"/bin/wifiprobe", b"/bin/wifijoin",
-        b"/bin/ecprobe", b"/bin/ecat-ctl", b"/bin/encoder", b"/bin/motor-demo",
+        b"/bin/netstat",
+        b"/bin/ping",
+        b"/bin/nc",
+        b"/bin/nslookup",
+        b"/bin/ps",
+        b"/bin/ip",
+        b"/bin/start",
+        b"/bin/restart",
+        b"/bin/enable",
+        b"/bin/imu",
+        b"/bin/gpiotest",
+        b"/bin/wifiprobe",
+        b"/bin/wifijoin",
+        b"/bin/ecprobe",
+        b"/bin/ecat-ctl",
+        b"/bin/encoder",
+        b"/bin/motor-demo",
     ];
-    TOOLS.iter().copied().find(|p| fs.read(p).is_ok_and(|bin| ptr::eq(bin, image))).unwrap_or(b"")
+    TOOLS
+        .iter()
+        .copied()
+        .find(|p| fs.read(p).is_ok_and(|bin| ptr::eq(bin, image)))
+        .unwrap_or(b"")
 }
 #[cfg(feature = "smp")]
 fn console_allowed(tool: &[u8], op: u64) -> bool {
     match tool {
         b"/bin/ping" => matches!(op,100..=104|107..=123),
         b"/bin/nslookup" => matches!(op,100..=102|104|107..=123),
-        b"/bin/netstat" => matches!(op,125|126),
+        b"/bin/netstat" => matches!(op, 125 | 126),
         b"/bin/nc" => matches!(op,100..=102|104..=124),
         b"/bin/ps" => matches!(op, 16..=21),
         b"/bin/ip" => matches!(op, 92 | 93 | 144..=159 | 180..=254),
@@ -122,7 +139,7 @@ fn fs_call(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
     };
     let path = &buf[..len];
     let cwd = ctx.cwd.get();
-    let result = if regs[8] == 10 {
+    let result = if regs[8] == sysno::RAMFS_CHDIR {
         ctx.fs.directory(cwd, path).map(|dir| {
             ctx.cwd.set(dir);
             0
@@ -146,6 +163,7 @@ fn fs_call(ctx: &Context<'_>, regs: &[u64; 20]) -> u64 {
 }
 
 // x19..x29 are preserved by AAPCS. Nonzero result unwinds to enter_init's caller.
+#[deny(unreachable_patterns)]
 #[unsafe(no_mangle)]
 extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<'_>) -> u64 {
     #[cfg(feature = "smp")]
@@ -161,10 +179,10 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
         return 2;
     }
     regs[0] = match (esr & 0xffff, regs[8]) {
-        (native::GATE, 5) => write(ctx.slot, regs[0], regs[1]),
-        (native::GATE, 6) => return if regs[0] == 0 { 1 } else { 3 },
+        (native::GATE, sysno::WRITE) => write(ctx.slot, regs[0], regs[1]),
+        (native::GATE, sysno::EXIT) => return if regs[0] == 0 { 1 } else { 3 },
         #[cfg(feature = "smp")]
-        (native::GATE, 124)
+        (native::GATE, sysno::boot::CONSOLE_REQUEST)
             if ctx.identity == 2
                 && (regs[0] == 40 || (176..=254).contains(&regs[0]))
                 && crate::primary::dynamic::console::ENABLE
@@ -174,11 +192,13 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
             crate::primary::dynamic::console::rpc(regs[0])
         }
         #[cfg(feature = "smp")]
-        (native::GATE, 124) if ctx.server.is_some() && console_allowed(ctx.console_tool, regs[0]) => {
+        (native::GATE, sysno::boot::CONSOLE_REQUEST)
+            if ctx.server.is_some() && console_allowed(ctx.console_tool, regs[0]) =>
+        {
             crate::primary::dynamic::console::rpc(regs[0])
         }
         #[cfg(feature = "smp")]
-        (native::GATE, 123) if ctx.can_manage_bare => {
+        (native::GATE, sysno::BARE_CONTROL) if ctx.can_manage_bare => {
             let mut path = [0; 256];
             let n = if regs[1] == 1 {
                 match copy_in(ctx.slot, regs[2], regs[3], &mut path) {
@@ -190,12 +210,12 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
             };
             crate::secondary::control(ctx.fs, regs[0] as usize, regs[1], &path[..n]) as u64
         }
-        (native::GATE, 122) if ctx.identity == 2 => {
+        (native::GATE, sysno::VFS_REPLY) if ctx.identity == 2 => {
             ctx.reply.set(Some(regs[0] as i64));
             return 1;
         }
         #[cfg(feature = "smp")]
-        (native::GATE, 150) if ctx.identity == 2 => {
+        (native::GATE, sysno::FD_INSPECT) if ctx.identity == 2 => {
             let mut out = [0; 256];
             match crate::primary::dynamic::bpoll::inspect(regs[0], regs[1], regs[2], &mut out) {
                 Ok(0) => 0,
@@ -203,14 +223,16 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
                 Err(e) => e as u64,
             }
         }
-        (native::GATE, 120 | 121 | 149) => ctx.server.map_or(native::ENOSYS, |s| s.rpc(ctx, regs)),
-        (native::GATE, 7) if ctx.identity != 2 => u64::from(uart::read_byte()),
-        (native::GATE, 8) => readdir(ctx, regs),
+        (native::GATE, sysno::VFS_READ_DIR | sysno::VFS_READ | sysno::VFS_READLINK) => {
+            ctx.server.map_or(native::ENOSYS, |s| s.rpc(ctx, regs))
+        }
+        (native::GATE, sysno::READ_BYTE) if ctx.identity != 2 => u64::from(uart::read_byte()),
+        (native::GATE, sysno::RAMFS_READ_DIR) => readdir(ctx, regs),
         // Opaque inherited SDK state. Never consulted for kernel permission checks.
-        (native::GATE, 12) => {
+        (native::GATE, sysno::boot::SDK_PATH_GET) => {
             copy_out(ctx.slot, regs[0], 256, &ctx.sdk_path.get()).unwrap_or_else(|e| e)
         }
-        (native::GATE, 13) => {
+        (native::GATE, sysno::boot::SDK_PATH_SET) => {
             let mut path = [0; 256];
             match copy_in(ctx.slot, regs[0], 256, &mut path) {
                 Ok(_) => {
@@ -221,9 +243,9 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
             }
         }
         #[cfg(feature = "smp")]
-        (native::GATE, 14) => crate::primary::shell_metric(regs[0], regs[1]),
+        (native::GATE, sysno::boot::SHELL_METRIC) => crate::primary::shell_metric(regs[0], regs[1]),
         #[cfg(not(feature = "smp"))]
-        (native::GATE, 14) => match regs[0] {
+        (native::GATE, sysno::boot::SHELL_METRIC) => match regs[0] {
             0 => 1,
             1 | 5 | 6 => 0,
             2 => crate::ram::free() as u64,
@@ -231,8 +253,8 @@ extern "C" fn dispatch_init(regs: &mut [u64; 20], esr: u64, raw: *const Context<
             4 => crate::intr_count::arch_timer_interrupt_count(),
             _ => u64::MAX,
         },
-        (native::GATE, 9) => spawn_wait(ctx, regs),
-        (native::GATE, 10 | 11) => fs_call(ctx, regs),
+        (native::GATE, sysno::SPAWN_WAIT) => spawn_wait(ctx, regs),
+        (native::GATE, sysno::RAMFS_CHDIR | sysno::RAMFS_READ) => fs_call(ctx, regs),
         _ => native::ENOSYS,
     };
     0
@@ -467,6 +489,7 @@ mod jobs {
         *entry = EMPTY;
         true
     }
+    #[deny(unreachable_patterns)]
     pub fn heap_call(i: usize, op: u64, arg: u64, align: u64) -> u64 {
         let map = unsafe { &mut *ptr::addr_of_mut!(MAPS[i]) };
         let base = HEAPS[i].load(Acquire);
@@ -474,7 +497,7 @@ mod jobs {
             return 0;
         }
         match op {
-            30 if arg != 0 && align.is_power_of_two() && align <= PAGE as u64 => {
+            sysno::HEAP_ALLOC if arg != 0 && align.is_power_of_two() && align <= PAGE as u64 => {
                 match map.reserve(arg as usize, align as usize) {
                     None => grow(i, arg as usize),
                     Some(off) => {
@@ -483,15 +506,15 @@ mod jobs {
                     }
                 }
             }
-            31 if arg >= EXT => {
+            sysno::HEAP_FREE if arg >= EXT => {
                 u64::from(arg % 4096 == 0 && shrink(i, ((arg - EXT) / 4096) as usize))
             }
-            31 => u64::from(
+            sysno::HEAP_FREE => u64::from(
                 arg.checked_sub(HEAP_BASE)
                     .is_some_and(|off| map.release(off as usize)),
             ),
-            32 => map.free_bytes() as u64,
-            33 => {
+            sysno::HEAP_FREE_BYTES => map.free_bytes() as u64,
+            sysno::HEAP_GROWTH_BYTES => {
                 let runs = unsafe { &*ptr::addr_of!(RUNS[i]) };
                 let used: usize = runs.iter().map(|r| r.bytes.div_ceil(PAGE)).sum();
                 ((N - used).min(crate::ram::free()) * PAGE) as u64

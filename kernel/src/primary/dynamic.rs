@@ -3,6 +3,7 @@
 //! not runnable threads. CPU0 and reserved PEs keep the static scheduler.
 use super::stats;
 use super::{GO, MAX_CPUS, REPORTS, RESULTS, notify};
+use crate::sysno;
 use crate::{el0, native, ram, sched, time};
 use core::{
     arch::{asm, global_asm},
@@ -13,8 +14,6 @@ use kernel::{
     mail::{Packet, Slot},
     runqueue::{EDF, IDLE, N, RR, Ready, inherit},
 };
-#[path = "../../../abi/syscalls.rs"]
-mod sysno;
 mod bare_client;
 pub(crate) mod bpoll;
 pub(crate) mod console;
@@ -765,34 +764,36 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
     let j = index(a);
     let r = &DIR[j];
     match op {
-        26 => Ok(time::monotonic_ns()),
-        67 => Ok(unsafe { (*tcb(i)).preemptions }),
-        27 => Ok(me.effective.load(Acquire)),
-        30..=33 => {
+        sysno::CLOCK_NS => Ok(time::monotonic_ns()),
+        sysno::SCHED_PREEMPTIONS => Ok(unsafe { (*tcb(i)).preemptions }),
+        sysno::TASK_PRIORITY => Ok(me.effective.load(Acquire)),
+        sysno::HEAP_ALLOC..=sysno::HEAP_GROWTH_BYTES => {
             let _g = transaction();
             Ok(el0::heap_call(group(i), op, a, b))
         }
-        71 => threads::spawn(i, a, b, c, d),
-        72..=75 => threads::manage(i, op, a, b),
-        76 => Ok(me.pid.load(Acquire)),
-        77 => Ok(me.cancel.load(Acquire)),
-        78 | 79 => threads::futex(i, a, b, c, op == 79),
-        80 => threads::wake(i, a, b),
-        55 => Ok(DIR[group(i)].pid.load(Acquire)),
-        56 if (i == 0 || group(i) == j) && leader(j) => {
+        sysno::THREAD_SPAWN => threads::spawn(i, a, b, c, d),
+        sysno::THREAD_JOIN..=sysno::THREAD_RESUME => threads::manage(i, op, a, b),
+        sysno::THREAD_ID => Ok(me.pid.load(Acquire)),
+        sysno::THREAD_CANCELLED => Ok(me.cancel.load(Acquire)),
+        sysno::FUTEX_WAIT | sysno::FUTEX_LOCK_WAIT => {
+            threads::futex(i, a, b, c, op == sysno::FUTEX_LOCK_WAIT)
+        }
+        sysno::FUTEX_WAKE => threads::wake(i, a, b),
+        sysno::PROC_PID => Ok(DIR[group(i)].pid.load(Acquire)),
+        sysno::PROC_INFO if (i == 0 || group(i) == j) && leader(j) => {
             if r.pid.load(Acquire) != a || r.state.load(Acquire) == EMPTY {
                 return Err(3);
             }
             Ok((r.cpu.load(Acquire) << 8) | r.state.load(Acquire))
         }
-        57 if i == 0 => {
+        sysno::PROC_ENTRY if i == 0 => {
             if a < N as u64 && leader(j) && r.state.load(Acquire) != EMPTY {
                 Ok(r.pid.load(Acquire))
             } else {
                 Err(3)
             }
         }
-        61 if i == 0 => {
+        sysno::PROC_SPAWN if i == 0 => {
             let _g = transaction();
             let mut path = Packet::EMPTY;
             if b == 0 || b > 255 || !el0::job_input(i, a, b, &mut path) {
@@ -832,12 +833,12 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
                 d & (1 << 24) != 0,
             )
         }
-        62 if i == 0 && j != 0 && leader(j) && live(a) => {
+        sysno::PROC_RESUME if i == 0 && j != 0 && leader(j) && live(a) => {
             r.held.store(0, Release);
             poke(j);
             Ok(0)
         }
-        81 if i == 0 && j != 0 => {
+        sysno::PROC_GRANT_CPU if i == 0 && j != 0 => {
             let _guard = transaction();
             if !live(a)
                 || !leader(j)
@@ -851,11 +852,13 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             r.cpus.fetch_or(1 << b, Release);
             Ok(0)
         }
-        82 => Ok(sched::cpu_id() as u64),
+        sysno::CPU_ID => Ok(sched::cpu_id() as u64),
         #[cfg(board = "rpi4")]
-        126..=128 | 130 | 131 => header::call(i, op, a, b, c),
+        sysno::HEADER_GRANT..=sysno::HEADER_I2C | sysno::HEADER_GENET | sysno::HEADER_SDIO => {
+            header::call(i, op, a, b, c)
+        }
         // PID0 may connect a live, unbound client to one live server.
-        129 if i == 0 && j != 0 && index(b) != 0 && j != index(b) => {
+        sysno::PROC_CONNECT if i == 0 && j != 0 && index(b) != 0 && j != index(b) => {
             let _guard = transaction();
             let k = index(b);
             if !live(a) || !live(b) || !leader(j) || !leader(k) || stopping(j) || stopping(k) {
@@ -866,28 +869,31 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
                 .map_err(|_| 2u64)?;
             Ok(0)
         }
-        124 | 125 => console::service(i, op, a),
-        116 | 117 if console::ENABLE.load(Acquire) != 0 => Err(8),
-        116 | 117 => bare_client::call(i, op, a, b),
-        145 => {let _guard=transaction();channel(i,a).map(|_|0)}
-        144 => {
+        sysno::CONSOLE_NEXT | sysno::CONSOLE_REPLY => console::service(i, op, a),
+        sysno::BARE_GRANT | sysno::BARE_ATTACH if console::ENABLE.load(Acquire) != 0 => Err(8),
+        sysno::BARE_GRANT | sysno::BARE_ATTACH => bare_client::call(i, op, a, b),
+        sysno::PEER_ALIVE => {
+            let _guard = transaction();
+            channel(i, a).map(|_| 0)
+        }
+        sysno::PEER_NOTIFY => {
             let _guard = transaction();
             let peer = channel(i, a)?;
             bpoll::notify(peer);
             Ok(0)
         }
         sysno::FD_CREATE..=sysno::FILE_READ => bpoll::call(i, op, a, b, c),
-        118 => wait_any(i, [a, b, c, d], e),
-        83..=89 | 119 => shm::call(i, op, a, b, c),
+        sysno::WAIT_ANY => wait_any(i, [a, b, c, d], e),
+        sysno::SHM_CREATE..=sysno::SHM_PAGES | sysno::SHM_SEND => shm::call(i, op, a, b, c),
         #[cfg(board = "qemu_virt")]
-        109..=115 => virtio::call(i, op, a, b, c),
+        sysno::VIRTIO_BIND..=sysno::VIRTIO_RESET => virtio::call(i, op, a, b, c),
         #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         sysno::USB_BIND..=sysno::USB_ACK => usb::call(i, op, a, b, c),
         #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
-        100..=108 => driver::call(i, op, a, b),
-        90..=98 => inspect::call(i, op, a, b, c),
-        68 => Ok(TICK[sched::cpu_id()].load(Relaxed)),
-        69 if i == 0 && j != 0 => {
+        sysno::DRIVER_GRANT..=sysno::DMA_FREE => driver::call(i, op, a, b),
+        sysno::INSPECT_SYSTEM..=sysno::INSPECT_THREAD_STATS => inspect::call(i, op, a, b, c),
+        sysno::SCHED_TIMER_IRQS => Ok(TICK[sched::cpu_id()].load(Relaxed)),
+        sysno::PROC_GRANT_KILL if i == 0 && j != 0 => {
             let _g = transaction();
             if !leader(j)
                 || !live(a)
@@ -898,7 +904,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             r.kill_right.store(b, Release);
             Ok(0)
         }
-        51 if j != 0 => {
+        sysno::PROC_KILL if j != 0 => {
             let _g = transaction();
             if i != 0 && me.kill_right.load(Acquire) != a {
                 return Err(8);
@@ -910,7 +916,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             poke(j);
             Ok(0)
         }
-        52 if i == 0 && j != 0 => {
+        sysno::PROC_WAIT if i == 0 && j != 0 => {
             {
                 let _guard = transaction();
                 if !leader(j) || r.pid.load(Acquire) != a || r.state.load(Acquire) == EMPTY {
@@ -921,7 +927,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             let _g = transaction();
             Ok(threads::reap(j))
         }
-        53 => {
+        sysno::PROC_SIGNAL => {
             let _g = transaction();
             channel(i, a)?;
             if b == 0 {
@@ -931,18 +937,20 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             poke(j);
             Ok(0)
         }
-        54 if a != 0 => {
+        sysno::PROC_WAIT_SIGNAL if a != 0 => {
             wait(i, Block::Signal(a), b)?;
             Ok(me.signals.fetch_and(!a, AcqRel) & a)
         }
-        63 | 70 => send(i, a, b, (op == 70).then_some(c)),
-        64 => recv(i, a, b),
-        65 => {
+        sysno::PROC_SEND | sysno::PROC_SEND_UNTIL => {
+            send(i, a, b, (op == sysno::PROC_SEND_UNTIL).then_some(c))
+        }
+        sysno::PROC_RECV => recv(i, a, b),
+        sysno::SCHED_YIELD => {
             stats::yielded(i);
             native::yield_cpu();
             Ok(0)
         }
-        66 => {
+        sysno::SCHED_SLEEP_UNTIL => {
             while time::monotonic_ns() < a && !stopping(i) && me.cancel.load(Acquire) == 0 {
                 park(Block::Sleep, a)
             }
@@ -951,6 +959,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         _ => Err(8),
     }
 }
+#[deny(unreachable_patterns)]
 pub fn syscall(regs: &mut [u64; 20], esr: u64) -> u64 {
     let i = current();
     if stopping(i) {
@@ -974,11 +983,11 @@ pub fn syscall(regs: &mut [u64; 20], esr: u64) -> u64 {
         return 3;
     }
     match regs[8] {
-        6 => {
+        sysno::EXIT => {
             DIR[i].result.store(regs[0] & 0xffff_ffff, Release);
             return 1;
         }
-        5 => {
+        sysno::WRITE => {
             let _g = transaction();
             regs[0] = el0::job_write(group(i), regs[0], regs[1])
         }

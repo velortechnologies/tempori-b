@@ -4,7 +4,7 @@ use crate::secondary as bare;
 pub(crate) mod dynamic;
 pub(crate) mod process;
 pub(crate) mod stats;
-use crate::{sched, time};
+use crate::{sched, sysno, time};
 pub fn kill_on_irq(f: &mut crate::El1IrqFrame) {
     if (dynamic::active() && dynamic::stopping(dynamic::current()))
         || (sched::cpu_id() != 0 && process::enabled() && process::stopping(current()))
@@ -732,15 +732,16 @@ static MAX_LATE: AtomicU64 = AtomicU64::new(0);
 static BLOCKS: AtomicU64 = AtomicU64::new(0);
 static CAPS: kernel::caps::Table = kernel::caps::Table::empty();
 static INBOX: [[Slot; JOBS]; JOBS] = [const { [const { Slot::empty() }; JOBS] }; JOBS];
+#[deny(unreachable_patterns)]
 fn cap_call(i: usize, op: u64, a: u64, b: u64, c: u64) -> (u64, u64) {
     let active = |id: u64| task(id).is_some() && RESULTS[id as usize].load(Acquire) == 0;
     let denied = (0, DENIED);
     match op {
-        40 if active(a) && active(b) && c <= 1 => CAPS
+        sysno::CAP_ISSUE if active(a) && active(b) && c <= 1 => CAPS
             .issue(i, a as usize, b as usize, c == 1)
             .map_or(denied, |h| (h, 0)),
-        41 if CAPS.revoke(i, a) => (0, 0),
-        42 => {
+        sysno::CAP_REVOKE if CAPS.revoke(i, a) => (0, 0),
+        sysno::CAP_SEND => {
             let Some(dst) = CAPS.target(i, a) else {
                 return denied;
             };
@@ -755,11 +756,11 @@ fn cap_call(i: usize, op: u64, a: u64, b: u64, c: u64) -> (u64, u64) {
             }
             (0, 0)
         }
-        43 if task(a).is_some() => match INBOX[a as usize][i].recv() {
+        sysno::CAP_TRY_RECV if task(a).is_some() => match INBOX[a as usize][i].recv() {
             Ok(p) => (u64::from_le_bytes(p.data[..8].try_into().unwrap()), 0),
             Err(_) => (0, 1),
         },
-        44 if active(b) && CAPS.copy_send(i, a, b as usize) => (0, 0),
+        sysno::CAP_COPY_SEND if active(b) && CAPS.copy_send(i, a, b as usize) => (0, 0),
         _ => denied,
     }
 }
@@ -780,6 +781,7 @@ pub fn can_wake(local: usize, source: Option<TaskId>) -> bool {
     GRAPH.cancelled(dst) || RESULTS[src].load(Acquire) != 0 || BOXES[src][dst].ready()
 }
 // Only register values cross the EL0 boundary. Caller identity is never supplied by EL0.
+#[deny(unreachable_patterns)]
 pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     if dynamic::active() {
         return dynamic::syscall(regs, esr);
@@ -791,7 +793,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     if process::stopping(i) {
         return 4;
     }
-    if regs[8] == 5 && esr >> 26 == 0x15 && esr & 0xffff == crate::native::GATE {
+    if regs[8] == sysno::WRITE && esr >> 26 == 0x15 && esr & 0xffff == crate::native::GATE {
         regs[0] = crate::el0::job_write(i, regs[0], regs[1]);
         return 0;
     }
@@ -819,23 +821,31 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
     if esr & 0xffff != crate::native::GATE {
         return 3;
     }
-    if process::enabled() && matches!(regs[8],12..=14|18..=25) {
+    if process::enabled()
+        && matches!(
+            regs[8],
+            sysno::TASK_SEND_WORD..=sysno::TASK_RECV_WORD
+                | sysno::TASK_SEND_BYTES..=sysno::TASK_JOIN_UNTIL
+        )
+    {
         regs[0] = 0;
         regs[1] = DENIED;
         return 0;
     }
     regs[0] = match regs[8] {
-        50..=58 | 60 => match process::invoke(i, regs[8], regs[0], regs[1], regs[2], regs[3]) {
-            Ok(v) => {
-                regs[1] = 0;
-                v
+        sysno::PROC_SPAWN_SIGNAL..=sysno::PROC_AUTHORIZE_ISSUER | sysno::PROC_SPAWN_STACK => {
+            match process::invoke(i, regs[8], regs[0], regs[1], regs[2], regs[3]) {
+                Ok(v) => {
+                    regs[1] = 0;
+                    v
+                }
+                Err(e) => {
+                    regs[1] = e;
+                    0
+                }
             }
-            Err(e) => {
-                regs[1] = e;
-                0
-            }
-        },
-        6 => {
+        }
+        sysno::EXIT => {
             EXIT_CODE[i].store(regs[0], Release);
             if regs[0] != 0 && DEMO.load(Acquire) != 0 && (!process::enabled() || i == 0) {
                 uart::puts("job exit ");
@@ -850,8 +860,8 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
                 3
             };
         }
-        16 if DEMO.load(Acquire) != 0 => TICKS[0].load(Acquire),
-        40..=44 => {
+        sysno::TICKS if DEMO.load(Acquire) != 0 => TICKS[0].load(Acquire),
+        sysno::CAP_ISSUE..=sysno::CAP_COPY_SEND => {
             let (v, e) = if process::enabled() {
                 process::cap(i, regs[8], regs[0], regs[1], regs[2])
                     .map_or_else(|e| (0, e), |v| (v, 0))
@@ -861,10 +871,12 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
             regs[1] = e;
             v
         }
-        30..=33 => crate::el0::heap_call(i, regs[8], regs[0], regs[1]),
-        26 => time::monotonic_ns(),
-        27 => u64::from(GRAPH.effective(BASE.load(Acquire))[i]),
-        23..=25 => {
+        sysno::HEAP_ALLOC..=sysno::HEAP_GROWTH_BYTES => {
+            crate::el0::heap_call(i, regs[8], regs[0], regs[1])
+        }
+        sysno::CLOCK_NS => time::monotonic_ns(),
+        sysno::TASK_PRIORITY => u64::from(GRAPH.effective(BASE.load(Acquire))[i]),
+        sysno::TASK_CANCEL..=sysno::TASK_JOIN_UNTIL => {
             let Some(t) = task(regs[1]) else {
                 regs[1] = 3;
                 return 0;
@@ -875,7 +887,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
                 return 0;
             }
             regs[1] = 0;
-            if regs[8] == 23 {
+            if regs[8] == sysno::TASK_CANCEL {
                 if !permit(&CANCEL, i, peer) {
                     regs[1] = DENIED;
                 } else if GRAPH.cancel(peer) {
@@ -894,7 +906,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
                         regs[2] = EXIT_CODE[peer].load(Acquire);
                         break status + 1;
                     }
-                    if regs[8] == 24 {
+                    if regs[8] == sysno::TASK_STARTED {
                         break STARTED[peer].load(Acquire);
                     }
                     let now = time::monotonic_ns();
@@ -916,7 +928,8 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
                 }
             }
         }
-        12..=14 | 18..=22 => {
+        sysno::TASK_SEND_WORD..=sysno::TASK_RECV_WORD
+        | sysno::TASK_SEND_BYTES..=sysno::TASK_RECV_BYTES_UNTIL => {
             let Some(t) = task(regs[1]) else {
                 regs[1] = 3;
                 return 0;
@@ -927,9 +940,15 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
                 return 0;
             }
             let op = regs[8];
-            let sending = op == 12 || op == 18;
-            let bytes = matches!(op, 18..=20 | 22);
-            let deadline = if matches!(op, 21 | 22) {
+            let sending = op == sysno::TASK_SEND_WORD || op == sysno::TASK_SEND_BYTES;
+            let bytes = matches!(
+                op,
+                sysno::TASK_SEND_BYTES..=sysno::TASK_RECV_BYTES | sysno::TASK_RECV_BYTES_UNTIL
+            );
+            let deadline = if matches!(
+                op,
+                sysno::TASK_RECV_WORD_UNTIL | sysno::TASK_RECV_BYTES_UNTIL
+            ) {
                 regs[3]
             } else {
                 u64::MAX
@@ -944,9 +963,9 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
             }
 
             regs[1] = 0;
-            if op == 12 || op == 18 {
+            if sending {
                 let mut p = Packet::EMPTY;
-                if op == 12 {
+                if op == sysno::TASK_SEND_WORD {
                     p.len = 8;
                     p.data[..8].copy_from_slice(&regs[0].to_le_bytes());
                 } else if !crate::el0::job_input(i, regs[0], regs[2], &mut p) {
@@ -985,7 +1004,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
                             break 0;
                         }
                     }
-                    if done || op == 13 || op == 19 {
+                    if done || op == sysno::TASK_TRY_RECV_WORD || op == sysno::TASK_TRY_RECV_BYTES {
                         regs[1] = if done { 4 } else { 1 };
                         break 0;
                     }
@@ -996,7 +1015,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
                 }
             }
         }
-        17 => i as u64,
+        sysno::TASK_ID => i as u64,
         _ => return 3,
     };
     0

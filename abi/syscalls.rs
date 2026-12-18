@@ -159,8 +159,15 @@ const _: () = {
     assert!(INSPECT_THREAD_STATS - INSPECT_SYSTEM == 8);
     assert!(DMA_FREE - DRIVER_GRANT == 8);
     assert!(VIRTIO_RESET - VIRTIO_BIND == 6);
-    assert!(HEADER_I2C - HEADER_GPIO == 1);
+    assert!(HEADER_I2C - HEADER_GRANT == 2);
     assert!(FILE_READ - FD_CREATE == 11);
+    assert!(TASK_RECV_WORD - TASK_SEND_WORD == 2);
+    assert!(TASK_RECV_BYTES_UNTIL - TASK_SEND_BYTES == 4);
+    assert!(TASK_JOIN_UNTIL - TASK_CANCEL == 2);
+    assert!(HEAP_GROWTH_BYTES - HEAP_ALLOC == 3);
+    assert!(CAP_COPY_SEND - CAP_ISSUE == 4);
+    assert!(PROC_AUTHORIZE_ISSUER - PROC_SPAWN_SIGNAL == 8);
+    assert!(THREAD_RESUME - THREAD_JOIN == 3);
 };
 
 /// EL1 gate (`kernel/src/native.rs`). Tasks that run at EL1 use these numbers.
