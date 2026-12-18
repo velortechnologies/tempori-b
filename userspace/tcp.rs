@@ -1,5 +1,6 @@
 //! One serialized request lane per trusted, single-threaded network client.
 //! The grant is shared with UDP, not its TX slot. All offsets are in page zero.
+use super::Selector;
 use super::{
     bpoll::{Bpoll, Event, Fd, Token},
     caps::invoke,
@@ -50,7 +51,7 @@ impl Lane {
     }
     pub fn publish(self, idx: usize, state: u64, pid: Pid) {
         if idx < SLOTS && self.word(8 + idx).swap(state, AcqRel) != state {
-            let _ = invoke(144, pid, 0, 0);
+            let _ = invoke(Selector::PEER_NOTIFY, pid, 0, 0);
         }
     }
     pub fn reply(self, pid: Pid, v: Res<u64>) {

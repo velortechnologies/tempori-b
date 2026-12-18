@@ -963,7 +963,7 @@ pub fn job_call(regs: &mut [u64; 20], esr: u64) -> u64 {
             }
 
             regs[1] = 0;
-            if sending {
+            if op == sysno::TASK_SEND_WORD || op == sysno::TASK_SEND_BYTES {
                 let mut p = Packet::EMPTY;
                 if op == sysno::TASK_SEND_WORD {
                     p.len = 8;

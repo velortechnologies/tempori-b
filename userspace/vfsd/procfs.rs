@@ -16,7 +16,7 @@ fn decimal(mut v: u64, b: &mut [u8; 20]) -> &[u8] {
 fn query(op: u64, pid: u64, key: u64, out: &mut [u8]) -> i64 {
     let mut v = op;
     unsafe {
-        core::arch::asm!("svc #26",in("x8")150u64,inlateout("x0")v,inlateout("x1")pid=>_,in("x2")key,in("x3")out.as_mut_ptr(),in("x4")out.len())
+        core::arch::asm!("svc #26",in("x8")crate::sysno::Selector::FD_INSPECT as u64,inlateout("x0")v,inlateout("x1")pid=>_,in("x2")key,in("x3")out.as_mut_ptr(),in("x4")out.len())
     }
     v as i64
 }
