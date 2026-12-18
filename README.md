@@ -35,12 +35,10 @@ just test                     # adds QEMU smoke when QEMU is available
 - `AGENTS.md` — machine scope, test entrypoints, GIC/timer doctrine.
 - `docs/stage-0.md` — memory map, boot flow, IRQ contract.
 
-### ki-dev console (AArch64 via QEMU TCG on x86_64)
+### development host console (AArch64 via QEMU TCG on x86_64)
 
-Run `./run` for Bird Shell, `./run user=init` for the EL0 init greeting or `./run mode=test-scheduler` for
-continuous A/B/T output. Exit with Ctrl+A, then x. From a root session use
-`runuser -u kira -- /src/tempori-b/run` to drop privileges before running
-checkout code. The launcher also drops privileges when invoked as root.
+Run `./run-bird` for Bird Shell, `./run-bird user=init` for the EL0 init greeting or `./run-bird mode=test-scheduler` for
+continuous A/B/T output. Exit with Ctrl+A, then x. Use an unprivileged account with Rust, Cargo, Python 3 and QEMU on PATH.
 No hardware KVM acceleration for this cross-architecture guest.
 
 ### Bird Shell (QEMU virt, EL0 prototype)
@@ -93,13 +91,13 @@ automatically for these modes. Prebuilt images must already include it.
 
 ### Static SMP (AArch64 QEMU virt, GICv3)
 
-    ./run smp=4 isolated=2 dedicated=3
-    ./run smp=8 isolated=2-4,6 dedicated=5,7 mode=test-scheduler
+    ./run-bird smp=4 isolated=2 dedicated=3
+    ./run-bird smp=8 isolated=2-4,6 dedicated=5,7 mode=test-scheduler
     just test-smp
 
 The launcher passes the same CPU count to the DTB builder and QEMU. It
-enables Cargo feature `smp` for 2–8 CPUs. With no arguments ./run starts eight
-CPUs and then enters bsh on CPU0. Use ./run smp=1 user=bsh for the small
+enables Cargo feature `smp` for 2–8 CPUs. With no arguments ./run-bird starts eight
+CPUs and then enters bsh on CPU0. Use ./run-bird smp=1 user=bsh for the small
 single-CPU shell. Ctrl+D hands CPU0 to its scheduler. smp=probe is the older
 two-PE mailbox test, not the scheduler mode.
 
@@ -122,15 +120,15 @@ test modes. Only shared secondary CPUs receive mailbox SGI 1; isolated and
 dedicated CPUs poll during the bounded self-test. Each CPU exchanges 256
 full packets with CPU0 before its test job sleeps. A failed check halts boot.
 
-    ./run smp=3 user=pi
-    ./run smp=8 isolated=2 dedicated=3 user=pi-fault
+    ./run-bird smp=3 user=pi
+    ./run-bird smp=8 isolated=2 dedicated=3 user=pi-fault
     python3 scripts/smp-pair.py
 
-    ./run smp=2 user=preempt
-    ./run smp=2 user=local
-    ./run smp=3 user=gone
-    ./run smp=3 user=quad
-    ./run smp=4 job=3:/sbin/init
+    ./run-bird smp=2 user=preempt
+    ./run-bird smp=2 user=local
+    ./run-bird smp=3 user=gone
+    ./run-bird smp=3 user=quad
+    ./run-bird smp=4 job=3:/sbin/init
 
 The optional user demos replace /sbin/init with a trusted test ELF.
 pi and pi-fault exchange 1000 numbered words across CPU1 and CPU2.
@@ -141,10 +139,10 @@ continues until QEMU is stopped. local exercises two tasks on CPU1;
 gone checks exit notification. quad runs two independent pairs on CPU1
 and CPU2 with 256-byte packets, including a failed short read and retry.
 
-    ./run smp=3 user=contract
-    ./run smp=3 user=donate
-    ./run smp=3 user=cycle
-    ./run smp=3 user=load
+    ./run-bird smp=3 user=contract
+    ./run-bird smp=3 user=donate
+    ./run-bird smp=3 user=cycle
+    ./run-bird smp=3 user=load
     python3 scripts/smp-contract.py 10
 
 For scheduled jobs, peer IPC now requires an explicit grant=I:J per
@@ -168,21 +166,21 @@ scheduler probe, not the scheduled QEMU EL0 ABI. QEMU TCG validates behavior, no
 
 See [MM-1…12](docs/memory.md) for the DTB-backed virt frame allocator, kernel
 heap, per-CPU caches, independent RT slots and scheduled EL0 heap ABI.
-Run `just test-mm` or `./run smp=3 user=heap` on the QEMU development host.
+Run `just test-mm` or `./run-bird smp=3 user=heap` on the QEMU development host.
 
 ### IPC capabilities
 
-See [capd and the scheduled ABI](docs/caps.md). Run `./run smp=3 user=caps`.
+See [capd and the scheduled ABI](docs/caps.md). Run `./run-bird smp=3 user=caps`.
 
 ### Process pools
 
-See [lifecycle and native signals](docs/process.md). Run `./run smp=3 user=proc`.
+See [lifecycle and native signals](docs/process.md). Run `./run-bird smp=3 user=proc`.
 
 Native process status and PID-scoped channels: `just test-bird` ([ABI](docs/process.md#generation-safe-channel-and-native-proc-view)).
 
 ### Scheduler v2 and dynamic processes (opt-in)
 
-See [dynamic EL0](docs/dynamic.md), [native threads SDK](docs/threads.md), [shared memory](docs/shm.md) and [introspection](docs/inspect.md). Run `just test-dynamic` or `./run smp=3 dynroot=/sbin/dyninit`. Static and boot-shell profiles remain available.
+See [dynamic EL0](docs/dynamic.md), [native threads SDK](docs/threads.md), [shared memory](docs/shm.md) and [introspection](docs/inspect.md). Run `just test-dynamic` or `./run-bird smp=3 dynroot=/sbin/dyninit`. Static and boot-shell profiles remain available.
 
 [Independent bare CPU role and boot payloads](docs/bare.md) (QEMU virt SMP).
 
@@ -190,8 +188,8 @@ See [dynamic EL0](docs/dynamic.md), [native threads SDK](docs/threads.md), [shar
 
 [Driver SDK v1: EL0 PL011, IRQ and coherent DMA tests](docs/drivers.md).
 
-[Ethernet II, ARP, IPv4 ICMP/UDP Echo and the EL0 VirtIO Net driver](docs/network.md): `./run smp=3 user=net`.
+[Ethernet II, ARP, IPv4 ICMP/UDP Echo and the EL0 VirtIO Net driver](docs/network.md): `./run-bird smp=3 user=net`.
 
 [Boot VFS and sysfs](docs/vfs.md) · [Bare SDK and boot links](docs/bare.md)
 
-[Unified boot and service control](docs/unified.md): `./run smp=3 user=unified` · [IPC v2](docs/dynamic.md)
+[Unified boot and service control](docs/unified.md): `./run-bird smp=3 user=unified` · [IPC v2](docs/dynamic.md)

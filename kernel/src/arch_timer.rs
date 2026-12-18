@@ -1,5 +1,5 @@
 //! ARM generic timer EL1 physical: one-shot compare (`CNTP_CVAL_EL0`) plus periodic ceiling.
-//! Doctrine: `rtos/meetings/rt-1-metrics-and-claims` — earliest sleeper vs tick cap, not TVAL-only.
+//! Earliest sleeper vs tick cap, not TVAL-only.
 
 use core::arch::asm;
 
@@ -107,7 +107,7 @@ fn uart_put_cntp_suffix(ctl: u64, cval: u64, pct: u64) {
     uart::puts("\n");
 }
 
-/// Post-`rearm` lab line — `rtos/meetings/rt-1-a-gic-etc` (Logis: `CNTP_*` after programming).
+/// Post-`rearm` lab line (Logis: `CNTP_*` after programming).
 #[cfg(board = "rpi5")]
 pub fn uart_report_cntp_line(prefix: &[u8]) {
     let (ctl, cval, pct) = read_cntp_triple();

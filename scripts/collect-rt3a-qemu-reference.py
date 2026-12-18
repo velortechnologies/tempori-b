@@ -114,10 +114,11 @@ def main() -> int:
             "```\n\n"
         )
 
-    out = root / "docs" / "rt3a-irq-latency-qemu-reference-runs.md"
+    (root / "artifacts").mkdir(exist_ok=True)
+    out = root / "artifacts" / "rt3a-irq-latency-qemu-reference-runs.md"
     header = (
         "# RT-3a — QEMU reference captures (`mode=test-irq-latency`)\n\n"
-        "**Not Pi 5 evidence.** Per `rtos/meetings/rt-3a-latency`, authoritative IRQ latency numbers "
+        "**Not Pi 5 evidence.** Authoritative IRQ latency numbers "
         "come from **Raspberry Pi 5** serial (`Board: rpi5`, `SAMPLE_CAP=512`). This file is "
         "three successive **QEMU `virt`** boots for harness / CI comparison only (`SAMPLE_CAP=64` "
         "on `qemu_virt`).\n\n"

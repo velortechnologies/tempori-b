@@ -1,12 +1,12 @@
 # Temporis — stage 1B (`mmu-b`) — address spaces on QEMU `virt`
 
-Stage 1B adds a **minimal** per–address space layer on top of **stage 1A** (`mmu-a`) identity EL1 mapping. Scope matches `rtos/meetings/mmu-b` (Logis / Ferrum / Cogis): **explicit** objects, **safe** `TTBR0` switching, **validated** user-window copy, and **asymmetric** faults (user-window sync path can be handled without panicking the kernel in the smoke harness).
+Stage 1B adds a **minimal** per–address space layer on top of **stage 1A** (`mmu-a`) identity EL1 mapping. Scope: **explicit** objects, **safe** `TTBR0` switching, **validated** user-window copy, and **asymmetric** faults (user-window sync path can be handled without panicking the kernel in the smoke harness).
 
 ## What stayed from `mmu-a`
 
 - **4 KiB** granule, **EL1** stage 1, **L1** is the root in **`TTBR0_EL1`**, `T0SZ=25` (translation starts at level 1 per DDI0487).
 - **`TCR_EL1.EPD1=1`**: `TTBR1` not used; the **logical** “kernel in TTBR1 / user in TTBR0” split is approximated in this tree by a **template-cloned** `TTBR0` (kernel GiB slots shared with the audited identity map) plus a **reserved user VA window** — a documented stepping stone before a KVA relink and true `TTBR0`/`TTBR1` duality.
-- **Single-core** TLB: **no ASIDs**; on address-space change: **`TTBR0` write → `isb` → `dsb ish` → `tlbi vmalle1` → `dsb ish` → `isb`** (see `kernel/src/switch.s`, `rtos/meetings/mmu-b` / Ferrum).
+- **Single-core** TLB: **no ASIDs**; on address-space change: **`TTBR0` write → `isb` → `dsb ish` → `tlbi vmalle1` → `dsb ish` → `isb`**.
 
 ## Ownership (Ferrum I)
 

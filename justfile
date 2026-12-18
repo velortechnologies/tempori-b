@@ -6,7 +6,7 @@ test:
     cargo test -p kernel
     python3 scripts/qemu-smoke.py
 
-# Pi 5 serial-only smoke (NON-DESTRUCTIVE: does not flash SD). UART on mgmt host — set PI5_HOST=root@10.90.1.120. Full flash+test: `just pi5-full-rite`. Pass = stage0 banner on wire (`PI5_REQUIRE_EARLY_WIRE=1` for legacy `012!34` images only).
+# Pi 5 serial-only smoke (NON-DESTRUCTIVE: does not flash SD). UART on mgmt host — set PI5_HOST=user@board-host.example. Full flash+test: `just pi5-full-rite`. Pass = stage0 banner on wire (`PI5_REQUIRE_EARLY_WIRE=1` for legacy `012!34` images only).
 test-pi5:
     python3 scripts/pi5-smoke.py
 
@@ -28,7 +28,7 @@ flash mode:
     #!/usr/bin/env bash
     set -euo pipefail
     MODE="{{mode}}"
-    export PI5_HOST="${PI5_HOST:-root@10.90.1.120}"
+    export PI5_HOST="${PI5_HOST:?Set PI5_HOST explicitly}"
     export PI5_REMOTE_OBJCOPY=1
     export PI5_I_WILL_FLASH_SDA=1
     export PI5_CMDLINE_MODE="$MODE"
@@ -52,7 +52,7 @@ pi5-full-rite-rt-ipc:
 pi5-full-rite-irq-latency:
     just flash test-irq-latency
 
-# RT-3a: three release flashes + captures; appends raw serial to `docs/pi5-irq-latency.md`. Needs `PI5_HOST` + flash ack + optional `PI5_REMOTE_OBJCOPY=1`.
+# RT-3a: three release flashes + captures; stores raw serial under ignored `artifacts/`. Needs `PI5_HOST` + flash ack + optional `PI5_REMOTE_OBJCOPY=1`.
 pi5-irq-latency-evidence:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -60,7 +60,7 @@ pi5-irq-latency-evidence:
     export RTOS_KERNEL_RELEASE="${RTOS_KERNEL_RELEASE:-1}"
     python3 scripts/pi5-irq-latency-evidence.py
 
-# RT-3a: three QEMU `mode=test-irq-latency` serial captures → `docs/rt3a-irq-latency-qemu-reference-runs.md` (**not** Pi evidence).
+# RT-3a: three QEMU `mode=test-irq-latency` serial captures → `artifacts/rt3a-irq-latency-qemu-reference-runs.md` (**not** Pi evidence).
 collect-rt3a-qemu-reference:
     python3 scripts/collect-rt3a-qemu-reference.py
 
@@ -82,7 +82,7 @@ flash-devboard:
     else
         cargo build -p kernel --target aarch64-unknown-none-softfloat
     fi
-    PI5_HOST=root@10.90.1.120 PI5_I_WILL_FLASH_SDA=1 PI5_REMOTE_OBJCOPY=1 PI5_NO_BUILD=1 python3 scripts/pi5-full-rite.py
+    PI5_HOST="${PI5_HOST:?Set PI5_HOST explicitly}" PI5_I_WILL_FLASH_SDA=1 PI5_REMOTE_OBJCOPY=1 PI5_NO_BUILD=1 python3 scripts/pi5-full-rite.py
 
 fmt:
     cargo fmt --all
@@ -184,7 +184,7 @@ test-usb-virt:
     python3 scripts/qemu-virt-xhci-usb.py probe
 
 # Interactive QEMU monitor for virt xHCI USB stand-in (paused; topology only).
-# Guest boot with the same devices: USB_XHCI=1 ./run  (or --usb-xhci).
+# Guest boot with the same devices: USB_XHCI=1 ./run-bird  (or --usb-xhci).
 boot-usb-virt:
     python3 scripts/qemu-virt-xhci-usb.py run
 
@@ -224,7 +224,7 @@ test-usb:
 test-usb-e2e:
     python3 scripts/qemu-usb-e2e.py
 
-# Guest xHCI ops bring-up: USB_XHCI=1 ./run smp=2 user=usb → usbd caps + run banners.
+# Guest xHCI ops bring-up: USB_XHCI=1 ./run-bird smp=2 user=usb → usbd caps + run banners.
 # Env: QEMU_USB_XHCI_TIMEOUT (default 45), STRICT_QEMU=1, QEMU_AARCH64.
 test-usb-xhci-ops:
     python3 scripts/qemu-usb-xhci-ops.py

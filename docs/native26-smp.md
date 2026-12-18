@@ -150,7 +150,7 @@ expirations per contract boot and 512 round trips per load boot. RTT is
 guest elapsed time including scheduling and two clock reads. Report
 min/mean/max and peak-to-peak spread; TCG is not an RT qualification.
 
-### ki-dev, 2026-12-16 · QEMU TCG evidence
+### development host, 2026-12-16 · QEMU TCG evidence
 
 Base 67f321d with this change. A first quad run failed on 8 PEs with
 CPU2 isolated. A deterministic host test reproduced a stale cycle

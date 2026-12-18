@@ -14,7 +14,7 @@ def boot(opts):
         path = str(Path(d) / "uart")
         server.bind(path)
         server.listen(1)
-        p = subprocess.Popen(["./run", *opts.split(), "user=drivers"],
+        p = subprocess.Popen(["./run-bird", *opts.split(), "user=drivers"],
             env=dict(os.environ, TEMPORI_UART1="unix:"+path),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, start_new_session=True)

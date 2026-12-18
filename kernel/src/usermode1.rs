@@ -1,4 +1,4 @@
-//! Stage-1 **ramdisk probe** (`rtos/meetings/usermode-1`): DT `/chosen` `linux,initrd-start` /
+//! Stage-1 **ramdisk probe**: DT `/chosen` `linux,initrd-start` /
 //! `linux,initrd-end` (Pi firmware when initrd is wired; QEMU **ELF** `-kernel` + `-initrd` alone often
 //! leaves these absent — CI merges `dumpdtb` + `fdtput` + `loader` at fixed PA, see `scripts/qemu-smoke.py`),
 //! **ustar** scan, minimal AArch64 ELF check.

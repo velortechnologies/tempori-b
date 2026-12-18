@@ -30,7 +30,7 @@ fn put_u32_hex(v: u32) {
     }
 }
 
-/// One-shot serial snapshot after [`init`] — `rtos/meetings/rt-1-a-gic-etc` (Logis: register confession if IRQs stay silent).
+/// One-shot serial snapshot after [`init`] (Logis: register confession if IRQs stay silent).
 pub fn report_bringup_snapshot() {
     let typer = mmio::read32(GICD_TYPER);
     let dist_iidr = mmio::read32(GICD_IIDR);

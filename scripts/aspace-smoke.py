@@ -9,7 +9,7 @@ base = 1 << 32
 top = base + (2 << 20)
 for n in range(int(sys.argv[1]) if len(sys.argv)>1 else 1):
     for cpu in (3, 8):
-        out = capture(["./run", f"smp={cpu}", "user=aspace"], b"] 0: ready")
+        out = capture(["./run-bird", f"smp={cpu}", "user=aspace"], b"] 0: ready")
         faults = [tuple(map(int, x)) for x in re.findall(
             r"AS fault EC=(\d+) ISS=(\d+) FAR=(\d+)", out)]
         if (len(faults)!=6 or faults[0]!=(36,71,top-8*4096-8)
@@ -23,7 +23,7 @@ for n in range(int(sys.argv[1]) if len(sys.argv)>1 else 1):
         print(f"{n+1} SMP={cpu}: 16 peers, 6 verified faults, recovery + reclaim OK", flush=True)
 
 os.environ["TEMPORI_AS_OOM"] = "1"
-out = capture(["./run", "smp=3", "user=aspace"], b"] 0: ready")
+out = capture(["./run-bird", "smp=3", "user=aspace"], b"] 0: ready")
 if not all(s in out for s in ("free_pages=48\n", "AS: OOM rollback + recovery OK", "proc: lifecycle OK")):
     raise SystemExit(out[-1600:])
 print("48 free frames: partial load rollback + fresh child OK")

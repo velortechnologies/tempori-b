@@ -2,12 +2,8 @@
 set -eu
 cd "$(dirname "$0")"
 if [ "$(id -u)" = 0 ]; then
-    exec /usr/sbin/runuser -u kira -- /usr/bin/env -i HOME=/home/kira PATH=/usr/bin:/bin TERM="${TERM:-xterm}" "$PWD/run" "$@"
-fi
-tools="$HOME/.local/tempori-v-tools"
-if [ -x "$tools/usr/bin/qemu-system-aarch64" ]; then
-    export PATH="$tools/bin:$tools/usr/bin:$PATH"
-    export LD_LIBRARY_PATH="$tools/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    echo "Run run-bird as an unprivileged user." >&2
+    exit 1
 fi
 export RTOS_BOARD=qemu-virt RTOS_KERNEL_RELEASE=1
 unset CARGO_TARGET_DIR

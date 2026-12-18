@@ -27,7 +27,7 @@ VFS path sketch: [`docs/usb-vfs.md`](usb-vfs.md).
 
 ## Grant and bind
 
-`./run smp=2 user=usb` boots `/sbin/usbinit`, which:
+`./run-bird smp=2 user=usb` boots `/sbin/usbinit`, which:
 
 ```text
 tempori::driver::grant(usbd_pid, Device::Usb0)?;
@@ -65,7 +65,7 @@ let host = UsbHost::bind(pool)?;
 
 ```sh
 cargo test -p tempori --manifest-path userspace/Cargo.toml
-USB_XHCI=1 ./run smp=2 user=usb
+USB_XHCI=1 ./run-bird smp=2 user=usb
 just test-usb-xhci-ops   # greps usbd: xhci caps + usbd: xhci run
 just test-usb-bot        # greps usbd: bot sector0 OK (root-port)
 just test-usb-bot-hub    # same with USB_HUB=1

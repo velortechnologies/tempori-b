@@ -35,7 +35,7 @@ USERMODE1_MARKER = "[usermode-1] /sbin/init: located, valid ELF"
 
 
 def check_pi5_usermode1(text: str) -> str | None:
-    """Lab gate when Pi firmware supplies a DT initrd + ``mode=regular`` (``rtos/meetings/usermode-1``)."""
+    """Lab gate when Pi firmware supplies a DT initrd + ``mode=regular``."""
     if err := check_pi5_banner(text):
         return err
     if USERMODE1_MARKER not in text:

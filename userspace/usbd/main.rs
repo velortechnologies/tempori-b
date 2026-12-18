@@ -8,7 +8,7 @@
 //! resume(usbd_pid)?;
 //! ```
 //!
-//! `./run smp=2 user=usb` boots [`usbinit`](../usbinit/main.rs), which grants
+//! `./run-bird smp=2 user=usb` boots [`usbinit`](../usbinit/main.rs), which grants
 //! `Device::Usb0` and resumes this process. With `USB_XHCI=1`, qemu-xhci BAR0
 //! is live after bind; usbd programs DCBAAP/CRCR/ERST and sets Run/Stop.
 //! On Zero / `raspi3ap`, bind selects Dwc2 and usbd programs host channels.

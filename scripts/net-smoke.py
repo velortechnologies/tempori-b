@@ -132,7 +132,7 @@ def boot(opts):
         server.bind(path)
         server.listen(1)
         server.settimeout(10)
-        p = subprocess.Popen(["./run", *opts.split(), "user=nettest"],
+        p = subprocess.Popen(["./run-bird", *opts.split(), "user=nettest"],
             env=dict(os.environ, TEMPORI_NET_SOCKET=path),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             start_new_session=True)

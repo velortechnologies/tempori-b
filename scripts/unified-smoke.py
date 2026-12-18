@@ -7,7 +7,7 @@ def boot(args, fault=False):
         server.bind(d+"/lan")
         server.listen(1)
         server.settimeout(12)
-        p=subprocess.Popen(["./run",*args.split(),"user=unified"],env=dict(os.environ,TEMPORI_NET_SOCKET=d+"/lan",TEMPORI_TEST_BEACON_FAULT=str(int(fault)),TEMPORI_ENABLE_BEACON=str(int(fault))),
+        p=subprocess.Popen(["./run-bird",*args.split(),"user=unified"],env=dict(os.environ,TEMPORI_NET_SOCKET=d+"/lan",TEMPORI_TEST_BEACON_FAULT=str(int(fault)),TEMPORI_ENABLE_BEACON=str(int(fault))),
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
         def until(marker=b"bsh> "):
             end=time.monotonic()+10

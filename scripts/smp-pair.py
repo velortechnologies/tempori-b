@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def boot(n, fault):
-    args = ["./run", f"smp={n}", "user=pi-fault" if fault else "user=pi"]
+    args = ["./run-bird", f"smp={n}", "user=pi-fault" if fault else "user=pi"]
     if n >= 4:
         args += ["isolated=2", "dedicated=3"]
     text = capture(args, b"] 0: ready")
@@ -65,7 +65,7 @@ if __name__ == "__main__":
         ("smp=4 job=3:/sbin/init", "Hello from userspace! Pi!"),
         ("smp=3 dedicated=1 user=local", "invalid job placement"),
     ]:
-        capture(["./run", *opts.split()], expected.encode())
+        capture(["./run-bird", *opts.split()], expected.encode())
         print(f"{opts}: OK", flush=True)
     for i in range(20):
         boot((3, 4, 8, 8)[i % 4], (i // 4 + i) % 2 == 1)

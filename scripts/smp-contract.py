@@ -1,4 +1,4 @@
-"""Static jobs ABI integration. Run from repository root on ki-dev."""
+"""Static jobs ABI integration. Run from repository root on development host."""
 import re
 import sys
 from importlib import import_module
@@ -14,7 +14,7 @@ for n in range(runs):
         ("donate","smp=3","donation"),
         ("donate","smp=8 isolated=2 dedicated=3","donation"),
     ]:
-        out = capture(["./run", *flags.split(), "user="+mode], f"smp: {marker} OK".encode())
+        out = capture(["./run-bird", *flags.split(), "user="+mode], f"smp: {marker} OK".encode())
         if mode=="load":
             lo,avg,hi=map(int,re.search(r"RTT ns min/mean/max (\d+) (\d+) (\d+)",out).groups())
             if not 0<lo<=avg<=hi:raise SystemExit("invalid RTT")

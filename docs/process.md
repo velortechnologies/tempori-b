@@ -1,6 +1,6 @@
 # Scheduled process pools v1 · AArch64 QEMU virt
 
-Run `./run smp=3 user=proc` or `just test-process`. The demo starts
+Run `./run-bird smp=3 user=proc` or `just test-process`. The demo starts
 /sbin/procd and reserves two /sbin/pltest slots (one local, one remote).
 Use shared CPUs 1 and 2. CPU0 is housekeeping.
 
@@ -43,7 +43,7 @@ bits and delegated authority do not carry over.
 
 ## Generation-safe channel and native proc view
 
-Run `just test-bird` or `./run smp=3 user=bird`. The latter runs /sbin/bird
+Run `just test-bird` or `./run-bird smp=3 user=bird`. The latter runs /sbin/bird
 as the supervisor instead of procd. The ordinary procd still does not launch
 capd automatically.
 

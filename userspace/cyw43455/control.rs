@@ -159,8 +159,12 @@ fn join(bus: &mut Bus, key: &[u8; 32]) -> R<()> {
 }
 fn associate(bus: &mut Bus) -> R<()> {
     let mut ssid = [0; 36];
-    ssid[0] = 7;
-    ssid[4..11].copy_from_slice(b"at-lab1");
+    let name = option_env!("BIRD_WIFI_SSID").unwrap_or("").as_bytes();
+    if name.is_empty() || name.len() > 32 {
+        return Err(74);
+    }
+    ssid[..4].copy_from_slice(&(name.len() as u32).to_le_bytes());
+    ssid[4..4 + name.len()].copy_from_slice(name);
     bus.ctl(26, true, &ssid, &mut []).map_err(|_| 74u64)?;
     write(b"cyw43455: joining\n");
     let end = now() + 15_000_000_000;

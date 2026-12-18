@@ -10,7 +10,7 @@ args = ["smp=8", "isolated=2", "dedicated=3", "user=bsh"] if isolated else []
 single = "--single" in sys.argv
 if single:
     args = ["smp=1", "user=bsh"]
-p = subprocess.Popen(["./run", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+p = subprocess.Popen(["./run-bird", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=subprocess.STDOUT, start_new_session=True)
 
 

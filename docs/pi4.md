@@ -24,7 +24,7 @@ cmdline.txt: mode=regular. Tested config.txt:
 
 Build the matching RAMFS from the repository root:
 
-    ./run --pi4-ramfs smp=4 isolated=2 bare=3 barejob=3:/sbin/bareio user=bsh
+    ./run-bird --pi4-ramfs smp=4 isolated=2 bare=3 barejob=3:/sbin/bareio user=bsh
 
 Place target/bird.tar next to bird4.img. Put the arguments following
 --pi4-ramfs in cmdline.txt (single line), replacing mode=regular above.
@@ -52,7 +52,7 @@ No Pi peripheral drivers beyond the boot console, no RT latency qualification.
 Use the SMP build and firmware layout above, adding core_freq=250 and
 core_freq_min=250 to config.txt. Build the matching tar:
 
-    ./run --pi4-ramfs smp=4 dynroot=/sbin/ioinit drivers=header
+    ./run-bird --pi4-ramfs smp=4 dynroot=/sbin/ioinit drivers=header
 
 cmdline.txt: smp=4 dynroot=/sbin/ioinit drivers=header
 
@@ -99,7 +99,7 @@ and 16 after killing and replacing i2cd, stale grant rejected.
 Use the same 250 MHz core clock settings and firmware layout as the header
 test above. Build SMP, then build the tar with:
 
-    ./run --pi4-ramfs smp=4 user=devfs drivers=header
+    ./run-bird --pi4-ramfs smp=4 user=devfs drivers=header
 
 cmdline.txt: smp=4 user=devfs drivers=header
 
@@ -190,7 +190,7 @@ The generated files are not tracked or included in the probe. Resolve
 the device MAC before enabling networking.
 
 For the local firmware test only, set BIRD_WIFI_ASSETS="$PWD/target/pi4-wifi"
-when invoking ./run --pi4-ramfs smp=4 user=devfs drivers=header.
+when invoking ./run-bird --pi4-ramfs smp=4 user=devfs drivers=header.
 This embeds local FW and packed NVRAM in cyw43455; do not redistribute
 the resulting RAMFS. CLM is staged separately and not loaded yet.
 Physical UART: OCR 30ffff00, chip 15264345, EROM 1810a000,
@@ -228,7 +228,9 @@ including readback, MAC and clmload_status=0. No association in wifiprobe.
 ### Wi-Fi join bench test (private firmware build only)
 
 wifijoin starts the Wi-Fi interface (supersedes the transient join test).
-The lab profile targets at-lab1 (CZ, WPA2 PSK AES). Wait for PMK ready,
+Set BIRD_WIFI_SSID when building the RAMFS (1–32 UTF-8 bytes, WPA2 PSK AES).
+Without it, joining is disabled. The SSID is embedded in the driver; never embed a key.
+Wait for PMK ready,
 then supply 64 hexadecimal digits representing the derived PMK and LF
 over trusted physical UART without echo. Never put this credential in
 bootargs, logs, the image, source or a command line. The key passes

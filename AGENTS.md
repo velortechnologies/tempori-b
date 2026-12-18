@@ -49,7 +49,6 @@ Real-hardware flow is **off** the default QEMU gate. See **`docs/pi5.md`**.
   (human) **or** **`PI5_AUTOMATED_RITE=1`** (machine spirit / CI in a **trusted** lab only — still
   flashes **`/dev/sda1`** on the management host).
 
-Meeting doctrine: **`rtos/meetings/pi-2`** (Tabularium).
 
 ## Formatting
 

@@ -1,6 +1,6 @@
 # Ethernet II + ARP + IPv4 ICMP/UDP Echo on QEMU virt
 
-    ./run smp=3 user=net
+    ./run-bird smp=3 user=net
 
 This is the continuous profile. The wrapper instantiates a modern
 virtio-net-device on virtio-mmio-bus.0 (0x0a000000, SPI16/INTID 48).

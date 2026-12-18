@@ -23,7 +23,7 @@ irq_dispatch_asm_tail:
     ldr     x0, [x2, #0]
     ldr     x1, [x2, #8]
     ldr     x4, [x2, #16]
-    /* `TTBR0` write + ISB + TLBI (local) + DSB/ISB — Cogis barrier recipe (`rtos/meetings/mmu-b`). */
+    /* `TTBR0` write + ISB + TLBI (local) + DSB/ISB — Cogis barrier recipe. */
     cbz     x4, 2f
     msr     TTBR0_EL1, x4
     isb

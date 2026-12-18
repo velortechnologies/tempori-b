@@ -1,6 +1,6 @@
 # Unified boot v1 · QEMU virt
 
-    ./run smp=3 user=unified
+    ./run-bird smp=3 user=unified
     ps
     ls /bird/sys
     cat /bird/sys/drivers/leases
@@ -37,7 +37,7 @@ The manager and driver sleep on events. This is not a fully scheduled shell.
   restart unit: remove app, stack, NIC, then recreate all three with
   fresh PIDs and grants. beacon is an independent optional EL0 service.
 * enable marks the service for supervision in this session; it does not
-  start it. The initrd is immutable. Use TEMPORI_ENABLE_BEACON=1 ./run
+  start it. The initrd is immutable. Use TEMPORI_ENABLE_BEACON=1 ./run-bird
   smp=3 user=unified to include beacon in the boot policy. No fstab.
   start is idempotent. restart resets the retry counter. Unexpected
   service completion causes up to three recovery attempts if enabled;

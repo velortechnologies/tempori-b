@@ -2,7 +2,7 @@
 """Prepare and probe QEMU ``virt`` + ``qemu-xhci`` + ``usb-storage`` (Profile B).
 
 This is the Pi 4 / VL805 path stand-in on today's Tempori GICv3 ``virt`` machine.
-Unlike ``qemu-zero2w-usb.py`` (raspi3ap + DWC2), this topology matches ``./run``.
+Unlike ``qemu-zero2w-usb.py`` (raspi3ap + DWC2), this topology matches ``./run-bird``.
 
 Subcommands:
   prepare  — write ``target/usb-smoke.img`` with known sector markers
@@ -16,7 +16,7 @@ Env:
   USB_IMAGE    — override raw image path (default ``target/usb-smoke.img``)
   USB_RW=1     — attach the stick read-write (default readonly)
 
-Guest boot with the same devices: ``USB_XHCI=1 ./run`` or
+Guest boot with the same devices: ``USB_XHCI=1 ./run-bird`` or
 ``USB_XHCI=1 python3 scripts/qemu-boot.py`` (see ``docs/usb.md``).
 """
 
@@ -136,7 +136,7 @@ def cmd_run() -> int:
         flush=True,
     )
     print(
-        "note: topology only; guest boot with USB: USB_XHCI=1 ./run",
+        "note: topology only; guest boot with USB: USB_XHCI=1 ./run-bird",
         flush=True,
     )
     return subprocess.run(cmd, cwd=repo_root()).returncode

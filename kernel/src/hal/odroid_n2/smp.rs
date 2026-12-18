@@ -1,4 +1,4 @@
-//! Fixed cmod3 bring-up; PSCI SMC, no hotplug. Secondary emits early UART markers before CPU0 reports.
+//! Fixed ODROID N2+ bring-up; PSCI SMC, no hotplug. Secondary emits early UART markers before CPU0 reports.
 use crate::{intr_count, sched, time};
 use core::{
     arch::{asm, global_asm},

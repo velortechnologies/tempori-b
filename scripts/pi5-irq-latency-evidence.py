@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """RT-3a: three Pi 5 release flashes + serial captures for ``mode=test-irq-latency``.
 
-Appends each raw capture (stdout from ``pi5-full-rite.py``) to ``docs/pi5-irq-latency.md``,
-and writes ``artifacts/rt3a-tabularium-mirror.md`` (gitignored) — one file to copy into
-Tabularium ``rtos/meetings/rt-3a-latency`` via ``say_document`` / ``append_document``.
+Save raw captures only under ignored artifacts/.
 
 Requires the same acknowledgments as ``pi5-full-rite`` (``PI5_HOST``, flash ack, optional
 ``PI5_REMOTE_OBJCOPY``). Sets ``PI5_CMDLINE_MINIMAL_BARE_METAL=1`` (drop Linux ``rdinit=`` cruft),
@@ -55,7 +53,8 @@ def main() -> int:
         )
         return 1
 
-    ledger = root / "docs" / "pi5-irq-latency.md"
+    ledger = root / "artifacts" / "pi5-irq-latency.log"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
     script = root / "scripts" / "pi5-full-rite.py"
     head = _git_head(root)
     stamp = _dt.datetime.now(tz=_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -71,7 +70,6 @@ def main() -> int:
         env["PI5_SMOKE_TIMEOUT"] = "120"
     env.setdefault("PI5_DEVBOARD_RESET", "1")
 
-    mirror_chunks: list[str] = []
     for run in (1, 2, 3):
         print(f"pi5-irq-latency-evidence: run {run}/3 …", file=sys.stderr)
         r = subprocess.run(
@@ -93,7 +91,7 @@ def main() -> int:
 
         meta = (
             f"- kernel tree HEAD: `{head}`\n"
-            f"- idle-timer condition, up to 512 samples; budget per meeting rt-3a-latency\n\n"
+            f"- idle-timer condition, up to 512 samples; release profile\n\n"
             if run == 1
             else ""
         )
@@ -104,28 +102,9 @@ def main() -> int:
             f"{block.rstrip()}\n"
             "```\n\n"
         )
-        ledger.write_text(ledger.read_text(encoding="utf-8") + append, encoding="utf-8")
-        mirror_chunks.append(append)
-        print(f"pi5-irq-latency-evidence: run {run} appended to {ledger}", file=sys.stderr)
-
-    mirror_dir = root / "artifacts"
-    mirror_dir.mkdir(parents=True, exist_ok=True)
-    mirror_path = mirror_dir / "rt3a-tabularium-mirror.md"
-    mirror_header = (
-        "# RT-3a — Tabularium paste bundle (machine-generated)\n\n"
-        "Pi 5 serial evidence (three boots). Copy from the line after `---` into Tabularium "
-        "`rtos/meetings/rt-3a-latency` (e.g. `say_document` from **Cogis** or `append_document` "
-        "for raw continuation).\n\n"
-        "---\n\n"
-    )
-    mirror_path.write_text(mirror_header + "".join(mirror_chunks), encoding="utf-8")
-    print(f"pi5-irq-latency-evidence: Tabularium mirror bundle → {mirror_path}", file=sys.stderr)
-
-    print(
-        "pi5-irq-latency-evidence: ok — paste the three ```text blocks (or full appended section) "
-        "into Tabularium rtos/meetings/rt-3a-latency for the meeting scroll.",
-        file=sys.stderr,
-    )
+        with ledger.open("a", encoding="utf-8") as stream:
+            stream.write(append)
+        print(f"Capture {run}/3 saved to {ledger}", file=sys.stderr)
     return 0
 
 

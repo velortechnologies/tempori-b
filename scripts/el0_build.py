@@ -1,4 +1,4 @@
-"""Shared EL0 builder for QEMU scripts (same rustc flags as ``./run``)."""
+"""Shared EL0 builder for QEMU scripts (same rustc flags as ``./run-bird``)."""
 
 from __future__ import annotations
 

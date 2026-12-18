@@ -17,7 +17,7 @@ def prompt():
         data += chunk
     return data
 
-p = subprocess.Popen(["./run", "smp=3", "user=bsh"], start_new_session=True,
+p = subprocess.Popen(["./run-bird", "smp=3", "user=bsh"], start_new_session=True,
                      env=dict(os.environ, TEMPORI_MOTOR_SIM="1"),
                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 try:

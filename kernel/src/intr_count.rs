@@ -1,4 +1,4 @@
-//! Arch-timer PPI delivery tally — `rtos/meetings/rt-1-a-gic-etc` (proof on serial, not faith).
+//! Arch-timer PPI delivery tally (proof on serial, not faith).
 
 use crate::sched::interrupt_counter;
 use core::ptr::{read_volatile, write_volatile};

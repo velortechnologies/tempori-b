@@ -1,5 +1,5 @@
 //! Kernel-brokered message IPC (stage 0): one in-flight message per `(sender, receiver)` pair.
-//! Owned inline payload only — see `rtos/meetings/ipc-v1` (Tabularium). The Emperor’s broker
+//! Owned inline payload only. The Emperor’s broker
 //! admits no unsanctioned borrows across the veil.
 
 #[cfg(all(target_arch = "aarch64", not(test)))]
