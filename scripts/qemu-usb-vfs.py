@@ -83,8 +83,16 @@ def fail(why: str, probe: Probe) -> None:
     )
 
 
-def check_storage(probe: Probe) -> None:
+def check_boot(probe: Probe) -> bytes:
+    """Waits for the shell and fails if the kernel fell back to the recovery shell."""
     boot = probe.until(PROMPT)
+    if b"service startup failed" in probe.data:
+        fail("PID 0 refused the service start request (recovery shell)", probe)
+    return boot
+
+
+def check_storage(probe: Probe) -> None:
+    boot = check_boot(probe)
     for needle in (
         b"blkread: /bird/dev/sda lba0 OK",
         b"usbinit: peer read OK",
@@ -104,7 +112,7 @@ def check_storage(probe: Probe) -> None:
 
 
 def check_no_storage(probe: Probe) -> None:
-    probe.until(PROMPT)
+    check_boot(probe)
     if b"usbinit: no /bird/dev/sda" not in probe.data:
         fail("missing `usbinit: no /bird/dev/sda`", probe)
     listing = probe.run(b"ls /bird/dev")

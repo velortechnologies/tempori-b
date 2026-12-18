@@ -23,6 +23,8 @@ use tempori::{
 const USBD: &[u8] = b"/sbin/usbd";
 const BLKREAD: &[u8] = b"/sbin/blkread";
 
+/// Boot request to start the services. `_start` starts them before `serve`.
+const START: u64 = 1;
 /// Bridge code of the devfs bit mask.
 const DEVFS_BITS: u64 = 40;
 /// Bridge codes of the USB sysfs values.
@@ -137,6 +139,7 @@ fn serve(usbd: Pid, mut sda: Option<Sda>) -> ! {
             continue;
         }
         let value = match (cmd, sda) {
+            (START, _) => 0,
             (DEVFS_BITS, _) => sda.map_or(0, |_| SDA_BIT),
             (SYS_BACKEND, Some(s)) => s.info & 0xff,
             (SYS_PORTS, Some(s)) => (s.info >> 16) & 0xffff,
