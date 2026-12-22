@@ -16,6 +16,8 @@ const SENSE_KEY_UNKNOWN: u8 = 0xff;
 pub mod sense_key {
     /// Logical unit is not ready.
     pub const NOT_READY: u8 = 0x2;
+    /// The command or a field of it is not supported.
+    pub const ILLEGAL_REQUEST: u8 = 0x5;
     /// Logical unit reset or media changed.
     pub const UNIT_ATTENTION: u8 = 0x6;
     /// The medium is write protected.
@@ -196,6 +198,18 @@ impl<T: BulkTransport> Disk<T> {
             at += u32::from(blocks);
         }
         Ok(())
+    }
+
+    /// Moves the write cache of the device to the medium.
+    ///
+    /// A device without SYNCHRONIZE CACHE(10) has no cache to flush, so that case passes.
+    pub fn flush(&mut self) -> Result<(), Error> {
+        let cbw = Cbw::synchronize_cache10(self.next_tag());
+        match self.command(cbw, Data::None) {
+            Ok(_) => Ok(()),
+            Err(Error::Check(sense)) if sense.key == sense_key::ILLEGAL_REQUEST => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Block length in bytes.
@@ -388,6 +402,9 @@ mod test {
         csw: Option<[u8; 13]>,
         /// `(opcode, lba, blocks)` of every READ(10) and WRITE(10).
         io: Vec<(u8, u32, u16)>,
+        /// The LUN does not know SYNCHRONIZE CACHE(10).
+        no_cache: bool,
+        flushes: u32,
         resets: u32,
         clears: Vec<DataDir>,
         delays: u32,
@@ -418,6 +435,8 @@ mod test {
                 incoming: None,
                 csw: None,
                 io: Vec::new(),
+                no_cache: false,
+                flushes: 0,
                 resets: 0,
                 clears: Vec::new(),
                 delays: 0,
@@ -514,6 +533,13 @@ mod test {
                     let mut cap = (CAPACITY - 1).to_be_bytes().to_vec();
                     cap.extend((BLOCK as u32).to_be_bytes());
                     (0, cap)
+                }
+                0x35 => {
+                    self.flushes += 1;
+                    if self.no_cache {
+                        self.sense = (sense_key::ILLEGAL_REQUEST, 0x20, 0);
+                    }
+                    (u8::from(self.no_cache), Vec::new())
                 }
                 op @ (0x28 | 0x2a) => {
                     assert_eq!(transfer, usize::from(blocks) * BLOCK);
@@ -706,6 +732,24 @@ mod test {
         disk.transport_mut().residue_once = 1;
 
         assert_eq!(disk.write(0, &[0; BLOCK]), Err(Error::ShortTransfer));
+    }
+
+    #[test]
+    fn flush_sends_synchronize_cache() {
+        let mut disk = disk();
+
+        disk.flush().unwrap();
+
+        assert_eq!(disk.transport_mut().flushes, 1);
+    }
+
+    #[test]
+    fn flush_passes_on_a_disk_without_the_command() {
+        let mut disk = disk();
+        disk.transport_mut().no_cache = true;
+
+        assert_eq!(disk.flush(), Ok(()));
+        assert_eq!(disk.transport_mut().flushes, 1);
     }
 
     #[test]

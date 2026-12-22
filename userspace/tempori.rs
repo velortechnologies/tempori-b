@@ -441,6 +441,10 @@ pub mod bootctl {
 #[path = "header.rs"]
 pub mod header;
 
+#[path = "block.rs"]
+pub mod block;
+#[path = "blockdev.rs"]
+pub mod blockdev;
 #[path = "devfs.rs"]
 pub mod devfs;
 #[path = "ethercat.rs"]

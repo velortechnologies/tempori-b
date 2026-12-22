@@ -20,6 +20,9 @@ mod socket;
 mod bare;
 
 #[cfg(test)]
+mod block;
+
+#[cfg(test)]
 mod devfs;
 
 #[cfg(test)]

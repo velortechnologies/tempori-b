@@ -29,6 +29,7 @@ pub enum ScsiOpcode {
     ReadCapacity10 = 0x25,
     Read10 = 0x28,
     Write10 = 0x2a,
+    SynchronizeCache10 = 0x35,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,6 +115,13 @@ impl Cbw {
         let mut cb = [0u8; 10];
         cb[0] = ScsiOpcode::ReadCapacity10 as u8;
         Self::new(tag, 8, true, &cb)
+    }
+
+    /// SYNCHRONIZE CACHE(10) for the whole medium (no data stage).
+    pub fn synchronize_cache10(tag: u32) -> Self {
+        let mut cb = [0u8; 10];
+        cb[0] = ScsiOpcode::SynchronizeCache10 as u8;
+        Self::new(tag, 0, false, &cb)
     }
 
     /// TEST UNIT READY (no data stage).

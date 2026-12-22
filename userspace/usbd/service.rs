@@ -1,20 +1,19 @@
 //! Block endpoint of `usbd`: register `sda` with the supervisor, then serve clients.
 //!
 //! A client gets the server pid through the registry (`OPEN` handshake). It sends one shared
-//! page, then block requests. The server reads through the Bulk-Only pipes into its own buffer
-//! and copies into the page. The page is not DMA memory, so the page grants no controller access.
+//! page, then block requests. The server moves data between the page and its own buffer. The
+//! page is not DMA memory, so the page grants no controller access.
 
 use crate::log::write_dec;
 use crate::transport::log_msc_error;
+use tempori::block::{BLOCK_LEN, PAGE_LEN, Reply, Request, Status};
 use tempori::devfs::{NO_DEVICE, REGISTER, SDA_ID};
 use tempori::dynamic::{recv, send, send_until};
 use tempori::process::Pid;
 use tempori::process::now;
 use tempori::shm::{Access, Handle};
 use tempori::write;
-use tempori_usb::block::{Reply, Request, Status};
-use tempori_usb::bot::SECTOR_SIZE;
-use tempori_usb::msc::{BulkTransport, Disk};
+use tempori_usb::msc::{BulkTransport, Disk, Error};
 
 /// The supervisor is the parent process.
 const REGISTRY: Pid = 0;
@@ -62,7 +61,7 @@ pub fn serve<T: BulkTransport + IrqReport>(transport: T, storage: Storage) -> Re
             return Err(code);
         }
     };
-    if disk.block_len() as usize != SECTOR_SIZE {
+    if disk.block_len() as usize != BLOCK_LEN {
         write(b"usbd: unsupported block length\n");
         let _ = send(REGISTRY, NO_DEVICE);
         return Err(5);
@@ -116,30 +115,62 @@ fn session<T: BulkTransport>(disk: &mut Disk<T>, client: Pid) {
 }
 
 fn answer<T: BulkTransport>(disk: &mut Disk<T>, word: u64, page: *mut u8) -> Reply {
-    let fail = |status| Reply { status, len: 0 };
-    let Ok(Request::Read { lba, blocks }) = Request::try_from(word) else {
-        return fail(Status::BadRequest);
+    match Request::try_from(word) {
+        Ok(req) => match execute(disk, req, page) {
+            Ok(len) => Reply {
+                status: Status::Ok,
+                len: len as u32,
+            },
+            Err(e) => failure(e),
+        },
+        Err(_) => Reply {
+            status: Status::BadRequest,
+            len: 0,
+        },
+    }
+}
+
+/// Runs one request and returns the byte count that it moved.
+fn execute<T: BulkTransport>(
+    disk: &mut Disk<T>,
+    req: Request,
+    page: *mut u8,
+) -> Result<usize, Error> {
+    let mut buf = [0u8; PAGE_LEN];
+    match req {
+        Request::Read { lba, blocks } => {
+            let data = &mut buf[..usize::from(blocks) * BLOCK_LEN];
+            disk.read(lba, data)?;
+            // SAFETY: the page is mapped for PAGE_LEN bytes, and `data` is not longer.
+            unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), page, data.len()) };
+            Ok(data.len())
+        }
+        Request::Write { lba, blocks } => {
+            let data = &mut buf[..usize::from(blocks) * BLOCK_LEN];
+            // SAFETY: as above. The private copy keeps the data stable if the client writes
+            // into the page during the transfer.
+            unsafe { core::ptr::copy_nonoverlapping(page, data.as_mut_ptr(), data.len()) };
+            disk.write(lba, data)?;
+            Ok(data.len())
+        }
+        Request::Flush => disk.flush().map(|()| 0),
+        Request::Capacity => {
+            let raw = disk.blocks().to_le_bytes();
+            // SAFETY: the page is mapped for PAGE_LEN bytes.
+            unsafe { core::ptr::copy_nonoverlapping(raw.as_ptr(), page, raw.len()) };
+            Ok(raw.len())
+        }
+    }
+}
+
+fn failure(e: Error) -> Reply {
+    let status = match e {
+        Error::OutOfRange => Status::Range,
+        Error::Protected => Status::Protected,
+        e => {
+            log_msc_error(e);
+            Status::Io
+        }
     };
-    if u64::from(lba) + u64::from(blocks) > disk.blocks() {
-        return fail(Status::Range);
-    }
-    let mut sector = [0u8; SECTOR_SIZE];
-    for i in 0..u32::from(blocks) {
-        if disk.read(lba + i, &mut sector).is_err() {
-            write(b"usbd: block read failed\n");
-            return fail(Status::Io);
-        }
-        // SAFETY: the page holds MAX_BLOCKS sectors and `blocks <= MAX_BLOCKS`.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                sector.as_ptr(),
-                page.add(i as usize * SECTOR_SIZE),
-                SECTOR_SIZE,
-            );
-        }
-    }
-    Reply {
-        status: Status::Ok,
-        len: u32::from(blocks) * SECTOR_SIZE as u32,
-    }
+    Reply { status, len: 0 }
 }
