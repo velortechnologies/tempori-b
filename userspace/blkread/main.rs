@@ -3,6 +3,11 @@
 //! The peer holds no `Usb0` lease. Each line is printed only after the bytes or the error match.
 //! The write check needs a writable medium. On a protected one the peer requires the
 //! `Protected` status and an untouched scratch area instead.
+//!
+//! With the start argument 1 the process stays: it reads LBA 0 in a loop. After an unplug it
+//! requires the `Gone` status, also once a new disk is present, and then opens the new disk.
+//!
+//! With the start argument 2 the process starts a read and exits before the reply.
 #![no_std]
 #![no_main]
 
@@ -11,6 +16,7 @@ use tempori::{
     blockdev::{BlockDevice, Error},
     bpoll::{Bpoll, Event, READABLE, Token},
     devfs::SDA_ID,
+    dynamic::sleep_until,
     exit,
     process::now,
     write,
@@ -103,18 +109,89 @@ fn check_write(dev: &mut BlockDevice) -> Result<(), Error> {
     Ok(())
 }
 
+fn write_dec(mut v: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    write(&buf[i..]);
+}
+
+/// Reads in a loop until the disk is unplugged. The old session must stay refused.
+fn hold_disk(dev: &mut BlockDevice) -> Result<(), Error> {
+    write(b"blkread: hold open blocks=");
+    write_dec(dev.blocks());
+    write(b"\n");
+    let mut block = [0u8; BLOCK_LEN];
+    loop {
+        match dev.read(0, &mut block, deadline()) {
+            Ok(()) if sector0_matches(&block) => sleep_until(now() + 20_000_000),
+            Ok(()) => fail(b"hold marker mismatch", 10),
+            Err(Error::Device(Status::Gone)) => break,
+            Err(e) => return Err(e),
+        }
+    }
+    // By then the next disk can be present. It must not serve this session.
+    sleep_until(now() + 1_000_000_000);
+    match dev.read(0, &mut block, deadline()) {
+        Err(Error::Device(Status::Gone)) => write(b"blkread: hold gone OK\n"),
+        _ => fail(b"hold read after unplug", 11),
+    };
+    Ok(())
+}
+
+fn hold() -> Result<(), Error> {
+    loop {
+        match BlockDevice::open(SDA_ID, deadline()) {
+            Ok(mut dev) => {
+                hold_disk(&mut dev)?;
+                dev.close(deadline())?;
+            }
+            Err(Error::Denied | Error::Device(Status::Gone)) => {
+                sleep_until(now() + 100_000_000);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Exits with a read in flight. The server must survive the loss of its client.
+fn leave() -> Result<(), Error> {
+    let mut dev = BlockDevice::open(SDA_ID, deadline())?;
+    dev.start_read(0, MAX_BLOCKS, deadline())?;
+    // The server must have started the transfer. On a slow medium it takes 2 s.
+    sleep_until(now() + 500_000_000);
+    write(b"blkread: left a read in flight\n");
+    Ok(())
+}
+
+fn check() -> Result<(), Error> {
+    let mut dev = BlockDevice::open(SDA_ID, deadline())?;
+    check_read(&mut dev)?;
+    check_range(&mut dev)?;
+    check_write(&mut dev)
+}
+
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _start(_args: *const u64) -> ! {
-    let result = BlockDevice::open(SDA_ID, deadline()).and_then(|mut dev| {
-        check_read(&mut dev)?;
-        check_range(&mut dev)?;
-        check_write(&mut dev)
-    });
+pub unsafe extern "C" fn _start(args: *const u64) -> ! {
+    // SAFETY: the kernel stores the start argument there.
+    let result = match unsafe { args.read_unaligned() } {
+        1 => hold(),
+        2 => leave(),
+        _ => check(),
+    };
     match result {
         Ok(()) => exit(0),
         Err(Error::Denied) => fail(b"open denied", 3),
         Err(Error::Gone) => fail(b"server gone", 4),
         Err(Error::TimedOut) => fail(b"no reply", 5),
+        Err(Error::Device(Status::Gone)) => fail(b"device gone", 5),
         Err(Error::Device(_)) => fail(b"request failed", 5),
         Err(_) => fail(b"client error", 2),
     }

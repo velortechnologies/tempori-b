@@ -10,7 +10,7 @@ use super::{
     devfs::OPEN,
     dynamic::{recv, send_until},
     process::Pid,
-    shm::{self, Access},
+    shm::{Access, Handle},
 };
 
 /// The registry is the parent process.
@@ -51,9 +51,16 @@ impl From<u64> for Error {
     }
 }
 
-/// An open block endpoint. The session lasts until the process exits.
+/// An open block endpoint. The session lasts until [`BlockDevice::close`] or the process exit.
+///
+/// A process has one session per server. A second open replaces the page of the first one.
+///
+/// The session belongs to the disk that was present at the open. After an unplug each request
+/// ends with [`Error::Device`]`(`[`Status::Gone`]`)`, also when a new disk is present. Close the
+/// device and open it again to reach the new disk.
 pub struct BlockDevice {
     server: Pid,
+    region: Handle,
     page: *mut u8,
     fd: Fd,
     in_flight: Option<Request>,
@@ -70,23 +77,54 @@ impl BlockDevice {
         if server == u64::MAX {
             return Err(Error::Denied);
         }
-        let region = shm::create(1)?;
-        let page = region.map(Access::ReadWrite)?;
-        region.send_to(server, Access::ReadWrite)?;
+        let region = Handle::from_token(recv(server, deadline)?)?;
+        let fd = Fd::ipc(server).inspect_err(|_| {
+            let _ = region.close();
+        })?;
         let mut dev = Self {
             server,
-            page,
-            fd: Fd::ipc(server)?,
+            region,
+            page: core::ptr::null_mut(),
+            fd,
             in_flight: None,
             blocks: 0,
         };
-        dev.start(Request::Capacity, deadline)?;
-        let mut raw = [0u8; 8];
-        if dev.finish(&mut raw, deadline)? != raw.len() {
-            return Err(Error::Protocol);
+        match dev.connect(deadline) {
+            Ok(()) => Ok(dev),
+            Err(e) => {
+                let _ = dev.close(deadline);
+                Err(e)
+            }
         }
-        dev.blocks = u64::from_le_bytes(raw);
-        Ok(dev)
+    }
+
+    /// Maps the page of the session and reads the capacity.
+    fn connect(&mut self, deadline: u64) -> Result<(), Error> {
+        self.page = self.region.map(Access::ReadWrite)?;
+        self.start(Request::Capacity, deadline)?;
+        let mut raw = [0u8; 8];
+        self.finish(&mut raw, deadline)?;
+        self.blocks = u64::from_le_bytes(raw);
+        Ok(())
+    }
+
+    /// Address of the shared page. The page belongs to the server and ends with it.
+    fn page(&self) -> Result<*mut u8, Error> {
+        self.region.pages().map_err(|_| Error::Gone)?;
+        Ok(self.page)
+    }
+
+    /// Ends the use of the device and frees its mapping and descriptor.
+    ///
+    /// Waits for the reply of a request in flight, so that the next open does not receive it.
+    pub fn close(mut self, deadline: u64) -> Result<(), Error> {
+        let reply = match self.in_flight.take() {
+            Some(_) => recv(self.server, deadline).map(|_| ()),
+            None => Ok(()),
+        };
+        let _ = self.fd.close();
+        let _ = self.region.close();
+        reply.map_err(Error::from)
     }
 
     /// Number of blocks of [`BLOCK_LEN`] bytes.
@@ -116,9 +154,10 @@ impl BlockDevice {
         if self.in_flight.is_some() {
             return Err(Error::Busy);
         }
+        let page = self.page()?;
         // SAFETY: the page is mapped for PAGE_LEN bytes. The server does not touch it without a
         // request in flight.
-        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.page, data.len()) };
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), page, data.len()) };
         let blocks = (data.len() / BLOCK_LEN) as u8;
         self.start(Request::Write { lba, blocks }, deadline)
     }
@@ -132,7 +171,6 @@ impl BlockDevice {
         if self.in_flight.is_some() {
             return Err(Error::Busy);
         }
-        // The token of the shared page can still wait in the slot of the server.
         send_until(self.server, u64::from(req), deadline)?;
         self.in_flight = Some(req);
         Ok(())
@@ -165,9 +203,10 @@ impl BlockDevice {
             return Err(Error::Protocol);
         }
         if fills_out {
+            let page = self.page()?;
             // SAFETY: `expected` is at most PAGE_LEN and `out` holds it. The server wrote the
             // page before the reply and leaves it alone until the next request.
-            unsafe { core::ptr::copy_nonoverlapping(self.page, out.as_mut_ptr(), expected) };
+            unsafe { core::ptr::copy_nonoverlapping(page, out.as_mut_ptr(), expected) };
         }
         Ok(expected)
     }
