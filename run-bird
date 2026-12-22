@@ -56,7 +56,7 @@ for app in $apps; do
     if [ "$app" = usbinit ] && [ "${TEMPORI_USB_HOLD:-0}" = 1 ]; then extra="$extra --cfg usb_hold"; fi
     case "$app" in ethercatd) extra="-C link-arg=-Tuserspace/ethercatd/stack.ld -Ldependency=$tmp --extern tempori_tgz=$tmp/libtempori_tgz.rlib";; encoder|motor-demo|motor-mode) extra="-Ldependency=$tmp --extern tempori_tgz=$tmp/libtempori_tgz.rlib";; esac
     src=$app
-    case " $* " in *" user=unified "*) case "$app" in init) src=unified; if [ "${TEMPORI_FD_TEST:-0}" = 1 ]; then extra="--cfg fd_test"; fi;; procd) src=manager; if [ "${TEMPORI_ENABLE_BEACON:-0}" = 1 ]; then extra="--cfg enable_beacon"; fi;; beacon) if [ "${TEMPORI_TEST_BEACON_FAULT:-0}" = 1 ]; then extra="--cfg fault_once"; fi;; esac;; esac
+    case " $* " in *" user=unified "*) case "$app" in init) src=unified; if [ "${TEMPORI_FD_TEST:-0}" = 1 ]; then extra="--cfg fd_test"; fi; if [ "${TEMPORI_SLOW_CONSOLE:-0}" = 1 ]; then extra="$extra --cfg slow_console"; fi;; procd) src=manager; if [ "${TEMPORI_ENABLE_BEACON:-0}" = 1 ]; then extra="--cfg enable_beacon"; fi;; beacon) if [ "${TEMPORI_TEST_BEACON_FAULT:-0}" = 1 ]; then extra="--cfg fault_once"; fi;; esac;; esac
     if [ "$app" = barefault ]; then src=barecheck; fi
     if [ "$app" = bareignore ]; then src=bareio; extra="--cfg ignore_stop"; fi
     if [ "$app" = init ]; then
