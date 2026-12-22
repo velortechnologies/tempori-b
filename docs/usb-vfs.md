@@ -36,14 +36,21 @@ The flow follows the `devinit` pattern:
    `usbinit` prints `usbinit: no /bird/dev/sda`.
 5. `usbinit` sets bit 16 of the devfs bit mask (bridge code 40). vfsd then lists `sda`.
 6. A client sends `OPEN | SDA_ID` to its supervisor. `usbinit` replies with the
-   `usbd` pid. A denied open replies `u64::MAX`.
+   `usbd` pid. A denied open replies `u64::MAX`. When `usbd` has no free message
+   slot, the open waits.
+7. When the device leaves, `usbd` sends `REMOVED | SDA_ID`. `usbinit` clears bit 16.
+   vfsd then lists no `sda` and no sysfs device. An open is denied.
+8. The next device starts again at step 2 with its own block count.
+
+The shell waits for the first peer check at most 4 s. A slow or broken disk does not
+stop the boot. A failed check prints `usbinit: peer read failed` and the registry stays.
 
 An endpoint does not grant controller access. The client talks to `usbd` only.
 
 ### Block requests
 
-After `OPEN` the client creates one shared page and sends the handle to `usbd`.
-It then sends one request word at a time. `usbd` answers each with one reply word.
+After `OPEN` `usbd` creates one shared page and sends its handle to the client.
+The client then sends one request word at a time. `usbd` answers each with one reply word.
 
 | Word | Bits 63:56 | Bits 47:40 | Bits 31:0 |
 |---|---|---|---|
@@ -63,14 +70,15 @@ It then sends one request word at a time. `usbd` answers each with one reply wor
 | `Io` (1) | The device or the bus failed |
 | `Range` (2) | The range ends after the last block. The device got no command |
 | `BadRequest` (3) | The word is not a valid request |
-| `Gone` (4) | Reserved for a disconnected device |
+| `Gone` (4) | The disk of this session was unplugged |
 | `Protected` (5) | The medium is write protected |
 
 After a failed `Write` some blocks can hold the new data.
 
 The words are in `userspace/block.rs` (`tempori::block`). They name no USB type.
 `usbd` copies between the page and its own DMA pool. The page is not DMA memory,
-so shared memory grants no DMA access.
+so shared memory grants no DMA access. `usbd` owns the page. A client can exit in the
+middle of a request without harm to `usbd`.
 
 ### Client
 
@@ -89,6 +97,10 @@ A task that also waits for other events uses [`bpoll`](bpoll.md):
 1. Start a request with `start_read`, `start_write` or `start_flush`.
 2. Register `dev.fd()` for `READABLE`.
 3. After the event call `finish`. It returns without a wait.
+
+A session belongs to the disk that was present at `open`. After an unplug every
+request gives `Gone`, also when another disk is already present. Close the device
+and open it again.
 
 `HANGUP` on the descriptor means that `usbd` ended. One request is in flight at a
 time. Only the thread that opened the device can use it.
@@ -135,11 +147,13 @@ vfsd asks `usbinit` for the values through the bootctl bridge:
 
 ## Limits
 
-- `usbd` serves one client at a time. The next client waits until the first one exits.
+- `usbd` keeps at most 4 client sessions. The next client gets no reply, so its open times out.
+- There is one node, `sda`. A second disk waits until the first one leaves.
 - LBA is 32-bit (READ(10) and WRITE(10)): 2 TiB with 512-byte blocks.
 - The tree shows the storage device only. Hub nodes and port status text are not published.
 - Zero has no shell in its initrd. `just test-zero2w-usb-bot` checks its
   registry and peer. `just test-usb-vfs` runs the shell checks on `virt` only.
+  `just test-usb-hotplug` covers unplug and replug on both.
 - `usbd` is the storage class driver. It is a module, not a separate
   `usb-storage` process. See [`usb-usbd.md`](usb-usbd.md).
 

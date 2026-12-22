@@ -56,7 +56,8 @@ just test-usb-xhci-ops            # greps usbd: xhci caps + usbd: xhci run
 just test-usb-bot                 # requires blkread: /bird/dev/sda lba0 OK
 just test-usb-bot-hub             # USB_HUB=1; same behind usb-hub
 just test-usb-vfs                 # shell: ls /bird/dev, sysfs values, writes, no-storage break-check
-just test-usb-guest               # virt direct, hub port 1 and 3, Zero, then test-usb-vfs
+just test-usb-hotplug             # device_del and device_add over QMP: root port, hub, empty start, slow start, Zero
+just test-usb-guest               # virt direct, hub port 1 and 3, Zero, then test-usb-vfs and test-usb-hotplug
 # or: USB_XHCI=1 python3 scripts/qemu-boot.py smp=2 user=usb
 # or: ./run-bird --usb-xhci
 ```
@@ -88,6 +89,9 @@ qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -m 256 \
 | `USB_XHCI=1` | Opt-in: attach `qemu-xhci` + `usb-storage` on `./run-bird` / `qemu-boot.py` |
 | `USB_NO_STORAGE=1` | Attach the controller only (break-check) |
 | `USB_HUB_PORT=1..8` | Hub port of the storage device |
+| `USB_QMP=PATH` | Open a QMP socket at `PATH` for `device_del` and `device_add` |
+| `USB_TRACE=PATH` | Write the xHCI slot trace to `PATH` |
+| `TEMPORI_USB_HOLD=1` | `usbinit` starts a client that keeps `/bird/dev/sda` open, and one that exits during a read (hotplug test) |
 
 ## Debug
 

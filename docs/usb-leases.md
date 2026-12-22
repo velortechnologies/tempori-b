@@ -106,14 +106,15 @@ Errors follow the Driver SDK: 2 busy, 3 bad argument, 5 device, 6 timeout,
 
 - No IOMMU and no cache maintenance. QEMU is coherent.
 - INTx only. No MSI and no ITS.
-- Unplug handling is not implemented.
+- The lease covers the controller, not a device. An unplug does not end it.
+  See [`usb-usbd.md`](usb-usbd.md#hotplug).
 - Zero BOT behind a hub is out of scope.
 - `just test` never uses `Usb0`.
 
 ## Coverage
 
 Run `just test-usb-guest` for emulated xHCI (direct and two hub ports),
-DWC2 sector reads and the `/bird/dev/sda` peer read ([usb-vfs](usb-vfs.md)).
+DWC2 sector reads, the `/bird/dev/sda` peer read ([usb-vfs](usb-vfs.md)) and hotplug.
 [Zero 2 W](zero2w.md) board support is **BROKEN**.
 
 Related: [`usb-usbd.md`](usb-usbd.md), [`zero2w-el0.md`](zero2w-el0.md).

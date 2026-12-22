@@ -14,13 +14,15 @@ tempori-usb/            protocol logic, no MMIO, no SVC (host-tested)
   hub.rs                  hub descriptor, port status, route_string
   hc.rs                   Host Controller API contract, DataToggle
   irq.rs                  complete_with, complete_after_irq
+  session.rs              client sessions with the disk generation
+  port.rs                 clear and re-read of write-1-to-clear change bits
   vfs_names.rs            /bird/dev and /bird/sys path constants
   xhci.rs, xhci/          TRBs, ext_caps (Supported Protocol), EventRing, ProducerRing
 userspace/usbinit/      supervisor and registry (grants Usb0, answers vfsd)
 userspace/usbd/         glue that touches registers
   main.rs                 map pool, bind, bring up the backend, serve
   xhci.rs, dwc2.rs        backends
-  transport.rs            BulkTransport for both backends
+  host.rs                 StorageHost: what the service needs from a backend
   enumerate.rs, log.rs    shared enumeration and log helpers
   irq.rs                  wait for the controller IRQ
   service.rs              block endpoint (REGISTER, sessions)
@@ -52,8 +54,8 @@ not mediate register access. See [`usb-leases.md`](usb-leases.md) for the trust 
 1. Halt, reset, program the rings, set Run/Stop and `IMAN.IE`/`USBCMD.INTE`.
 2. Read the Supported Protocol capabilities. Print the USB 3 and USB 2 port ranges.
    The parser keys on each capability port offset, not on list order.
-3. Scan every root port once for a device. Later changes arrive as Port Status
-   Change events with the port id.
+3. Power every root port and wait up to 2 s for a first device. Later changes
+   arrive as Port Status Change events with the port id.
 4. USB 3 ports train first. They reset only if they stay down. USB 2 ports reset.
 5. Enable Slot, Address Device, read the 8-byte device prefix, then correct the
    slot with Evaluate Context if EP0 max packet differs from the speed default.
@@ -72,7 +74,7 @@ The bulk data toggle advances once per packet. The packet count comes from `HCTS
 ## Bulk-Only and SCSI
 
 `tempori_usb::msc::Disk` drives the device over `BulkTransport`. Both backends
-implement that trait in `usbd/transport.rs`.
+implement that trait. `StorageHost` in `usbd/host.rs` adds attach and detach.
 
 - Bring-up: INQUIRY, a bounded TEST UNIT READY loop driven by the sense key,
   READ CAPACITY(10).
@@ -100,8 +102,31 @@ watchdog only. `usbd` prints `usbd: irq wakes=<n>` after bring-up.
 ## Serving the block endpoint
 
 After the storage interface is ready, `usbd` registers `sda`, prints
-`usbd: registered sda` and `usbd: ready`, then serves clients. See
+`usbd: registered sda` and `usbd: ready`, then serves up to 4 clients. One bpoll
+loop waits for the controller IRQ, the registry and the clients. See
 [`usb-vfs.md`](usb-vfs.md).
+
+## Hotplug
+
+`usbd` keeps running when a device leaves. It serves one disk at a time.
+
+1. A connection change arrives as an IRQ. xHCI root ports report a Port Status
+   Change event. A hub reports through its status change endpoint. DWC2 reports
+   through `HPRT0`.
+2. A transfer in flight ends at once with `ERR_GONE`. It does not wait for the watchdog.
+   The hub endpoint is armed again after each report, also during a transfer. So a
+   change on one hub port does not hide a later pull on another port.
+3. xHCI runs Disable Slot for the lost device. A lost hub takes its devices with it.
+4. `usbd` prints `usbd: sda removed` and sends `REMOVED` to the registry.
+5. A new connection must stay stable for 100 ms. Then `usbd` resets the port,
+   enumerates the device and registers it again.
+
+Each registered disk has a new generation. A client session keeps the generation
+of its open. A session of an old generation gets `Gone`, also when a new disk is
+already present. A device swap that leaves the port connected is still a change,
+because the change bit counts and not the port level.
+
+A device without a Bulk-Only interface is skipped. The next connected port is tried.
 
 ## Decision: no separate `usb-storage` process
 
@@ -122,17 +147,22 @@ This is a follow-up.
   sequence in a QEMU register trace instead. No real board has confirmed it.
 - A TD may have at most 3 TRBs. None crosses the link TRB. A longer TD needs a
   chain bit on the link TRB.
-- A skipped device (no Bulk-Only interface) keeps its slot. There is no Disable Slot.
+- One disk and one hub at a time. A second disk waits until the first one leaves.
+  A second hub is skipped. A hub behind a hub is not supported.
 - Scratchpad buffers greater than 0 are not supported. `usbd` prints
   `usbd: xhci BOT blocked (scratchpads>0)`. qemu-xhci reports 0.
 - xHCI uses INTx, not MSI or the GIC ITS.
 - Zero BOT behind a hub needs DWC2 split transactions. It is out of scope.
-- No disconnect handling: interface handles are not invalidated.
+- Hotplug runs in QEMU only. No real board has confirmed it.
+- QEMU does not cancel the DWC2 packet in flight when the device leaves. It aborts at
+  the next use of that channel. So no test plugs a Zero device after a pull in the
+  middle of a transfer.
 
 ## Probes
 
 ```sh
-just test-usb-guest      # virt direct, hub port 1 and 3, Zero, then test-usb-vfs
+just test-usb-guest      # virt direct, hub port 1 and 3, Zero, then test-usb-vfs and test-usb-hotplug
+just test-usb-hotplug    # pull, swap and pull during a transfer: root port, hub, empty start, slow start, Zero
 just test-usb-vfs        # /bird/dev/sda, blkread, sysfs, writes, no-storage break-check
 just test-usb-bot        # one virt BOT run
 just test-zero2w-usb-bot # Zero DWC2 BOT with registry and peer
