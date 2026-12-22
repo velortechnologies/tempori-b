@@ -100,6 +100,54 @@ def check_serial(name: str, serial: bytes, missing: list[bytes]) -> None:
         )
 
 
+_CHANNEL_WRITE = re.compile(
+    r"^usb_dwc2_hreg1_write\s+\S+\s+(HCCHAR|HCTSIZ)\s*(\d+) val 0x([0-9a-f]+) old 0x([0-9a-f]+)",
+    re.MULTILINE,
+)
+
+
+def toggle_trace_args(path: Path) -> list[str]:
+    """QEMU arguments that log the channel registers for :func:`toggle_problem`."""
+    return ["-trace", "enable=usb_dwc2_hreg1_write", "-D", str(path)]
+
+
+def toggle_problem(trace: str) -> str | None:
+    """Check the DATA0/DATA1 PID of every bulk transfer. ``None`` when the sequence is right.
+
+    QEMU accepts any PID, but a real device drops a packet with the wrong one. The toggle advances
+    once per packet, so a transfer with an even packet count keeps it. The check does not model
+    the toggle reset after a cleared halt: use it for runs without a stall.
+    """
+    programmed: dict[str, int] = {}  # channel -> last HCTSIZ
+    running: dict[str, tuple[int, int]] = {}  # channel -> endpoint and direction
+    expected: dict[tuple[int, int], int] = {}
+    even = 0
+    for name, channel, val, old in _CHANNEL_WRITE.findall(trace):
+        value = int(val, 16)
+        if name == "HCTSIZ":
+            endpoint = running.pop(channel, None)
+            if endpoint is not None:
+                # The core counts PKTCNT down, so `old` holds the packets that did not move.
+                packets = (programmed[channel] >> 19 & 0x3FF) - (int(old, 16) >> 19 & 0x3FF)
+                expected[endpoint] = expected.get(endpoint, 0) ^ packets & 1
+                even += packets > 0 and packets % 2 == 0
+            programmed[channel] = value
+            continue
+        enabled, disabled, bulk = value >> 31 & 1, value >> 30 & 1, (value >> 18 & 3) == 2
+        if not enabled or disabled or not bulk or channel not in programmed:
+            continue
+        endpoint = (value >> 11 & 0xF, value >> 15 & 1)
+        pid = programmed[channel] >> 30 & 1
+        want = expected.get(endpoint, 0)
+        if pid != want:
+            way = "IN" if endpoint[1] else "OUT"
+            return f"bulk {way} endpoint {endpoint[0]}: sent DATA{pid}, expected DATA{want}"
+        running[channel] = endpoint
+    if not even:
+        return "no bulk transfer with an even packet count in the trace"
+    return None
+
+
 DMA_BREAK_MARKER = "usb: no dma-ranges"
 
 

@@ -94,7 +94,9 @@ def check_boot(probe: Probe) -> bytes:
     """Waits for the shell and fails if the kernel fell back to the recovery shell."""
     boot = probe.until(PROMPT)
     if b"service startup failed" in probe.data:
-        fail("PID 0 refused the service start request (recovery shell)", probe)
+        peer = [n for n in bytes(probe.data).splitlines() if n.startswith(b"blkread:")]
+        last = peer[-1].decode(errors="replace") if peer else "none"
+        fail(f"USB services did not start (recovery shell); last peer line: {last}", probe)
     return boot
 
 

@@ -118,7 +118,8 @@ This is a follow-up.
   the guest never runs it.
 - Evaluate Context is unit-tested at TRB level only. QEMU devices report EP0
   sizes equal to the speed default, so the mismatch path does not run.
-- QEMU does not check the DWC2 data toggle. Only a host unit test covers the rule.
+- QEMU accepts any DWC2 data toggle. `just test-zero2w-usb-bot` checks the DATA0/DATA1
+  sequence in a QEMU register trace instead. No real board has confirmed it.
 - A TD may have at most 3 TRBs. None crosses the link TRB. A longer TD needs a
   chain bit on the link TRB.
 - A skipped device (no Bulk-Only interface) keeps its slot. There is no Disable Slot.

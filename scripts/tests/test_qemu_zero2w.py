@@ -16,6 +16,7 @@ from qemu_zero2w import (  # noqa: E402
     build_dtb,
     dma_break_verdict,
     find_forbidden,
+    toggle_problem,
     zero2w_qemu_argv,
 )
 
@@ -93,6 +94,47 @@ class ForbiddenTest(unittest.TestCase):
 
     def test_forbidden_list_is_not_empty(self):
         self.assertTrue(FORBIDDEN)
+
+
+def transfer(pid: int, packets: int, *, left: int = 0, ep: int = 1, bulk: bool = True) -> str:
+    """Trace of one channel transfer. ``left`` is the packet count that the core did not use."""
+    char = 0x80008000 | ep << 11 | (2 if bulk else 0) << 18 | 512
+    size = packets << 19 | (2 if pid else 0) << 29
+    line = "usb_dwc2_hreg1_write  0x0{at:03x} {name:<8}1 val 0x{val:08x} old 0x{old:08x} result 0x0\n"
+    return (
+        line.format(at=0x530, name="HCTSIZ", val=size, old=0)
+        + line.format(at=0x520, name="HCCHAR", val=char, old=0)
+        # The next transfer on the channel shows what the core left in HCTSIZ.
+        + line.format(at=0x530, name="HCTSIZ", val=0, old=left << 19)
+    )
+
+
+class ToggleTest(unittest.TestCase):
+    def test_toggle_advances_once_per_packet(self):
+        trace = transfer(0, 1) + transfer(1, 6) + transfer(1, 1) + transfer(0, 2)
+
+        self.assertIsNone(toggle_problem(trace))
+
+    def test_toggle_once_per_transfer_is_found(self):
+        trace = transfer(0, 6) + transfer(1, 1)
+
+        self.assertIn("sent DATA1, expected DATA0", toggle_problem(trace))
+
+    def test_short_transfer_counts_the_packets_that_moved(self):
+        trace = transfer(0, 2) + transfer(0, 6, left=5) + transfer(1, 1)
+
+        self.assertIsNone(toggle_problem(trace))
+
+    def test_endpoints_have_their_own_toggle(self):
+        trace = transfer(0, 2, ep=1) + transfer(0, 1, ep=2) + transfer(0, 1, ep=1)
+
+        self.assertIsNone(toggle_problem(trace))
+
+    def test_control_transfers_are_ignored(self):
+        self.assertIsNone(toggle_problem(transfer(1, 1, bulk=False) + transfer(0, 2)))
+
+    def test_trace_without_an_even_transfer_proves_nothing(self):
+        self.assertIn("no bulk transfer", toggle_problem(transfer(0, 1) + transfer(1, 1)))
 
 
 if __name__ == "__main__":

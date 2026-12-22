@@ -10,7 +10,7 @@ Same build/pack path as ``qemu-zero2w-usb-el0.py``, with ``usb-storage`` on
   - ``blkread:`` lines  (the peer compares the bytes itself, never faked)
 
 Boots twice: with a read-only medium, then with a writable one. The script compares the whole
-image after each run.
+image after each run and checks the DATA0/DATA1 sequence in a QEMU register trace.
 
 Env: ``QEMU_AARCH64``, ``ZERO2W_USB_BOT_TIMEOUT`` (default 90).
 """
@@ -25,7 +25,14 @@ from pathlib import Path
 
 from el0_build import build_userspace, build_zero_init
 from qemu_common import find_qemu, repo_root, require_irq_wakes
-from qemu_zero2w import build_dtb, check_serial, run_serial, zero2w_qemu_argv
+from qemu_zero2w import (
+    build_dtb,
+    check_serial,
+    run_serial,
+    toggle_problem,
+    toggle_trace_args,
+    zero2w_qemu_argv,
+)
 from qemu_usb import ensure_smoke_image, image_problem, zero2w_usb_device_args
 import io
 import tarfile
@@ -119,20 +126,22 @@ def main() -> int:
         timeout = float(os.environ.get("ZERO2W_USB_BOT_TIMEOUT", "90"))
         for writable in (False, True):
             image = ensure_smoke_image(tdir / "disk.img")
+            trace = tdir / "dwc2.trace"
             cmd = zero2w_qemu_argv(
                 img,
                 dtb,
                 initrd,
                 "smp=2 user=usb",
                 # Direct attach only: DWC2 split transactions (hub BOT) are out of scope.
-                zero2w_usb_device_args(image, hub=False, readonly=not writable),
+                zero2w_usb_device_args(image, hub=False, readonly=not writable)
+                + toggle_trace_args(trace),
                 qemu=qemu,
             )
             last = b"blkread: write OK" if writable else b"blkread: write protected OK"
             serial, missing = run_serial(cmd, root, (*NEEDLES, last), timeout)
             check_serial("qemu-zero2w-usb-bot", serial, missing)
             require_irq_wakes("qemu-zero2w-usb-bot", serial)
-            problem = image_problem(image, written=writable)
+            problem = image_problem(image, written=writable) or toggle_problem(trace.read_text())
             if problem:
                 raise SystemExit(f"qemu-zero2w-usb-bot: FAILED: {problem}")
             print(
