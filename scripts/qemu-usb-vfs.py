@@ -3,11 +3,15 @@
 
 Boots ``USB_XHCI=1 ./run-bird smp=2 user=usb`` and checks, in order:
 
-  1. The boot log holds ``blkread: /bird/dev/sda lba0 OK`` (the peer compares the sector-0
-     bytes itself), ``usbinit: peer read OK`` and ``usbinit: registry online``.
+  1. The boot log holds the ``blkread:`` lines (the peer compares the bytes itself),
+     ``usbinit: peer read OK`` and ``usbinit: registry online``.
   2. ``ls /bird/dev`` lists ``sda``.
   3. ``cat /bird/sys/usb/controllers/0`` prints ``xhci``.
   4. ``ls /bird/sys/usb/devices`` lists a ``usb1-`` device.
+
+The image is read-only. The peer must see ``write protected`` and the image must stay the same.
+With ``--write`` the medium is writable: the peer writes and reads back, then this script compares
+the whole image after QEMU ends.
 
 With ``--break`` the controller has no ``usb-storage`` (``USB_NO_STORAGE=1``). The probe then
 requires ``usbinit: no /bird/dev/sda``, an ``ls /bird/dev`` without ``sda`` and no ``blkread:``
@@ -25,9 +29,12 @@ import os
 import select
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 from qemu_common import find_qemu, repo_root, stop_session
+from qemu_usb import image_problem
 
 PROMPT = b"bsh> "
 
@@ -91,10 +98,13 @@ def check_boot(probe: Probe) -> bytes:
     return boot
 
 
-def check_storage(probe: Probe) -> None:
+def check_storage(probe: Probe, *, writable: bool) -> None:
     boot = check_boot(probe)
     for needle in (
         b"blkread: /bird/dev/sda lba0 OK",
+        b"blkread: page read via bpoll OK",
+        b"blkread: range OK",
+        b"blkread: write OK" if writable else b"blkread: write protected OK",
         b"usbinit: peer read OK",
         b"usbinit: registry online",
     ):
@@ -133,29 +143,41 @@ def main() -> int:
         return 0
 
     broken = "--break" in sys.argv[1:]
+    writable = "--write" in sys.argv[1:]
+    mode = "break" if broken else "write" if writable else "read-only"
     timeout = float(os.environ.get("QEMU_USB_VFS_TIMEOUT", "60"))
-    env = os.environ.copy()
-    env["USB_XHCI"] = "1"
-    env.setdefault("RTOS_KERNEL_RELEASE", "1")
-    if broken:
-        env["USB_NO_STORAGE"] = "1"
-    cmd = [str(root / "run-bird"), "smp=2", "user=usb"]
-    print("qemu-usb-vfs:", " ".join(cmd), "break" if broken else "", flush=True)
-    proc = subprocess.Popen(
-        cmd,
-        cwd=root,
-        env=env,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
-    probe = Probe(proc, timeout)
-    try:
-        (check_no_storage if broken else check_storage)(probe)
-    finally:
-        stop_session(proc, quit_serial=True)
-    print("qemu-usb-vfs: PASS" + (" (break-check)" if broken else ""), flush=True)
+    with tempfile.TemporaryDirectory(prefix="usb-vfs-") as tmp:
+        image = Path(tmp) / "disk.img"
+        env = os.environ.copy()
+        env["USB_XHCI"] = "1"
+        env["USB_IMAGE"] = str(image)
+        env["USB_RW"] = "1" if writable else "0"
+        env.setdefault("RTOS_KERNEL_RELEASE", "1")
+        if broken:
+            env["USB_NO_STORAGE"] = "1"
+        cmd = [str(root / "run-bird"), "smp=2", "user=usb"]
+        print("qemu-usb-vfs:", " ".join(cmd), mode, flush=True)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=root,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        probe = Probe(proc, timeout)
+        try:
+            if broken:
+                check_no_storage(probe)
+            else:
+                check_storage(probe, writable=writable)
+        finally:
+            stop_session(proc, quit_serial=True)
+        problem = image_problem(image, written=writable)
+        if problem:
+            fail(problem, probe)
+    print(f"qemu-usb-vfs: PASS ({mode})", flush=True)
     return 0
 
 

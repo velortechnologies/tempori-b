@@ -7,7 +7,10 @@ Same build/pack path as ``qemu-zero2w-usb-el0.py``, with ``usb-storage`` on
   - ``usbd: UsbHost bound backend=Dwc2``
   - ``usbd: regs mapped`` and ``usbd: dwc2 GSNPSID=0x4f54``
   - ``usbd: msd if=0 in=0x81 out=0x02``  (endpoints parsed from the descriptors)
-  - ``blkread: /bird/dev/sda lba0 OK``  (the peer compares SECTOR0_MARK itself, never faked)
+  - ``blkread:`` lines  (the peer compares the bytes itself, never faked)
+
+Boots twice: with a read-only medium, then with a writable one. The script compares the whole
+image after each run.
 
 Env: ``QEMU_AARCH64``, ``ZERO2W_USB_BOT_TIMEOUT`` (default 90).
 """
@@ -23,7 +26,7 @@ from pathlib import Path
 from el0_build import build_userspace, build_zero_init
 from qemu_common import find_qemu, repo_root, require_irq_wakes
 from qemu_zero2w import build_dtb, check_serial, run_serial, zero2w_qemu_argv
-from qemu_usb import ensure_smoke_image, smoke_image_path, zero2w_usb_device_args
+from qemu_usb import ensure_smoke_image, image_problem, zero2w_usb_device_args
 import io
 import tarfile
 
@@ -40,6 +43,8 @@ NEEDLES = (
     b"usbd: ready",
     b"usbinit: registered /bird/dev/sda blocks=16384",
     b"blkread: /bird/dev/sda lba0 OK",
+    b"blkread: page read via bpoll OK",
+    b"blkread: range OK",
     b"usbinit: peer read OK",
 )
 
@@ -79,7 +84,6 @@ def main() -> int:
         raise SystemExit("qemu-zero2w-usb-bot: QEMU missing; set QEMU_AARCH64")
 
     img = build_kernel_img(root)
-    image = ensure_smoke_image(smoke_image_path(root))
 
     with tempfile.TemporaryDirectory(prefix="zero-usb-bot-") as tmp:
         tdir = Path(tmp)
@@ -113,23 +117,29 @@ def main() -> int:
         dtb = build_dtb(tdir / "zero2w.dtb")
 
         timeout = float(os.environ.get("ZERO2W_USB_BOT_TIMEOUT", "90"))
-        image = ensure_smoke_image(smoke_image_path(root))
-        cmd = zero2w_qemu_argv(
-            img,
-            dtb,
-            initrd,
-            "smp=2 user=usb",
-            # Direct attach only: DWC2 split transactions (hub BOT) are out of scope.
-            zero2w_usb_device_args(image, hub=False, readonly=True),
-            qemu=qemu,
-        )
-        serial, missing = run_serial(cmd, root, NEEDLES, timeout)
-        check_serial("qemu-zero2w-usb-bot", serial, missing)
-        require_irq_wakes("qemu-zero2w-usb-bot", serial)
-        print(
-            "raspi3ap rpi-zero2w: Dwc2 BOT READ(10) LBA0 OK (blkread: /bird/dev/sda lba0 OK)",
-            flush=True,
-        )
+        for writable in (False, True):
+            image = ensure_smoke_image(tdir / "disk.img")
+            cmd = zero2w_qemu_argv(
+                img,
+                dtb,
+                initrd,
+                "smp=2 user=usb",
+                # Direct attach only: DWC2 split transactions (hub BOT) are out of scope.
+                zero2w_usb_device_args(image, hub=False, readonly=not writable),
+                qemu=qemu,
+            )
+            last = b"blkread: write OK" if writable else b"blkread: write protected OK"
+            serial, missing = run_serial(cmd, root, (*NEEDLES, last), timeout)
+            check_serial("qemu-zero2w-usb-bot", serial, missing)
+            require_irq_wakes("qemu-zero2w-usb-bot", serial)
+            problem = image_problem(image, written=writable)
+            if problem:
+                raise SystemExit(f"qemu-zero2w-usb-bot: FAILED: {problem}")
+            print(
+                "raspi3ap rpi-zero2w: Dwc2 block device OK "
+                + ("(writable, image compared)" if writable else "(read-only, image unchanged)"),
+                flush=True,
+            )
         return 0
 
 

@@ -239,11 +239,12 @@ test-usb-bot-hub:
     USB_HUB=1 python3 scripts/qemu-usb-bot.py
 
 # devfs + peer: usbd registers /bird/dev/sda after the MSC probe, blkread checks LBA0, vfsd lists it.
-# Virt direct, virt behind usb-hub, and a no-storage break-check that must see no sda.
+# Virt direct, virt behind usb-hub, a writable medium with a host-side image compare, and a no-storage break-check that must see no sda.
 # Zero has no shell: test-zero2w-usb-bot covers its registry and peer.
 test-usb-vfs:
     STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py
     STRICT_QEMU=1 USB_HUB=1 python3 scripts/qemu-usb-vfs.py
+    STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py --write
     STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py --break
 
 # Guest BOT on every QEMU topology: virt direct, virt behind usb-hub (ports 1 and 3), Zero DWC2 direct.

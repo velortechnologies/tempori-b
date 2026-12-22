@@ -10,6 +10,10 @@ from qemu_common import repo_root
 SECTOR0_MARK = b"TEMPORI-USB-SECTOR0"
 SECTOR1_MARK = b"TEMPORI-USB-SECTOR1"
 
+# Write check of userspace/blkread: first block, block count and data (`scratch_pattern`).
+SCRATCH_LBA = 64
+SCRATCH_BLOCKS = 11
+
 DEFAULT_IMAGE = "target/usb-smoke.img"
 DEFAULT_IMAGE_MIB = 8
 
@@ -34,6 +38,31 @@ def ensure_smoke_image(
     data[512:1024] = SECTOR1_MARK.ljust(512, b"\0")
     out.write_bytes(data)
     return out
+
+
+def scratch_pattern() -> bytes:
+    """Bytes that ``blkread`` writes at ``SCRATCH_LBA``. Must match ``pattern()`` there."""
+    return bytes((i // 512 * 31 + i % 251) & 0xFF for i in range(SCRATCH_BLOCKS * 512))
+
+
+def image_problem(image: Path, *, written: bool) -> str | None:
+    """Compare the whole image after a guest run. ``None`` when every byte is as expected.
+
+    ``written`` expects the scratch pattern and otherwise an untouched smoke image.
+    """
+    want = bytearray(DEFAULT_IMAGE_MIB << 20)
+    want[0:512] = SECTOR0_MARK.ljust(512, b"\0")
+    want[512:1024] = SECTOR1_MARK.ljust(512, b"\0")
+    if written:
+        at = SCRATCH_LBA * 512
+        want[at : at + SCRATCH_BLOCKS * 512] = scratch_pattern()
+    have = image.read_bytes()
+    if len(have) != len(want):
+        return f"image size is {len(have)}, expected {len(want)}"
+    if have == want:
+        return None
+    bad = [n for n in range(len(want) // 512) if have[n * 512 :][:512] != want[n * 512 :][:512]]
+    return f"image differs in {len(bad)} blocks, first LBA {bad[0]}"
 
 
 def zero2w_machine() -> str:
