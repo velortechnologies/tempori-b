@@ -253,6 +253,7 @@ test-usb-hotplug:
     STRICT_QEMU=1 python3 scripts/qemu-usb-hotplug.py hub
     STRICT_QEMU=1 python3 scripts/qemu-usb-hotplug.py empty
     STRICT_QEMU=1 python3 scripts/qemu-usb-hotplug.py slow
+    STRICT_QEMU=1 python3 scripts/qemu-usb-hotplug.py console
     STRICT_QEMU=1 python3 scripts/qemu-zero2w-usb-hotplug.py
 
 # Guest BOT on every QEMU topology: virt direct, virt behind usb-hub (ports 1 and 3), Zero DWC2 direct.

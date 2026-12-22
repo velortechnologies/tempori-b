@@ -20,6 +20,7 @@ Scenarios (all by default, or name them on the command line):
   hub     the same behind a hub, then the hub itself is pulled and another hub comes
   empty   the guest boots without storage, the first stick comes later
   slow    the peer check of the boot stick takes longer than the boot request may wait
+  console the shell withdraws a request that `usbinit` was about to take, then the stick is pulled
 
 In each of them one client also exits with a read in flight, and `usbd` must survive that.
 
@@ -37,7 +38,7 @@ from pathlib import Path
 
 from qemu_common import PROMPT, Probe, find_qemu, repo_root, stop_session
 from qemu_usb import DEFAULT_IMAGE_MIB, Qmp, image_problem, slots_in_use
-from qemu_usb_hotplug import LEFT, SMALL_MIB, Guest, block_count, present
+from qemu_usb_hotplug import BUSY_LIMIT_S, LEFT, SMALL_MIB, Guest, block_count, present
 
 NAME = "qemu-usb-hotplug"
 BUS = "xhci.0"
@@ -129,12 +130,39 @@ def slow(guest: Guest) -> None:
     check_listing(guest, b"usb1-1", SMALL_MIB + 1)
 
 
+def console(guest: Guest) -> None:
+    """`usbinit` serves USB events after the shell withdrew the request behind a console event."""
+    guest.probe.cursor = 0
+    guest.probe.until(LEFT)
+    # `usbinit` reaps that client. It stalls for 6 s on the next console event.
+    time.sleep(1)
+    start = time.monotonic()
+    if b"sda" in names(guest, b"/bird/dev"):
+        guest.probe.fail("`usbinit` answered, so the request was not withdrawn")
+    # The stall ends 1 s after the 5 s limit of the shell. No shell request may follow it.
+    time.sleep(max(0, start + 7 - time.monotonic()))
+    cursor = guest.probe.cursor
+    start = time.monotonic()
+    guest.qmp.unplug("usbmsd0")
+    guest.probe.until(b"usbinit: removed /bird/dev/sda")
+    took = time.monotonic() - start
+    if took > BUSY_LIMIT_S:
+        guest.probe.fail(f"`usbinit` took {took:.2f} s to see the pull")
+    guest.probe.cursor = cursor
+    guest.expect_removed()
+    check_listing(guest, None)
+    guest.plug("small", "2", SMALL_MIB)
+    guest.expect_present(SMALL_MIB)
+    check_listing(guest, b"usb1-2", SMALL_MIB)
+
+
 # Scenario, extra environment and the xHCI slots in use at the end.
 SCENARIOS = {
     "direct": (direct, {}, 0),
     "hub": (hub, {"USB_HUB": "1"}, 2),
     "empty": (empty, {"USB_NO_STORAGE": "1"}, 1),
     "slow": (slow, {"USB_NO_STORAGE": "1"}, 1),
+    "console": (console, {"TEMPORI_SLOW_CONSOLE": "1"}, 1),
 }
 
 

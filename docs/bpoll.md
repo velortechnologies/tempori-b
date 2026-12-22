@@ -3,7 +3,7 @@
 The scheduled EL0 API is in userspace/bpoll.rs. See the [Bird manual](https://atlas.velor.is/tempori-bird/bpoll.html).
 Selectors are descriptors, not watchable targets. A process has 16 generation-tagged FD slots and 16 registrations. Close explicitly; process exit also releases the table. The ready list is level-triggered, with round-robin continuation for short output slices. Do not mix a closed adapter with a reused UDP binding.
 
-An interrupt descriptor needs the lease of the device behind the line: 1 VirtIO, 2 UART, 6 USB. It stays readable until the driver acknowledges the source. `Fd::console()` is readable while the shell bridge has a request. Only the process that serves the console can create it.
+An interrupt descriptor needs the lease of the device behind the line: 1 VirtIO, 2 UART, 6 USB. It stays readable until the driver acknowledges the source. `Fd::console()` is readable while the shell bridge has a request. Only the process that serves the console can create it. The shell can withdraw a request after the event, so call `bootctl::next_until(0)` in a bpoll loop.
 
 Run from the checkout:
 

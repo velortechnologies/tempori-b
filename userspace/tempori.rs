@@ -433,8 +433,16 @@ pub mod bootctl {
     pub fn request(cmd: u64) -> i64 {
         super::call_boot(boot::Selector::CONSOLE_REQUEST, cmd, 0, 0, 0, 0)
     }
+    /// Waits for a shell request or a child exit (high bit set, then the pid).
     pub fn next() -> Result<u64, u64> {
-        invoke(Selector::CONSOLE_NEXT, 0, 0, 0)
+        next_until(u64::MAX)
+    }
+    /// The same with a deadline: error 6 when it expires. 0 does not wait.
+    ///
+    /// The shell can withdraw its request at any time. A bpoll loop must use 0, because the
+    /// request can be gone after the event of [`Fd::console`](super::bpoll::Fd::console).
+    pub fn next_until(deadline: u64) -> Result<u64, u64> {
+        invoke(Selector::CONSOLE_NEXT, deadline, 0, 0)
     }
     pub fn reply(value: u64) -> Result<u64, u64> {
         invoke(Selector::CONSOLE_REPLY, value, 0, 0)

@@ -162,7 +162,7 @@ This is a follow-up.
 
 ```sh
 just test-usb-guest      # virt direct, hub port 1 and 3, Zero, then test-usb-vfs and test-usb-hotplug
-just test-usb-hotplug    # pull, swap and pull during a transfer: root port, hub, empty start, slow start, Zero
+just test-usb-hotplug    # pull, swap and pull during a transfer: root port, hub, empty start, slow start, withdrawn shell request, Zero
 just test-usb-vfs        # /bird/dev/sda, blkread, sysfs, writes, no-storage break-check
 just test-usb-bot        # one virt BOT run
 just test-zero2w-usb-bot # Zero DWC2 BOT with registry and peer

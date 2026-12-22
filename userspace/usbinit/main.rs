@@ -16,6 +16,7 @@
 //!
 //! The `usb_hold` build option also starts `blkread` as a long-running client. The hotplug test
 //! uses it to hold a session across an unplug. A third `blkread` exits with a read in flight.
+//! With `slow_console` the first console event after that exit is served after 6 s.
 #![no_std]
 #![no_main]
 
@@ -147,6 +148,9 @@ struct Supervisor {
     booted: bool,
     /// Deadline of a boot request that waits for its reply.
     start: Option<u64>,
+    /// The next console event waits longer than the boot shell.
+    #[cfg(slow_console)]
+    stall: bool,
 }
 
 impl Supervisor {
@@ -164,6 +168,8 @@ impl Supervisor {
             sda: None,
             generation: 0,
             checked: 0,
+            #[cfg(slow_console)]
+            stall: false,
             clients: [None; MAX_CLIENTS],
             booted: false,
             start: None,
@@ -326,7 +332,13 @@ impl Supervisor {
     }
 
     fn on_console(&mut self) {
-        let Ok(cmd) = bootctl::next() else {
+        // The boot shell gives up after 5 s and withdraws the request behind this event.
+        #[cfg(slow_console)]
+        if core::mem::take(&mut self.stall) {
+            sleep_until(now() + 6_000_000_000);
+        }
+        // The shell can withdraw the request after the event. Then there is nothing to serve.
+        let Ok(cmd) = bootctl::next_until(0) else {
             return;
         };
         if cmd >> 63 != 0 {
@@ -389,7 +401,12 @@ impl Supervisor {
             #[cfg(usb_hold)]
             Role::Hold => write(b"usbinit: hold client stopped\n"),
             #[cfg(usb_hold)]
-            Role::Leave => {}
+            Role::Leave => {
+                #[cfg(slow_console)]
+                {
+                    self.stall = true;
+                }
+            }
         }
     }
 

@@ -16,6 +16,7 @@ pub(super) fn ready() -> bool {
 pub(super) fn serves(i: usize) -> bool {
     i == 0 && ENABLE.load(Acquire) != 0
 }
+/// Serves `CONSOLE_REPLY` with the reply in `value`, and `CONSOLE_NEXT` with its deadline there.
 pub(super) fn service(i: usize, op: u64, value: u64) -> Result<u64, u64> {
     if !serves(i) {
         return Err(8);
@@ -24,7 +25,7 @@ pub(super) fn service(i: usize, op: u64, value: u64) -> Result<u64, u64> {
         return if BRIDGE.answer(value) { Ok(0) } else { Err(3) };
     }
     loop {
-        wait(i, Block::Console, NONE)?;
+        wait(i, Block::Console, value)?;
         if let Some(request) = BRIDGE.claim() {
             return Ok(request);
         }
