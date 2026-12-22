@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import re
+import socket
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from qemu_common import repo_root
@@ -45,12 +51,14 @@ def scratch_pattern() -> bytes:
     return bytes((i // 512 * 31 + i % 251) & 0xFF for i in range(SCRATCH_BLOCKS * 512))
 
 
-def image_problem(image: Path, *, written: bool) -> str | None:
+def image_problem(
+    image: Path, *, written: bool, size_mib: int = DEFAULT_IMAGE_MIB
+) -> str | None:
     """Compare the whole image after a guest run. ``None`` when every byte is as expected.
 
     ``written`` expects the scratch pattern and otherwise an untouched smoke image.
     """
-    want = bytearray(DEFAULT_IMAGE_MIB << 20)
+    want = bytearray(size_mib << 20)
     want[0:512] = SECTOR0_MARK.ljust(512, b"\0")
     want[512:1024] = SECTOR1_MARK.ljust(512, b"\0")
     if written:
@@ -63,6 +71,113 @@ def image_problem(image: Path, *, written: bool) -> str | None:
         return None
     bad = [n for n in range(len(want) // 512) if have[n * 512 :][:512] != want[n * 512 :][:512]]
     return f"image differs in {len(bad)} blocks, first LBA {bad[0]}"
+
+
+class QmpError(RuntimeError):
+    """QEMU refused a command."""
+
+
+class Qmp:
+    """QMP client that plugs and unplugs ``usb-storage`` while the guest runs."""
+
+    def __init__(self, path: Path, timeout: float = 20) -> None:
+        self.events: list[str] = []
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(timeout)
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                self.sock.connect(str(path))
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                if time.monotonic() >= end:
+                    raise
+                time.sleep(0.05)
+        self.lines = self.sock.makefile("r", encoding="utf-8")
+        self._next()  # greeting
+        self.execute("qmp_capabilities")
+
+    def _next(self) -> dict:
+        line = self.lines.readline()
+        if not line:
+            raise QmpError("QEMU closed the QMP socket")
+        return json.loads(line)
+
+    def execute(self, command: str, **arguments) -> object:
+        """Runs one command and returns its result. Events that come first are kept."""
+        request = {"execute": command, "arguments": arguments}
+        self.sock.sendall(json.dumps(request).encode() + b"\n")
+        while True:
+            reply = self._next()
+            if "event" in reply:
+                self._note(reply)
+            elif "error" in reply:
+                raise QmpError(f"{command}: {reply['error']['desc']}")
+            else:
+                return reply["return"]
+
+    @contextmanager
+    def frozen(self) -> Iterator[Qmp]:
+        """Stops the guest for the block, so it sees all changes of the block at once."""
+        self.execute("stop")
+        yield self
+        self.execute("cont")
+
+    def _note(self, event: dict) -> None:
+        if event["event"] == "DEVICE_DELETED":
+            self.events.append(event["data"].get("device", ""))
+
+    def plug(
+        self, name: str, image: Path, *, bus: str, port: str, bps: int | None = None
+    ) -> None:
+        """Attaches ``image`` as the stick ``name``.
+
+        ``bps`` limits the medium in bytes per second, 0 means no limit yet. Only a stick with
+        ``bps`` can use :meth:`throttle`.
+        """
+        self.execute(
+            "blockdev-add",
+            **{
+                "node-name": f"{name}-raw",
+                "driver": "raw",
+                "file": {"driver": "file", "filename": str(image)},
+            },
+        )
+        node = f"{name}-raw"
+        if bps is not None:
+            limits = {"bps-total": bps}
+            self.execute("object-add", **{"qom-type": "throttle-group", "id": f"{name}-tg", "limits": limits})
+            node = f"{name}-slow"
+            self.execute(
+                "blockdev-add",
+                **{"node-name": node, "driver": "throttle", "throttle-group": f"{name}-tg", "file": f"{name}-raw"},
+            )
+        self.execute("device_add", driver="usb-storage", id=name, drive=node, bus=bus, port=port)
+
+    def throttle(self, name: str, bps: int) -> None:
+        """Changes the speed limit of the stick ``name``."""
+        limits = {"bps-total": bps}
+        self.execute("qom-set", path=f"/objects/{name}-tg", property="limits", value=limits)
+
+    def unplug(self, name: str) -> None:
+        """Pulls the device ``name`` and waits until QEMU deleted it."""
+        self.execute("device_del", id=name)
+        while name not in self.events:
+            reply = self._next()
+            if "event" in reply:
+                self._note(reply)
+        self.events.remove(name)
+
+
+def slots_in_use(trace: str) -> int:
+    """Device slots that are still enabled at the end of a ``usb_xhci_slot_*`` trace."""
+    used: set[str] = set()
+    for action, slot in re.findall(r"usb_xhci_slot_(enable|disable) slotid (\d+)", trace):
+        if action == "enable":
+            used.add(slot)
+        else:
+            used.discard(slot)
+    return len(used)
 
 
 def zero2w_machine() -> str:

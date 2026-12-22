@@ -16,6 +16,7 @@ from qemu_zero2w import (  # noqa: E402
     build_dtb,
     dma_break_verdict,
     find_forbidden,
+    next_out_toggle,
     toggle_problem,
     zero2w_qemu_argv,
 )
@@ -96,9 +97,14 @@ class ForbiddenTest(unittest.TestCase):
         self.assertTrue(FORBIDDEN)
 
 
-def transfer(pid: int, packets: int, *, left: int = 0, ep: int = 1, bulk: bool = True) -> str:
-    """Trace of one channel transfer. ``left`` is the packet count that the core did not use."""
-    char = 0x80008000 | ep << 11 | (2 if bulk else 0) << 18 | 512
+def transfer(
+    pid: int, packets: int, *, left: int = 0, ep: int = 1, way: int = 1, bulk: bool = True
+) -> str:
+    """Trace of one channel transfer. ``left`` is the packet count that the core did not use.
+
+    ``way`` is 1 for IN and 0 for OUT.
+    """
+    char = 0x80000000 | way << 15 | ep << 11 | (2 if bulk else 0) << 18 | 512
     size = packets << 19 | (2 if pid else 0) << 29
     line = "usb_dwc2_hreg1_write  0x0{at:03x} {name:<8}1 val 0x{val:08x} old 0x{old:08x} result 0x0\n"
     return (
@@ -132,6 +138,25 @@ class ToggleTest(unittest.TestCase):
 
     def test_control_transfers_are_ignored(self):
         self.assertIsNone(toggle_problem(transfer(1, 1, bulk=False) + transfer(0, 2)))
+
+    def test_port_reset_restarts_the_toggles(self):
+        reset = "usb_dwc2_hreg0_write  0x0440 HPRT0     val 0x00001101 old 0x00001001 result 0x00001101\n"
+        change = "usb_dwc2_hreg0_write  0x0440 HPRT0     val 0x0000100b old 0x0000100f result 0x00001005\n"
+        start = transfer(0, 2) + transfer(0, 1)
+
+        self.assertIsNone(toggle_problem(start + reset + transfer(0, 1)))
+        self.assertIn("sent DATA0, expected DATA1", toggle_problem(start + change + transfer(0, 1)))
+
+    def test_next_out_toggle_follows_the_finished_transfers(self):
+        out, status = transfer(0, 1, ep=2, way=0), transfer(0, 1, ep=1)
+
+        self.assertEqual(next_out_toggle(out + status), 1)
+        self.assertEqual(next_out_toggle(out + status + transfer(1, 1, ep=2, way=0) + status), 0)
+
+    def test_next_out_toggle_is_unknown_during_an_out_transfer(self):
+        running = transfer(0, 1, ep=2, way=0).splitlines(keepends=True)[:-1]
+
+        self.assertIsNone(next_out_toggle("".join(running)))
 
     def test_trace_without_an_even_transfer_proves_nothing(self):
         self.assertIn("no bulk transfer", toggle_problem(transfer(0, 1) + transfer(1, 1)))

@@ -26,68 +26,13 @@ STRICT_QEMU=1.
 from __future__ import annotations
 
 import os
-import select
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
-from qemu_common import find_qemu, repo_root, stop_session
+from qemu_common import PROMPT, Probe, find_qemu, repo_root, stop_session
 from qemu_usb import image_problem
-
-PROMPT = b"bsh> "
-
-
-class Probe:
-    """A QEMU child with a growing serial buffer and a read cursor."""
-
-    def __init__(self, proc: subprocess.Popen, timeout: float) -> None:
-        self.proc = proc
-        self.timeout = timeout
-        self.data = bytearray()
-        self.cursor = 0
-
-    def until(self, marker: bytes) -> bytes:
-        """Returns the bytes after the cursor up to ``marker`` and moves the cursor past it."""
-        end = time.monotonic() + self.timeout
-        fd = self.proc.stdout.fileno()
-        while True:
-            at = self.data.find(marker, self.cursor)
-            if at >= 0:
-                chunk = bytes(self.data[self.cursor : at])
-                self.cursor = at + len(marker)
-                return chunk
-            left = end - time.monotonic()
-            if left <= 0 or not select.select([fd], [], [], left)[0]:
-                raise SystemExit(
-                    f"qemu-usb-vfs: timeout waiting for {marker!r}\n--- serial tail ---\n"
-                    + bytes(self.data[-4000:]).decode("utf-8", errors="replace")
-                )
-            chunk = os.read(fd, 4096)
-            if not chunk:
-                raise SystemExit(
-                    f"qemu-usb-vfs: QEMU ended before {marker!r}\n--- serial tail ---\n"
-                    + bytes(self.data[-4000:]).decode("utf-8", errors="replace")
-                )
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.flush()
-            self.data.extend(chunk)
-
-    def run(self, line: bytes) -> bytes:
-        """Sends a shell line and returns the output up to the next prompt."""
-        self.proc.stdin.write(line + b"\n")
-        self.proc.stdin.flush()
-        return self.until(PROMPT)
-
-
-def fail(why: str, probe: Probe) -> None:
-    raise SystemExit(
-        "qemu-usb-vfs: FAILED: "
-        + why
-        + "\n--- serial tail ---\n"
-        + bytes(probe.data[-4000:]).decode("utf-8", errors="replace")
-    )
 
 
 def check_boot(probe: Probe) -> bytes:
@@ -96,7 +41,7 @@ def check_boot(probe: Probe) -> bytes:
     if b"service startup failed" in probe.data:
         peer = [n for n in bytes(probe.data).splitlines() if n.startswith(b"blkread:")]
         last = peer[-1].decode(errors="replace") if peer else "none"
-        fail(f"USB services did not start (recovery shell); last peer line: {last}", probe)
+        probe.fail(f"USB services did not start (recovery shell); last peer line: {last}")
     return boot
 
 
@@ -111,27 +56,27 @@ def check_storage(probe: Probe, *, writable: bool) -> None:
         b"usbinit: registry online",
     ):
         if needle not in boot and needle not in probe.data:
-            fail(f"missing {needle.decode()}", probe)
+            probe.fail(f"missing {needle.decode()}")
     listing = probe.run(b"ls /bird/dev")
     if b"sda" not in listing:
-        fail("`ls /bird/dev` has no sda", probe)
+        probe.fail("`ls /bird/dev` has no sda")
     controller = probe.run(b"cat /bird/sys/usb/controllers/0")
     if b"xhci" not in controller:
-        fail("`cat /bird/sys/usb/controllers/0` is not xhci", probe)
+        probe.fail("`cat /bird/sys/usb/controllers/0` is not xhci")
     devices = probe.run(b"ls /bird/sys/usb/devices")
     if b"usb1-" not in devices:
-        fail("`ls /bird/sys/usb/devices` has no usb1- device", probe)
+        probe.fail("`ls /bird/sys/usb/devices` has no usb1- device")
 
 
 def check_no_storage(probe: Probe) -> None:
     check_boot(probe)
     if b"usbinit: no /bird/dev/sda" not in probe.data:
-        fail("missing `usbinit: no /bird/dev/sda`", probe)
+        probe.fail("missing `usbinit: no /bird/dev/sda`")
     listing = probe.run(b"ls /bird/dev")
     if b"sda" in listing:
-        fail("`ls /bird/dev` lists sda without storage", probe)
+        probe.fail("`ls /bird/dev` lists sda without storage")
     if b"blkread:" in probe.data:
-        fail("blkread ran without storage", probe)
+        probe.fail("blkread ran without storage")
 
 
 def main() -> int:
@@ -168,7 +113,7 @@ def main() -> int:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        probe = Probe(proc, timeout)
+        probe = Probe("qemu-usb-vfs", proc, timeout)
         try:
             if broken:
                 check_no_storage(probe)
@@ -178,7 +123,7 @@ def main() -> int:
             stop_session(proc, quit_serial=True)
         problem = image_problem(image, written=writable)
         if problem:
-            fail(problem, probe)
+            probe.fail(problem)
     print(f"qemu-usb-vfs: PASS ({mode})", flush=True)
     return 0
 

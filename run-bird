@@ -53,6 +53,7 @@ for app in $apps; do
     if [ "$app" = cyw43455 ] && [ -n "${BIRD_WIFI_ASSETS:-}" ]; then extra="--cfg wifi_fw"; fi
     case "$app" in barefault) extra="--cfg bare_fault";; esac
     case "$app" in usbinit|usbd|blkread) extra="-D warnings -Ldependency=$tmp --extern tempori_usb=$tmp/libtempori_usb.rlib";; esac
+    if [ "$app" = usbinit ] && [ "${TEMPORI_USB_HOLD:-0}" = 1 ]; then extra="$extra --cfg usb_hold"; fi
     case "$app" in ethercatd) extra="-C link-arg=-Tuserspace/ethercatd/stack.ld -Ldependency=$tmp --extern tempori_tgz=$tmp/libtempori_tgz.rlib";; encoder|motor-demo|motor-mode) extra="-Ldependency=$tmp --extern tempori_tgz=$tmp/libtempori_tgz.rlib";; esac
     src=$app
     case " $* " in *" user=unified "*) case "$app" in init) src=unified; if [ "${TEMPORI_FD_TEST:-0}" = 1 ]; then extra="--cfg fd_test"; fi;; procd) src=manager; if [ "${TEMPORI_ENABLE_BEACON:-0}" = 1 ]; then extra="--cfg enable_beacon"; fi;; beacon) if [ "${TEMPORI_TEST_BEACON_FAULT:-0}" = 1 ]; then extra="--cfg fault_once"; fi;; esac;; esac

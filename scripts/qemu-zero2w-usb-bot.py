@@ -18,15 +18,14 @@ Env: ``QEMU_AARCH64``, ``ZERO2W_USB_BOT_TIMEOUT`` (default 90).
 from __future__ import annotations
 
 import os
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
-from el0_build import build_userspace, build_zero_init
 from qemu_common import find_qemu, repo_root, require_irq_wakes
 from qemu_zero2w import (
     build_dtb,
+    build_kernel_img,
+    build_usb_initrd,
     check_serial,
     run_serial,
     toggle_problem,
@@ -34,8 +33,6 @@ from qemu_zero2w import (
     zero2w_qemu_argv,
 )
 from qemu_usb import ensure_smoke_image, image_problem, zero2w_usb_device_args
-import io
-import tarfile
 
 NEEDLES = (
     b"Board: rpi-zero2w",
@@ -56,34 +53,6 @@ NEEDLES = (
 )
 
 
-def build_kernel_img(root: Path) -> Path:
-    release = os.environ.get("RTOS_KERNEL_RELEASE") == "1"
-    cmd = [
-        "cargo",
-        "build",
-        "-p",
-        "kernel",
-        "--target",
-        "aarch64-unknown-none-softfloat",
-        "--features",
-        "smp",
-    ]
-    if release:
-        cmd.append("--release")
-    env = dict(os.environ, RTOS_BOARD="rpi-zero2w")
-    subprocess.run(cmd, cwd=root, check=True, env=env)
-    subprocess.run(
-        [sys.executable, str(root / "scripts/qemu-zero2w-boot.py"), "build"],
-        cwd=root,
-        check=True,
-        env=dict(env, NO_BUILD="1"),
-    )
-    img = root / "target" / "zero2w-kernel.img"
-    if not img.is_file():
-        raise SystemExit(f"qemu-zero2w-usb-bot: missing {img}")
-    return img
-
-
 def main() -> int:
     root = repo_root()
     qemu = find_qemu()
@@ -94,33 +63,7 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="zero-usb-bot-") as tmp:
         tdir = Path(tmp)
-        build_userspace(
-            root,
-            tdir,
-            ["usbinit", "usbd", "blkread"],
-            warnings_as_errors={"usbinit", "usbd", "blkread"},
-        )
-        build_zero_init(root, tdir)
-        bio = io.BytesIO()
-        with tarfile.open(fileobj=bio, mode="w:", format=tarfile.USTAR_FORMAT) as tf:
-            for name in ("bin/", "sbin/"):
-                folder = tarfile.TarInfo(name)
-                folder.type = tarfile.DIRTYPE
-                folder.mode = 0o755
-                tf.addfile(folder)
-            for name, path in (
-                ("sbin/init", tdir / "init"),
-                ("sbin/usbinit", tdir / "usbinit"),
-                ("sbin/usbd", tdir / "usbd"),
-                ("sbin/blkread", tdir / "blkread"),
-            ):
-                data = path.read_bytes()
-                item = tarfile.TarInfo(name)
-                item.mode = 0o755
-                item.size = len(data)
-                tf.addfile(item, io.BytesIO(data))
-        initrd = tdir / "initrd.tar"
-        initrd.write_bytes(bio.getvalue())
+        initrd = build_usb_initrd(root, tdir)
         dtb = build_dtb(tdir / "zero2w.dtb")
 
         timeout = float(os.environ.get("ZERO2W_USB_BOT_TIMEOUT", "90"))
