@@ -358,6 +358,9 @@ pub mod dynamic {
         Gpio = 3,
         I2c = 4,
         Genet = 5,
+        /// Controller line of the `Usb0` lease. Readiness is level-triggered until
+        /// [`UsbHost::ack`](super::driver::UsbHost::ack).
+        Usb = 6,
     }
     pub fn wait_any(
         peers: [Option<Pid>; 2],

@@ -44,6 +44,11 @@ impl Fd {
     pub fn bare(cpu: u64) -> Result<Self> {
         invoke(Selector::FD_CREATE, 8, cpu, 0).map(Self)
     }
+    /// Descriptor of the boot shell bridge, for the PID 0 supervisor. `READABLE` means that
+    /// [`bootctl::next`](super::bootctl::next) does not wait: a shell request or a child exit.
+    pub fn console() -> Result<Self> {
+        invoke(Selector::FD_CREATE, 11, 0, 0).map(Self)
+    }
     pub(super) fn tcp(h: u64, id: u64) -> Result<Self> {
         invoke(Selector::FD_CREATE, 10, h, id).map(Self)
     }

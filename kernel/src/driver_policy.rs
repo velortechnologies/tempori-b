@@ -134,6 +134,18 @@ pub fn pci_bar64_size(lo_mask: u32, hi_mask: u32) -> u64 {
     (!m).wrapping_add(1)
 }
 
+/// Device whose owner may wait for interrupt `line` through `WAIT_ANY` or a bpoll descriptor.
+///
+/// The Pi 4 header lines 3 to 5 have their own owner table.
+pub fn line_device(line: u64) -> Option<u64> {
+    match line {
+        1 => Some(VIRTIO),
+        2 => Some(UART),
+        6 => Some(USB),
+        _ => None,
+    }
+}
+
 /// Accepts an IRQ ack only for the event the owner last received. `Err(3)` otherwise.
 pub fn usb_ack(pending: u64, event: u64) -> Result<(), u64> {
     if event == 0 || pending != event {
@@ -222,4 +234,14 @@ fn usb_catalogue() {
     );
     // qemu-xhci BAR0 is typically 16 KiB.
     assert_eq!(pci_bar64_size(0xffff_c004, 0xffff_ffff), 0x4000);
+}
+
+#[test]
+fn irq_lines_name_their_device() {
+    assert_eq!(line_device(1), Some(VIRTIO));
+    assert_eq!(line_device(2), Some(UART));
+    assert_eq!(line_device(6), Some(USB));
+    for line in [0, 3, 4, 5, 7, u64::MAX] {
+        assert_eq!(line_device(line), None, "line {line}");
+    }
 }

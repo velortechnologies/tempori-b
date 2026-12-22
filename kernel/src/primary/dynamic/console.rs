@@ -12,8 +12,12 @@ pub(super) fn ready() -> bool {
             .skip(1)
             .any(|(i, r)| r.state.load(Acquire) == DONE && leader(i))
 }
+/// Indicates whether task `i` answers the boot shell.
+pub(super) fn serves(i: usize) -> bool {
+    i == 0 && ENABLE.load(Acquire) != 0
+}
 pub(super) fn service(i: usize, op: u64, value: u64) -> Result<u64, u64> {
-    if i != 0 || ENABLE.load(Acquire) == 0 {
+    if !serves(i) {
         return Err(8);
     }
     if op == super::sysno::CONSOLE_REPLY {
