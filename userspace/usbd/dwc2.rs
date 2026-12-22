@@ -584,6 +584,9 @@ impl HostController for Dwc2 {
 }
 
 impl Dwc2 {
+    /// Largest bulk transfer: the pool bounce buffer.
+    pub(crate) const MAX_BULK: usize = pool::DATA_LEN;
+
     /// Sends `data` on the Bulk-Only OUT endpoint through the pool bounce buffer.
     pub(crate) fn bulk_out_raw(&mut self, data: &[u8]) -> Result<usize, XferError> {
         let msd = self.bulk_ready(data.len())?;

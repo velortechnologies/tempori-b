@@ -1,4 +1,4 @@
-//! USB Mass Storage Bulk-Only Transport (BOT) and minimal SCSI for READ(10).
+//! USB Mass Storage Bulk-Only Transport (BOT) and the SCSI commands of a disk.
 //! Markers match `scripts/qemu_usb.py` (`TEMPORI-USB-SECTOR0` / `SECTOR1`).
 
 /// Logical block size used by the QEMU smoke image.
@@ -28,6 +28,7 @@ pub enum ScsiOpcode {
     Inquiry = 0x12,
     ReadCapacity10 = 0x25,
     Read10 = 0x28,
+    Write10 = 0x2a,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,11 +84,21 @@ impl Cbw {
 
     /// Build a READ(10) CBW for `blocks` blocks of `block_len` bytes starting at `lba`.
     pub fn read10_blocks(tag: u32, lba: u32, blocks: u16, block_len: u32) -> Self {
+        Self::block_io(ScsiOpcode::Read10, tag, lba, blocks, block_len)
+    }
+
+    /// Build a WRITE(10) CBW for `blocks` blocks of `block_len` bytes starting at `lba`.
+    pub fn write10_blocks(tag: u32, lba: u32, blocks: u16, block_len: u32) -> Self {
+        Self::block_io(ScsiOpcode::Write10, tag, lba, blocks, block_len)
+    }
+
+    fn block_io(op: ScsiOpcode, tag: u32, lba: u32, blocks: u16, block_len: u32) -> Self {
         let mut cb = [0u8; 10];
-        cb[0] = READ10_OPCODE;
+        cb[0] = op as u8;
         cb[2..6].copy_from_slice(&lba.to_be_bytes());
         cb[7..9].copy_from_slice(&blocks.to_be_bytes());
-        Self::new(tag, u32::from(blocks) * block_len, true, &cb)
+        let dir_in = op != ScsiOpcode::Write10;
+        Self::new(tag, u32::from(blocks) * block_len, dir_in, &cb)
     }
 
     /// INQUIRY with an allocation length of `alloc_len` bytes.
@@ -244,6 +255,18 @@ mod test {
         assert_eq!(cbw.d_cbw_data_transfer_length, 8192);
         assert_eq!(&cbw.cbw_cb[2..6], &5u32.to_be_bytes());
         assert_eq!(&cbw.cbw_cb[7..9], &4u16.to_be_bytes());
+    }
+
+    #[test]
+    fn write10_blocks_cbw_layout() {
+        let b = Cbw::write10_blocks(9, 5, 4, 512).encode();
+
+        assert_eq!(&b[8..12], &2048u32.to_le_bytes());
+        assert_eq!(b[12], Cbw::FLAG_OUT);
+        assert_eq!(b[14], 10);
+        assert_eq!(b[15], 0x2a);
+        assert_eq!(&b[17..21], &5u32.to_be_bytes());
+        assert_eq!(&b[22..24], &4u16.to_be_bytes());
     }
 
     #[test]

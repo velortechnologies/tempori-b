@@ -21,6 +21,10 @@ impl<'a> XhciBulk<'a> {
 }
 
 impl BulkTransport for XhciBulk<'_> {
+    fn max_transfer(&self) -> usize {
+        Xhci::MAX_BULK
+    }
+
     fn bulk_out(&mut self, data: &[u8]) -> Result<usize, XferError> {
         self.hc.bulk_out_raw(data)
     }
@@ -55,6 +59,10 @@ impl<'a> Dwc2Bulk<'a> {
 }
 
 impl BulkTransport for Dwc2Bulk<'_> {
+    fn max_transfer(&self) -> usize {
+        Dwc2::MAX_BULK
+    }
+
     fn bulk_out(&mut self, data: &[u8]) -> Result<usize, XferError> {
         self.hc.bulk_out_raw(data)
     }
@@ -94,6 +102,9 @@ pub fn log_msc_error(e: Error) -> u64 {
         Error::Check(_) => b"check-condition",
         Error::NotReady => b"not-ready",
         Error::BadLength => b"bad-length",
+        Error::OutOfRange => b"out-of-range",
+        Error::Protected => b"protected",
+        Error::ShortTransfer => b"short-transfer",
     };
     write(name);
     write(b"\n");
