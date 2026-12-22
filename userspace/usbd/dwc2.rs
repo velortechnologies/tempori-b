@@ -16,8 +16,8 @@ use tempori::process::now;
 use tempori::write;
 use tempori_usb::descriptor::{self, MsdInterface};
 use tempori_usb::hc::{
-    Completion, DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE, DeviceAddress, Endpoint, HostController,
-    PortId, SetupPacket, TransferStatus,
+    Completion, DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE, DataToggle, DeviceAddress, Endpoint,
+    HostController, PortId, SetupPacket, TransferStatus,
 };
 use tempori_usb::irq::complete_after_irq;
 use tempori_usb::msc::{DataDir, XferError};
@@ -115,6 +115,12 @@ mod pool {
     pub const DATA_LEN: usize = PAGE_LEN - SECTOR_OFF;
 }
 
+/// What one channel transfer moved.
+struct Moved {
+    len: usize,
+    packets: u32,
+}
+
 /// DWC2 host controller with mapped MMIO + pool DMA buffers.
 pub struct Dwc2 {
     irq: UsbIrq,
@@ -123,9 +129,9 @@ pub struct Dwc2 {
     /// Address assigned to the MSC (0 until SET_ADDRESS).
     dev_addr: u8,
     ep0_mps: u16,
-    /// DATA0/DATA1 for bulk OUT / IN (HCTSIZ PID encoding).
-    bulk_out_pid: u32,
-    bulk_in_pid: u32,
+    /// Next data toggle of the bulk endpoints.
+    bulk_out_toggle: DataToggle,
+    bulk_in_toggle: DataToggle,
     configured: bool,
     /// Bulk-Only interface parsed from the configuration descriptor.
     msd: Option<MsdInterface>,
@@ -145,8 +151,8 @@ impl Dwc2 {
             pool_va,
             dev_addr: 0,
             ep0_mps: EP0_MPS_INITIAL,
-            bulk_out_pid: PID_DATA0,
-            bulk_in_pid: PID_DATA0,
+            bulk_out_toggle: DataToggle::Data0,
+            bulk_in_toggle: DataToggle::Data0,
             configured: false,
             msd: None,
         };
@@ -174,8 +180,8 @@ impl Dwc2 {
         hc.set_configuration(msd.config_value as u16)?;
         hc.msd = Some(msd);
         hc.configured = true;
-        hc.bulk_out_pid = PID_DATA0;
-        hc.bulk_in_pid = PID_DATA0;
+        hc.bulk_out_toggle = DataToggle::Data0;
+        hc.bulk_in_toggle = DataToggle::Data0;
         write(b"usbd: dwc2 configured\n");
 
         Ok(hc)
@@ -275,7 +281,7 @@ impl Dwc2 {
         pid: u32,
         buf_off: usize,
         len: usize,
-    ) -> Result<usize, u64> {
+    ) -> Result<Moved, u64> {
         if mps == 0 {
             return Err(3);
         }
@@ -317,7 +323,12 @@ impl Dwc2 {
         };
 
         if hcint & HCINT_XFRC != 0 {
-            return Ok(actual);
+            // The core counts HCTSIZ.PKTCNT down once per packet.
+            let left = hctsiz >> 19 & 0x3ff;
+            return Ok(Moved {
+                len: actual,
+                packets: pktcnt.saturating_sub(left),
+            });
         }
         if hcint & HCINT_STALL != 0 {
             write(b"usbd: dwc2 STALL ch=");
@@ -508,7 +519,7 @@ impl HostController for Dwc2 {
                     );
                 }
             }
-            actual = self.channel_xfer(
+            let moved = self.channel_xfer(
                 CH_CTRL,
                 ep0,
                 self.ep0_mps,
@@ -518,6 +529,7 @@ impl HostController for Dwc2 {
                 pool::DATA_OFF,
                 data_len,
             )?;
+            actual = moved.len;
             if dir_in {
                 unsafe {
                     core::ptr::copy_nonoverlapping(
@@ -587,20 +599,20 @@ impl Dwc2 {
             number: msd.bulk_out.number,
             dir_in: false,
         };
-        let actual = self
+        let moved = self
             .channel_xfer(
                 CH_BULK,
                 ep,
                 msd.bulk_out.max_packet,
                 HCCHAR_EPTYPE_BULK,
                 false,
-                self.bulk_out_pid,
+                pid(self.bulk_out_toggle),
                 pool::SECTOR_OFF,
                 data.len(),
             )
             .map_err(xfer_error)?;
-        self.bulk_out_pid = toggle_pid(self.bulk_out_pid);
-        Ok(actual)
+        self.bulk_out_toggle = self.bulk_out_toggle.after(moved.packets);
+        Ok(moved.len)
     }
 
     /// Reads from the Bulk-Only IN endpoint through the pool bounce buffer.
@@ -611,27 +623,27 @@ impl Dwc2 {
             number: msd.bulk_in.number,
             dir_in: true,
         };
-        let actual = self
+        let moved = self
             .channel_xfer(
                 CH_BULK,
                 ep,
                 msd.bulk_in.max_packet,
                 HCCHAR_EPTYPE_BULK,
                 true,
-                self.bulk_in_pid,
+                pid(self.bulk_in_toggle),
                 pool::SECTOR_OFF,
                 buf.len(),
             )
             .map_err(xfer_error)?;
-        self.bulk_in_pid = toggle_pid(self.bulk_in_pid);
+        self.bulk_in_toggle = self.bulk_in_toggle.after(moved.packets);
         unsafe {
             core::ptr::copy_nonoverlapping(
                 self.pool_va.add(pool::SECTOR_OFF),
                 buf.as_mut_ptr(),
-                actual,
+                moved.len,
             );
         }
-        Ok(actual)
+        Ok(moved.len)
     }
 
     /// `CLEAR_FEATURE(ENDPOINT_HALT)` and a DATA0 toggle reset for the endpoint of `dir`.
@@ -653,8 +665,8 @@ impl Dwc2 {
         self.control(DeviceAddress(self.dev_addr), &setup, &mut empty)
             .map_err(|_| XferError::Device)?;
         match dir {
-            DataDir::In => self.bulk_in_pid = PID_DATA0,
-            _ => self.bulk_out_pid = PID_DATA0,
+            DataDir::In => self.bulk_in_toggle = DataToggle::Data0,
+            _ => self.bulk_out_toggle = DataToggle::Data0,
         }
         Ok(())
     }
@@ -705,10 +717,10 @@ fn hc_base(ch: u8) -> u64 {
     0x500 + (ch as u64) * HC_STRIDE
 }
 
-fn toggle_pid(pid: u32) -> u32 {
-    if pid == PID_DATA0 {
-        PID_DATA1
-    } else {
-        PID_DATA0
+/// `HCTSIZ` PID encoding of a data toggle.
+fn pid(toggle: DataToggle) -> u32 {
+    match toggle {
+        DataToggle::Data0 => PID_DATA0,
+        DataToggle::Data1 => PID_DATA1,
     }
 }
