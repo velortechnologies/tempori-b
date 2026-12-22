@@ -67,6 +67,32 @@ pub trait BulkTransport {
     fn delay_ms(&mut self, ms: u32);
 }
 
+impl<T: BulkTransport> BulkTransport for &mut T {
+    fn max_transfer(&self) -> usize {
+        T::max_transfer(self)
+    }
+
+    fn bulk_out(&mut self, data: &[u8]) -> Result<usize, XferError> {
+        T::bulk_out(self, data)
+    }
+
+    fn bulk_in(&mut self, buf: &mut [u8]) -> Result<usize, XferError> {
+        T::bulk_in(self, buf)
+    }
+
+    fn clear_halt(&mut self, dir: DataDir) -> Result<(), XferError> {
+        T::clear_halt(self, dir)
+    }
+
+    fn reset_recovery(&mut self) -> Result<(), XferError> {
+        T::reset_recovery(self)
+    }
+
+    fn delay_ms(&mut self, ms: u32) {
+        T::delay_ms(self, ms);
+    }
+}
+
 /// Fixed-format sense data fields.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Sense {

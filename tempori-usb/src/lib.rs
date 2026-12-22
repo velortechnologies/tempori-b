@@ -7,6 +7,8 @@ pub mod hc;
 pub mod hub;
 pub mod irq;
 pub mod msc;
+pub mod port;
+pub mod session;
 pub mod vfs_names;
 pub mod xhci;
 
