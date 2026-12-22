@@ -10,11 +10,10 @@ block endpoint `/bird/dev/sda`.
 tempori-usb/            protocol logic, no MMIO, no SVC (host-tested)
   descriptor.rs           device and configuration walk, find_msd_bot, find_hub
   bot.rs                  CBW/CSW, SCSI commands, sector 0 marker
-  msc.rs                  BulkTransport trait, Disk (INQUIRY, TUR, READ CAPACITY, READ)
+  msc.rs                  BulkTransport trait, Disk (probe, read, write, flush)
   hub.rs                  hub descriptor, port status, route_string
-  hc.rs                   Host Controller API contract
+  hc.rs                   Host Controller API contract, DataToggle
   irq.rs                  complete_with, complete_after_irq
-  block.rs                request and reply words of the block endpoint
   vfs_names.rs            /bird/dev and /bird/sys path constants
   xhci.rs, xhci/          TRBs, ext_caps (Supported Protocol), EventRing, ProducerRing
 userspace/usbinit/      supervisor and registry (grants Usb0, answers vfsd)
@@ -25,6 +24,8 @@ userspace/usbd/         glue that touches registers
   enumerate.rs, log.rs    shared enumeration and log helpers
   irq.rs                  wait for the controller IRQ
   service.rs              block endpoint (REGISTER, sessions)
+userspace/block.rs      request and reply words of the block endpoint
+userspace/blockdev.rs   SDK client of a block endpoint
 userspace/blkread/      peer client, never holds Usb0
 ```
 
@@ -66,6 +67,7 @@ not mediate register access. See [`usb-leases.md`](usb-leases.md) for the trust 
 The core resets, the host port resets, and channels run control and bulk
 transfers in DMA mode. The device descriptor prefix is read at address 0 with
 max packet 8 before `SET_ADDRESS`. The configuration is parsed with the same helpers.
+The bulk data toggle advances once per packet. The packet count comes from `HCTSIZ.PKTCNT`.
 
 ## Bulk-Only and SCSI
 
@@ -75,8 +77,13 @@ implement that trait in `usbd/transport.rs`.
 - Bring-up: INQUIRY, a bounded TEST UNIT READY loop driven by the sense key,
   READ CAPACITY(10).
 - Command rule (BOT 1.0 section 6.7): a data stall clears the halt and still reads the CSW.
-  A CSW stall retries once. A bad signature, tag or residue, or a phase error,
-  starts reset recovery.
+  A CSW stall retries once. Every failed command ends in reset recovery. Otherwise the
+  device could store the next CBW as data of the broken write.
+- `read` and `write` check the range first. They split at `BulkTransport::max_transfer`.
+  Both backends report 3072 bytes, so an 8-block request takes two commands.
+- A command that passes with a residue or a short data stage gives `ShortTransfer`.
+- Sense key DATA PROTECT gives `Protected`.
+- `flush` sends SYNCHRONIZE CACHE(10). A device that rejects the command has no cache.
 - QEMU reports UNIT ATTENTION after attach. One `usbd: msc sense retry` line
   comes before `usbd: msc ready blocks=16384 block=512`.
 
@@ -111,6 +118,7 @@ This is a follow-up.
   the guest never runs it.
 - Evaluate Context is unit-tested at TRB level only. QEMU devices report EP0
   sizes equal to the speed default, so the mismatch path does not run.
+- QEMU does not check the DWC2 data toggle. Only a host unit test covers the rule.
 - A TD may have at most 3 TRBs. None crosses the link TRB. A longer TD needs a
   chain bit on the link TRB.
 - A skipped device (no Bulk-Only interface) keeps its slot. There is no Disable Slot.
@@ -124,7 +132,7 @@ This is a follow-up.
 
 ```sh
 just test-usb-guest      # virt direct, hub port 1 and 3, Zero, then test-usb-vfs
-just test-usb-vfs        # /bird/dev/sda, blkread, sysfs, no-storage break-check
+just test-usb-vfs        # /bird/dev/sda, blkread, sysfs, writes, no-storage break-check
 just test-usb-bot        # one virt BOT run
 just test-zero2w-usb-bot # Zero DWC2 BOT with registry and peer
 cargo test -p tempori-usb

@@ -43,21 +43,69 @@ An endpoint does not grant controller access. The client talks to `usbd` only.
 ### Block requests
 
 After `OPEN` the client creates one shared page and sends the handle to `usbd`.
-It then sends one request word per read. `usbd` answers with one reply word.
+It then sends one request word at a time. `usbd` answers each with one reply word.
 
-| Word | Layout |
+| Word | Bits 63:56 | Bits 47:40 | Bits 31:0 |
+|---|---|---|---|
+| Request `Read` | op 1 | block count | LBA |
+| Request `Write` | op 2 | block count | LBA |
+| Request `Flush` | op 3 | 0 | 0 |
+| Request `Capacity` | op 4 | 0 | 0 |
+| Reply | status | 0 | byte count |
+
+- `Read` and `Write` move 1 to 8 blocks of 512 bytes through the page.
+- `Flush` moves the write cache of the device to the medium.
+- `Capacity` stores the block count as a little-endian `u64` in the page.
+
+| Status | Meaning |
 |---|---|
-| Request `Read` | op 1 in bits 63:56, block count in bits 47:40, LBA in bits 31:0 |
-| Reply | status in bits 63:56, byte count in bits 31:0 |
+| `Ok` (0) | The byte count shows what the request moved |
+| `Io` (1) | The device or the bus failed |
+| `Range` (2) | The range ends after the last block. The device got no command |
+| `BadRequest` (3) | The word is not a valid request |
+| `Gone` (4) | Reserved for a disconnected device |
+| `Protected` (5) | The medium is write protected |
 
-A request holds 1 to 8 blocks (one 4 KiB page). Status codes: `Ok`, `Io`,
-`Range`, `BadRequest`, `Gone`. The code is in `tempori-usb/src/block.rs`.
+After a failed `Write` some blocks can hold the new data.
 
-`usbd` reads into its own DMA pool. It copies the data into the shared page.
-The page is not DMA memory, so shared memory grants no DMA access.
+The words are in `userspace/block.rs` (`tempori::block`). They name no USB type.
+`usbd` copies between the page and its own DMA pool. The page is not DMA memory,
+so shared memory grants no DMA access.
 
-`blkread` reads LBA 0 and compares the bytes with `TEMPORI-USB-SECTOR0` itself.
-It prints `blkread: /bird/dev/sda lba0 OK` only after the compare.
+### Client
+
+`tempori::blockdev::BlockDevice` is the client. The blocking calls split a large
+buffer into requests:
+
+```rust
+let mut dev = BlockDevice::open(SDA_ID, deadline)?;
+dev.read(lba, &mut buf, deadline)?;
+dev.write(lba, &buf, deadline)?;
+dev.flush(deadline)?;
+```
+
+A task that also waits for other events uses [`bpoll`](bpoll.md):
+
+1. Start a request with `start_read`, `start_write` or `start_flush`.
+2. Register `dev.fd()` for `READABLE`.
+3. After the event call `finish`. It returns without a wait.
+
+`HANGUP` on the descriptor means that `usbd` ended. One request is in flight at a
+time. Only the thread that opened the device can use it.
+
+### Peer check
+
+`blkread` uses this client and prints a line only after each compare:
+
+| Line | Check |
+|---|---|
+| `blkread: /bird/dev/sda lba0 OK` | The markers at LBA 0 and 1 match |
+| `blkread: page read via bpoll OK` | An 8-block read completed through bpoll |
+| `blkread: range OK` | The last block reads. A read past it gives `Range` |
+| `blkread: write OK` | 11 blocks at LBA 64 read back as written |
+| `blkread: write protected OK` | `Protected`, and the blocks are unchanged |
+
+The script compares the whole disk image after QEMU ends.
 
 ## sysfs: USB tree
 
@@ -87,7 +135,8 @@ vfsd asks `usbinit` for the values through the bootctl bridge:
 
 ## Limits
 
-- `usbd` serves one client session at a time. Requests are read-only.
+- `usbd` serves one client at a time. The next client waits until the first one exits.
+- LBA is 32-bit (READ(10) and WRITE(10)): 2 TiB with 512-byte blocks.
 - The tree shows the storage device only. Hub nodes and port status text are not published.
 - Zero has no shell in its initrd. `just test-zero2w-usb-bot` checks its
   registry and peer. `just test-usb-vfs` runs the shell checks on `virt` only.

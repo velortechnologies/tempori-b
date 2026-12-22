@@ -55,7 +55,7 @@ USB_XHCI=1 ./run-bird smp=2 user=usb   # usbinit grants Usb0; usbd registers /bi
 just test-usb-xhci-ops            # greps usbd: xhci caps + usbd: xhci run
 just test-usb-bot                 # requires blkread: /bird/dev/sda lba0 OK
 just test-usb-bot-hub             # USB_HUB=1; same behind usb-hub
-just test-usb-vfs                 # shell: ls /bird/dev, sysfs values, no-storage break-check
+just test-usb-vfs                 # shell: ls /bird/dev, sysfs values, writes, no-storage break-check
 just test-usb-guest               # virt direct, hub port 1 and 3, Zero, then test-usb-vfs
 # or: USB_XHCI=1 python3 scripts/qemu-boot.py smp=2 user=usb
 # or: ./run-bird --usb-xhci
