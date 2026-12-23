@@ -71,6 +71,24 @@ pub enum TransferStatus {
     Error,
 }
 
+/// Data packet id that a bulk endpoint expects next. The device toggles it on every packet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DataToggle {
+    Data0,
+    Data1,
+}
+
+impl DataToggle {
+    /// Toggle after `packets` more packets.
+    pub fn after(self, packets: u32) -> Self {
+        match (self, packets % 2) {
+            (toggle, 0) => toggle,
+            (Self::Data0, _) => Self::Data1,
+            (Self::Data1, _) => Self::Data0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Completion {
     pub status: TransferStatus,
@@ -101,4 +119,21 @@ pub trait HostController {
 
     /// Bulk OUT on a non-zero endpoint.
     fn bulk_out(&mut self, ep: Endpoint, buf: &[u8]) -> Result<Completion, u64>;
+}
+
+#[cfg(test)]
+mod test {
+    use super::DataToggle;
+
+    #[test]
+    fn toggle_flips_once_per_packet() {
+        let after = |packets| DataToggle::Data0.after(packets);
+
+        assert_eq!(after(0), DataToggle::Data0);
+        assert_eq!(after(1), DataToggle::Data1);
+        assert_eq!(after(2), DataToggle::Data0);
+        assert_eq!(after(6), DataToggle::Data0);
+        assert_eq!(DataToggle::Data1.after(1), DataToggle::Data0);
+        assert_eq!(DataToggle::Data1.after(2), DataToggle::Data1);
+    }
 }

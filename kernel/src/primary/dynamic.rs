@@ -413,7 +413,14 @@ fn events(i: usize, spec: [u64; 4]) -> u64 {
         mask |= 4
     }
     #[cfg(board = "qemu_virt")]
-    if (irq == 1 && virtio::pending()) || (irq == 2 && driver::ready()) {
+    if (irq == 1 && virtio::pending())
+        || (irq == 2 && driver::ready())
+        || (irq == 6 && usb::pending())
+    {
+        mask |= 8
+    }
+    #[cfg(board = "rpi_zero2w")]
+    if irq == 6 && usb::pending() {
         mask |= 8
     }
     #[cfg(board = "rpi4")]
@@ -424,12 +431,11 @@ fn events(i: usize, spec: [u64; 4]) -> u64 {
 }
 fn wait_any(i: usize, spec: [u64; 4], deadline: u64) -> Result<u64, u64> {
     let [a, b, signals, irq] = spec;
-    #[cfg(board = "rpi4")]
-    if irq != 0 && !header::lines::allowed(i, irq) {
-        return Err(8);
+    if a == b && (a != NONE || signals == 0 && irq == 0) {
+        return Err(3);
     }
-    if (a == b && (a != NONE || signals == 0 && irq == 0)) || (cfg!(board = "qemu_virt") && irq > 2)
-    {
+    #[cfg(not(board = "rpi4"))]
+    if irq != 0 && kernel::driver_policy::line_device(irq).is_none() {
         return Err(3);
     }
     {
@@ -439,16 +445,8 @@ fn wait_any(i: usize, spec: [u64; 4], deadline: u64) -> Result<u64, u64> {
                 channel(i, p)?;
             }
         }
-        #[cfg(board = "qemu_virt")]
-        if irq != 0 {
-            let expected = if irq == 1 {
-                kernel::driver_policy::VIRTIO
-            } else {
-                kernel::driver_policy::UART
-            };
-            if !leader(i) || driver::device(DIR[i].pid.load(Acquire)) != Some(expected) {
-                return Err(8);
-            }
+        if irq != 0 && !bpoll::irq_ok(i, irq) {
+            return Err(8);
         }
     }
     loop {

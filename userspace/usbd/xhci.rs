@@ -1,19 +1,19 @@
-//! qemu-xhci / VL805 operational bring-up + BOT READ(10) via [`UsbHost`].
+//! xHCI backend of `usbd` (qemu-xhci, VL805 register model) over the `Usb0` lease.
 //!
-//! Path: Halt/Reset → rings → Run → Supported Protocol port ranges → port scan → root-port
-//! reset/PED → Enable Slot → Address Device. If the root device is a Hub, power and walk every
-//! hub port, then Address each connected device with a route string until one has a
-//! Bulk-Only interface. Then SET_CONFIGURATION → Configure Endpoint → BOT READ(10) LBA0.
-//! Progress is printed as serial banners; success ends with `usbd: registered sda`.
-//! Never prints that line unless SECTOR0_MARK matches.
+//! [`Xhci::bring_up()`] resets the controller, programs the rings and powers the root ports.
+//! [`StorageHost::attach()`] then takes connected ports one by one: port reset, Enable Slot, Address
+//! Device, configuration. A hub stays configured. Its status change endpoint reports later
+//! changes on its ports. The first Bulk-Only interface becomes the storage.
 //!
-//! Limit: a device that is skipped (no Bulk-Only interface) keeps its slot. `usbd` does not
-//! issue Disable Slot yet.
+//! A connection change on the port of the storage makes it gone. Every transfer wait then ends at
+//! once. [`StorageHost::detach()`] frees the slot with Disable Slot.
+//!
+//! Limits: one hub, one hub tier, one storage device at a time.
 
 use crate::enumerate::{self, CONFIG_BUF_LEN};
+use crate::host::{ERR_GONE, Storage, StorageHost, retry_delay_ms};
 use crate::irq::UsbIrq;
 use crate::log::{write_dec, write_hex2, write_hex8, write_msd};
-use crate::service::Storage;
 use tempori::driver::{Regs, UsbHost};
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
@@ -25,16 +25,17 @@ use tempori_usb::hc::{
 };
 use tempori_usb::hub::{
     CLASS_HUB, DESCRIPTOR_TYPE_HUB, HubDescriptor, HubRequest, PortFeature, PortStatus,
-    route_string,
+    route_string, status_change_len,
 };
 use tempori_usb::irq::{WaitError, complete_with};
-use tempori_usb::msc::{DataDir, XferError};
+use tempori_usb::msc::{BulkTransport, DataDir, XferError};
+use tempori_usb::port::take_changes;
 use tempori_usb::xhci::ext_caps::{Protocol, ProtocolTable};
 use tempori_usb::xhci::ring::{EventRing, ProducerRing};
 use tempori_usb::xhci::{
     ErstEntry, RING_TRBS, Trb, cap, context_size_64, crcr, dci, doorbell_offset, ep_type,
-    max_ports, max_scratchpads, max_slots, op, pool, portsc, portsc_offset, rt, trb_cc, trb_type,
-    usbcmd, usbsts, xecp_offset, xfer_off,
+    interrupt_interval, max_ports, max_scratchpads, max_slots, op, pool, portsc, portsc_offset, rt,
+    trb_cc, trb_type, usbcmd, usbsts, xecp_offset, xfer_off,
 };
 
 /// Highest hub port a one-tier route string can name (four bits per tier).
@@ -51,6 +52,11 @@ const REQ_TYPE_CLASS: u8 = 0x20;
 const REQ_RECIPIENT_INTERFACE: u8 = 0x01;
 const REQ_RECIPIENT_ENDPOINT: u8 = 0x02;
 const FEATURE_ENDPOINT_HALT: u16 = 0;
+/// Device Context Index of EP0.
+const CONTROL_DCI: u8 = 1;
+/// `PORTSC` change bits (RW1C).
+const PORT_CHANGES: u32 =
+    portsc::CSC | portsc::PEC | portsc::WRC | portsc::OCC | portsc::PRC | portsc::PLC | portsc::CEC;
 /// Endpoint Context state Halted (xHCI §6.2.3.2).
 const EP_STATE_HALTED: u32 = 2;
 /// Class | Device | Device-to-host for hub GET_DESCRIPTOR / GET_STATUS.
@@ -59,17 +65,65 @@ const RT_HUB_IN: u8 = DIR_DEVICE_TO_HOST | 0x20;
 const RT_HUB_PORT_OUT: u8 = DIR_HOST_TO_DEVICE | 0x20 | 0x03;
 /// Class | Other | Device-to-host for hub GET_STATUS(port).
 const RT_HUB_PORT_IN: u8 = DIR_DEVICE_TO_HOST | 0x20 | 0x03;
+/// Class | Device | Host-to-device for hub CLEAR_FEATURE.
+const RT_HUB_OUT: u8 = DIR_HOST_TO_DEVICE | 0x20;
+/// Hub change features `C_HUB_LOCAL_POWER` and `C_HUB_OVER_CURRENT` (USB 2.0 Table 11-17).
+const HUB_CHANGES: [u16; 2] = [0, 1];
+/// USB 2.0 §7.1.7.3: the connection must be stable for 100 ms before the reset.
+const DEBOUNCE_NS: u64 = 100_000_000;
+/// Debounce intervals before a bouncing connection is given up.
+const DEBOUNCE_TRIES: usize = 10;
 
-/// EP0 ring and slot fields that identify the active device.
+/// One device slot with its context page and EP0 ring.
 #[derive(Clone, Copy)]
-struct SlotState {
+struct Device {
+    /// 0 when no slot is allocated.
     slot_id: u8,
     dev_ctx_off: usize,
     ep0_ring_off: usize,
     ep0: ProducerRing,
     root_port: u8,
+    /// 0 for a device on a root port, else the hub port.
     route_string: u32,
-    device_speed: u32,
+    /// Slot Context speed ID.
+    speed: u32,
+    addressed: bool,
+}
+
+impl Device {
+    const NONE: Self = Self {
+        slot_id: 0,
+        dev_ctx_off: pool::DEV_CTX_OFF,
+        ep0_ring_off: pool::EP0_RING_OFF,
+        ep0: ProducerRing::new(RING_TRBS),
+        root_port: 0,
+        route_string: 0,
+        speed: 0,
+        addressed: false,
+    };
+}
+
+/// The configured hub. It keeps its slot while it is connected.
+#[derive(Clone, Copy)]
+struct Hub {
+    dev: Device,
+    ports: u8,
+    status_in: descriptor::Endpoint,
+    status_ring: ProducerRing,
+    /// A transfer waits on the status change endpoint.
+    armed: bool,
+    /// Status change bits that wait for service: bit 0 is the hub, bit `n` is port `n`.
+    changed: u16,
+    /// Ports with a connection that waits for enumeration.
+    pending: u16,
+}
+
+/// Bus position of the device under enumeration or in use.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Place {
+    port: u8,
+    /// 0 for a device on the root port.
+    hub_port: u8,
 }
 
 /// xHCI HostController with DMA pool state for rings and BOT buffers.
@@ -86,37 +140,33 @@ pub struct Xhci {
     events: EventRing,
     /// Bus address of the event ring segment.
     evt_bus: u64,
-    ep0: ProducerRing,
     ep_out: ProducerRing,
     ep_in: ProducerRing,
-    slot_id: u8,
-    /// Active output Device Context page for [`Self::slot_id`].
-    dev_ctx_off: usize,
-    /// Active EP0 transfer ring for control on [`Self::slot_id`].
-    ep0_ring_off: usize,
-    /// Root hub port that owns the MSC (always 1 on QEMU smoke).
-    root_port: u8,
-    /// xHCI route string for the MSC (0 = root-attached; hub port nibble otherwise).
-    route_string: u32,
-    /// Slot Context Speed for the MSC.
-    device_speed: u32,
+    /// Device that receives control transfers.
+    dev: Device,
+    hub: Option<Hub>,
+    /// The hub lost its connection or stopped answering.
+    hub_gone: bool,
+    target: Option<Place>,
+    /// The connection at `target` changed. The device there is lost.
+    gone: bool,
+    /// Every change that the hub reports for the target port means a lost device. Off during the
+    /// port reset, which causes changes itself.
+    hub_watch: bool,
     /// Bulk-Only interface parsed from the configuration descriptor.
     msd: Option<MsdInterface>,
+    /// The configured storage device.
+    storage: Option<Storage>,
     /// Root port ranges from the Supported Protocol capabilities.
     ports: ProtocolTable,
-    /// Ports with a device that wait for enumeration.
-    pending: [u8; 8],
-    pending_len: usize,
-    /// Bit `n` set once port `n` was queued.
-    seen_ports: u64,
+    /// Bit `n` is set while root port `n` has a connection that waits for enumeration.
+    pending: u64,
     /// `bDeviceClass` of the device under enumeration (0 until read).
     device_class: u8,
-    addressed: bool,
-    configured: bool,
 }
 
 impl Xhci {
-    /// Halt/reset HC, program rings, Run/Stop, then attempt enum + BOT READ(10).
+    /// Halts and resets the controller, programs the rings, sets Run and powers the root ports.
     ///
     /// `pool_va` must be the mapped `USB_POOL_PAGES` object already pinned by
     /// [`UsbHost::bind`]. Pool layout: [`tempori_usb::xhci::pool`].
@@ -163,25 +213,7 @@ impl Xhci {
             // Scratchpad pages collide with DEV_CTX/INPUT/EP rings in the 16-page
             // pool. qemu-xhci reports 0; refuse rather than half-init BOT.
             write(b"usbd: xhci scratchpads block BOT pool layout\n");
-            if scratch > 8 {
-                return Err(5);
-            }
-            let arr = host.bus_addr(pool::SCRATCH_ARRAY_OFF, 4096)?;
-            for i in 0..scratch as usize {
-                let buf_off = pool::SCRATCH_BUF0_OFF + i * 4096;
-                if buf_off + 4096 > 16 * 4096 {
-                    return Err(5);
-                }
-                let ba = host.bus_addr(buf_off, 4096)?;
-                unsafe {
-                    let p = pool_va.add(pool::SCRATCH_ARRAY_OFF + i * 8) as *mut u64;
-                    p.write_volatile(ba);
-                }
-            }
-            unsafe {
-                let dcbaa0 = pool_va.add(pool::DCBAA_OFF) as *mut u64;
-                dcbaa0.write_volatile(arr);
-            }
+            return Err(5);
         }
 
         let dcbaap = host.bus_addr(pool::DCBAA_OFF, 4096)?;
@@ -245,173 +277,366 @@ impl Xhci {
             cmd: ProducerRing::new(RING_TRBS),
             events: EventRing::new(RING_TRBS),
             evt_bus,
-            ep0: ProducerRing::new(RING_TRBS),
             ep_out: ProducerRing::new(RING_TRBS),
             ep_in: ProducerRing::new(RING_TRBS),
-            slot_id: 0,
-            dev_ctx_off: pool::DEV_CTX_OFF,
-            ep0_ring_off: pool::EP0_RING_OFF,
-            root_port: 0,
-            route_string: 0,
-            device_speed: 0,
+            dev: Device::NONE,
+            hub: None,
+            hub_gone: false,
+            target: None,
+            gone: false,
+            hub_watch: false,
             msd: None,
+            storage: None,
             ports: ports_table,
-            pending: [0; 8],
-            pending_len: 0,
-            seen_ports: 0,
+            pending: 0,
             device_class: 0,
-            addressed: false,
-            configured: false,
         };
-
-        if scratch > 0 {
-            write(b"usbd: xhci BOT blocked (scratchpads>0)\n");
-            return Ok(xhci);
-        }
-
-        if let Err(e) = xhci.enumerate_and_bot() {
-            write(b"usbd: xhci enum/BOT stopped err=");
-            write_dec(e as u32);
-            write(b"\n");
-            // Bring-up itself succeeded (Run bit); `storage()` stays `None`.
-        }
-
+        xhci.scan_ports();
         Ok(xhci)
     }
 
-    /// Finds an attached Bulk-Only device on a root port or behind a hub and configures it.
-    ///
-    /// Boot attach comes from the initial port scan. Later changes arrive as Port Status Change
-    /// events and join the same pending list.
-    fn enumerate_and_bot(&mut self) -> Result<(), u64> {
-        self.scan_ports()?;
-        while let Some(port) = self.take_pending() {
-            match self.attach_and_select(port) {
-                Ok(()) => {
-                    write(b"usbd: xhci set_config\n");
-                    self.configure_msc_endpoints()?;
-                    write(b"usbd: xhci eps configured\n");
-                    return self.msc_ready();
-                }
-                Err(e) => {
-                    write(b"usbd: xhci port ");
-                    write_dec(port as u32);
-                    write(b" skipped class=0x");
-                    write_hex2(self.device_class);
-                    write(b" err=");
-                    write_dec(e as u32);
-                    write(b"\n");
-                }
-            }
-        }
-        write(b"usbd: xhci no Bulk-Only device found\n");
-        Err(6)
-    }
-
-    /// Powers every root port and collects ports with a device, from `PORTSC` and PSC events.
-    ///
-    /// This is the first status read of a root hub. The loop is bounded.
-    fn scan_ports(&mut self) -> Result<(), u64> {
+    /// Powers every root port and waits for the first connection. The wait is bounded: a later
+    /// connection arrives as a Port Status Change event.
+    fn scan_ports(&mut self) {
         let deadline = now() + WATCHDOG_NS;
-        loop {
-            for port in 1..=self.max_ports {
-                if self.ports.protocol_of(port).is_none() {
-                    continue;
-                }
-                let off = portsc_offset(self.op_base, port);
-                if self.regs.read32(off) & portsc::PP == 0 {
-                    let psc = self.regs.read32(off);
-                    self.regs
-                        .write32(off, (psc & portsc::PRESERVE) | portsc::PP);
-                }
-                self.on_port_change(port)?;
-            }
-            self.drain_events()?;
-            if self.pending_len > 0 {
-                return Ok(());
-            }
-            // The next attach arrives as a Port Status Change event.
-            if self.next_event(deadline).is_err() {
-                break;
-            }
-        }
-        write(b"usbd: xhci port CCS timeout\n");
         for port in 1..=self.max_ports {
-            let psc = self.regs.read32(portsc_offset(self.op_base, port));
-            write(b"usbd: xhci PORTSC");
-            write_dec(port as u32);
-            write(b"=0x");
-            write_hex8(psc);
-            write(b"\n");
+            if self.ports.protocol_of(port).is_none() {
+                continue;
+            }
+            let off = portsc_offset(self.op_base, port);
+            let psc = self.regs.read32(off);
+            if psc & portsc::PP == 0 {
+                self.regs
+                    .write32(off, (psc & portsc::PRESERVE) | portsc::PP);
+            }
+            // A connection from before the start may carry no change bit.
+            if psc & portsc::CCS != 0 {
+                self.pending |= port_bit(port);
+            }
         }
-        Err(6)
+        self.drain_events();
+        while self.pending == 0 {
+            if self.next_event(deadline).is_err() {
+                write(b"usbd: xhci no connected port\n");
+                return;
+            }
+        }
     }
 
-    /// Handles a change on `port`: clears the change bits and queues the port if a device is
-    /// connected.
-    fn on_port_change(&mut self, port: u8) -> Result<(), u64> {
+    /// Clears the change bits of root `port` and records a changed connection.
+    fn on_port_change(&mut self, port: u8) {
         if port == 0 || port > self.max_ports {
-            return Ok(());
+            return;
         }
-        let psc = self.regs.read32(portsc_offset(self.op_base, port));
-        self.clear_port_change(port)?;
-        if psc & portsc::CCS != 0 {
-            self.queue_port(port);
+        let off = portsc_offset(self.op_base, port);
+        let port_state = take_changes(
+            PORT_CHANGES,
+            || self.regs.read32(off),
+            |psc| {
+                let clear = psc & (portsc::PRESERVE | PORT_CHANGES);
+                self.regs.write32(off, clear);
+            },
+        );
+        let connected = port_state.status & portsc::CCS != 0;
+        if connected && port_state.changes & portsc::CSC == 0 {
+            return;
+        }
+        if connected {
+            self.pending |= port_bit(port);
+        } else {
+            self.pending &= !port_bit(port);
+        }
+        if self.target.is_some_and(|t| t.port == port) {
+            self.gone = true;
+        }
+        if self.hub.is_some_and(|h| h.dev.root_port == port) {
+            self.hub_gone = true;
+        }
+    }
+
+    /// Takes the completion of the hub status change transfer out of `ev`.
+    fn on_hub_status(&mut self, ev: &Trb) {
+        let Some(hub) = &mut self.hub else {
+            return;
+        };
+        if ev.slot_id() != hub.dev.slot_id || ev.endpoint_id() != dci(hub.status_in.number, true) {
+            return;
+        }
+        hub.armed = false;
+        if !matches!(ev.completion_code(), trb_cc::SUCCESS | trb_cc::SHORT_PACKET) {
+            self.hub_failed();
+            return;
+        }
+        let report = unsafe {
+            let at = self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::HUB_STATUS);
+            u16::from_le_bytes([at.read_volatile(), at.add(1).read_volatile()])
+        };
+        hub.changed |= report;
+        let root = hub.dev.root_port;
+        if self.hub_watch
+            && self
+                .target
+                .is_some_and(|t| t.port == root && report >> t.hub_port & 1 != 0)
+        {
+            self.gone = true;
+        }
+        // A change on another port can arrive in the middle of a transfer. The target must stay
+        // watched. The hub repeats a change until `service_hub` clears it, once per interval.
+        if self.hub_watch && self.arm_hub_status().is_err() {
+            self.hub_failed();
+        }
+    }
+
+    /// Gives up on a hub that no longer answers. A hub that is still connected is enumerated again.
+    fn hub_failed(&mut self) {
+        let Some(hub) = self.hub else {
+            return;
+        };
+        let root = hub.dev.root_port;
+        write(b"usbd: xhci hub failed\n");
+        self.hub_gone = true;
+        if self.behind_hub() {
+            self.gone = true;
+        }
+        if self.regs.read32(portsc_offset(self.op_base, root)) & portsc::CCS != 0 {
+            self.pending |= port_bit(root);
+        }
+    }
+
+    /// Indicates whether the target sits on a hub port.
+    fn behind_hub(&self) -> bool {
+        self.target.is_some_and(|t| t.hub_port != 0)
+    }
+
+    /// Indicates whether the active device lost its connection.
+    fn dev_gone(&self) -> bool {
+        match self.hub {
+            Some(hub) if hub.dev.slot_id == self.dev.slot_id => self.hub_gone,
+            _ => self.gone,
+        }
+    }
+
+    /// Runs `f` with the hub as the active device.
+    fn on_hub<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, u64>) -> Result<R, u64> {
+        let hub = self.hub.ok_or(ERR_GONE)?;
+        let active = core::mem::replace(&mut self.dev, hub.dev);
+        let result = f(self);
+        let hub_dev = core::mem::replace(&mut self.dev, active);
+        if let Some(hub) = &mut self.hub {
+            hub.dev = hub_dev;
+        }
+        result
+    }
+
+    /// Reads and clears reported hub changes, then waits for the next report.
+    fn service_hub(&mut self) {
+        let Some(hub) = &mut self.hub else {
+            return;
+        };
+        if self.hub_gone || hub.armed && hub.changed == 0 {
+            return;
+        }
+        let changed = core::mem::take(&mut hub.changed);
+        let ports = hub.ports;
+        let result = self.on_hub(|x| {
+            if changed & 1 != 0 {
+                for feature in HUB_CHANGES {
+                    x.hub_request(RT_HUB_OUT, HubRequest::ClearFeature, feature, 0)?;
+                }
+            }
+            for port in (1..=ports).filter(|port| changed >> port & 1 != 0) {
+                x.on_hub_port_change(port)?;
+            }
+            Ok(())
+        });
+        // The endpoint repeats a change until it is cleared, so arm it last.
+        if result.and_then(|()| self.arm_hub_status()).is_err() {
+            self.hub_failed();
+        }
+    }
+
+    /// Clears the changes of hub `port` and records a changed connection. The hub is active.
+    fn on_hub_port_change(&mut self, port: u8) -> Result<(), u64> {
+        let st = self.hub_take_port_status(port)?;
+        let lost = self.gone && self.target.is_some_and(|t| t.hub_port == port);
+        if (lost || st.connection_changed() || !st.connected())
+            && let Some(hub) = &mut self.hub
+        {
+            if st.connected() {
+                hub.pending |= 1 << port;
+            } else {
+                hub.pending &= !(1 << port);
+            }
         }
         Ok(())
     }
 
-    /// Queues `port` once. A port already queued or taken is ignored.
-    fn queue_port(&mut self, port: u8) {
-        let bit = 1u64.checked_shl(u32::from(port)).unwrap_or(0);
-        if bit == 0 || self.seen_ports & bit != 0 || self.pending_len == self.pending.len() {
+    /// Reads the status of hub `port` and clears its change bits. The hub is active.
+    ///
+    /// The result has every change bit that was set and a status that is not older.
+    fn hub_take_port_status(&mut self, port: u8) -> Result<PortStatus, u64> {
+        let mut st = self.hub_get_port_status(port)?;
+        let mut changes = 0;
+        for _ in 0..DEBOUNCE_TRIES {
+            if st.w_port_change == 0 {
+                break;
+            }
+            changes |= st.w_port_change;
+            for feature in st.change_features() {
+                self.hub_clear_port_feature(port, feature)?;
+            }
+            // The port can change between the read and the clear. That change sets no new bit.
+            st = self.hub_get_port_status(port)?;
+        }
+        st.w_port_change = changes;
+        Ok(st)
+    }
+
+    /// Queues one transfer on the status change endpoint of the hub.
+    fn arm_hub_status(&mut self) -> Result<(), u64> {
+        let Some(hub) = self.hub.filter(|h| !h.armed) else {
+            return Ok(());
+        };
+        let page = self.irq.host.bus_addr(pool::XFER_BUF_OFF, 4096)?;
+        unsafe {
+            let at = self.pool_va.add(pool::XFER_BUF_OFF + xfer_off::HUB_STATUS);
+            (at as *mut u16).write_volatile(0);
+        }
+        let trb = Trb::normal(
+            page + xfer_off::HUB_STATUS as u64,
+            status_change_len(hub.ports) as u32,
+            hub.status_ring.cycle(),
+            true,
+        );
+        let bus = self.irq.host.bus_addr(pool::HUB_STATUS_RING_OFF, 4096)?;
+        let slots = self.ring_slots(pool::HUB_STATUS_RING_OFF);
+        if let Some(hub) = &mut self.hub {
+            hub.status_ring.push(slots, trb, bus);
+            hub.armed = true;
+        }
+        self.doorbell(hub.dev.slot_id, dci(hub.status_in.number, true))
+    }
+
+    /// Frees the slot of a hub that is gone.
+    fn drop_gone_hub(&mut self) {
+        if core::mem::take(&mut self.hub_gone)
+            && let Some(hub) = self.hub.take()
+        {
+            write(b"usbd: xhci hub removed\n");
+            self.disable_slot(hub.dev);
+        }
+    }
+
+    /// Runs Disable Slot for `dev`. The controller stops using its contexts and rings.
+    fn disable_slot(&mut self, dev: Device) {
+        if dev.slot_id == 0 {
             return;
         }
-        self.seen_ports |= bit;
-        self.pending[self.pending_len] = port;
-        self.pending_len += 1;
-    }
-
-    fn take_pending(&mut self) -> Option<u8> {
-        if self.pending_len == 0 {
-            return None;
+        let trb = Trb::disable_slot(dev.slot_id, self.cmd.cycle());
+        if self.command_ok(trb).is_err() {
+            write(b"usbd: xhci Disable Slot failed\n");
         }
-        let port = self.pending[0];
-        self.pending.copy_within(1..self.pending_len, 0);
-        self.pending_len -= 1;
-        Some(port)
+        unsafe {
+            let dcbaa = self.pool_va.add(pool::DCBAA_OFF) as *mut u64;
+            dcbaa.add(usize::from(dev.slot_id)).write_volatile(0);
+        }
     }
 
-    /// Resets or trains the root port, addresses the device and selects its Bulk-Only
-    /// configuration. A hub is walked port by port.
-    fn attach_and_select(&mut self, port: u8) -> Result<(), u64> {
+    /// Context page and EP0 ring for the next device. The hub keeps the first set.
+    fn free_pages(&self) -> (usize, usize) {
+        if self.hub.is_some() {
+            (pool::DEV_CTX2_OFF, pool::EP0_RING2_OFF)
+        } else {
+            (pool::DEV_CTX_OFF, pool::EP0_RING_OFF)
+        }
+    }
+
+    /// Enumerates the next connected port. Returns `None` when no port waits.
+    ///
+    /// `Ok(true)` means that the storage is configured.
+    fn attach_next(&mut self) -> Option<Result<bool, u64>> {
+        if self.pending != 0 {
+            let port = self.pending.trailing_zeros() as u8;
+            self.pending &= self.pending - 1;
+            return Some(self.attach_root(port).inspect_err(|&e| {
+                write(b"usbd: xhci port ");
+                self.write_skipped(port, e);
+            }));
+        }
+        let hub = self.hub.as_mut().filter(|h| h.pending != 0)?;
+        let port = hub.pending.trailing_zeros() as u8;
+        hub.pending &= hub.pending - 1;
+        Some(self.attach_hub_port(port).map(|()| true).inspect_err(|&e| {
+            write(b"usbd: xhci hub port ");
+            self.write_skipped(port, e);
+        }))
+    }
+
+    fn write_skipped(&self, port: u8, e: u64) {
+        write_dec(port as u32);
+        write(b" skipped class=0x");
+        write_hex2(self.device_class);
+        write(b" err=");
+        write_dec(e as u32);
+        write(b"\n");
+    }
+
+    /// Makes the selected Bulk-Only interface the storage.
+    fn finish_storage(&mut self) -> Result<(), u64> {
+        write(b"usbd: xhci set_config\n");
+        self.configure_msc_endpoints()?;
+        write(b"usbd: xhci eps configured\n");
+        self.storage = Some(Storage {
+            backend: 1,
+            speed: self.dev.speed as u8,
+            port: self.dev.root_port,
+            hub_port: (self.dev.route_string & 0xf) as u8,
+        });
+        Ok(())
+    }
+
+    /// Waits until the connection on root `port` is stable.
+    fn debounce_root(&mut self, port: u8) -> Result<(), u64> {
+        // A connection from before Run sets its change bit without an event, so read the port.
+        self.on_port_change(port);
+        for _ in 0..DEBOUNCE_TRIES {
+            self.gone = false;
+            sleep_until(now() + DEBOUNCE_NS);
+            self.drain_events();
+            if !self.gone {
+                self.pending &= !port_bit(port);
+                return Ok(());
+            }
+            if self.regs.read32(portsc_offset(self.op_base, port)) & portsc::CCS == 0 {
+                break;
+            }
+        }
+        Err(ERR_GONE)
+    }
+
+    /// Enumerates the device on root `port`. `Ok(true)` means storage, `Ok(false)` means a hub.
+    fn attach_root(&mut self, port: u8) -> Result<bool, u64> {
         self.device_class = 0;
+        self.target = Some(Place { port, hub_port: 0 });
+        self.debounce_root(port)?;
         self.attach_port(port)?;
         write(b"usbd: xhci port PED on=");
         write_dec(port as u32);
         write(b"\n");
 
         let psc = self.regs.read32(portsc_offset(self.op_base, port));
-        let root_speed = portsc::speed(psc);
-        if root_speed == 0 {
+        let speed = portsc::speed(psc);
+        if speed == 0 {
             write(b"usbd: xhci port speed unknown\n");
             return Err(6);
         }
 
-        self.enable_and_address(
-            pool::DEV_CTX_OFF,
-            pool::EP0_RING_OFF,
-            port,
-            0,
-            root_speed,
-            false,
-            0,
-        )?;
+        self.enable_and_address(port, 0, speed)?;
         write(b"usbd: xhci addressed slot=");
-        write_dec(self.slot_id as u32);
+        write_dec(self.dev.slot_id as u32);
         write(b"\n");
 
-        let device = enumerate::read_device(self, DeviceAddress(self.slot_id))?;
+        let device = enumerate::read_device(self, DeviceAddress(self.dev.slot_id))?;
         self.device_class = device.class;
         write(b"usbd: xhci root class=0x");
         write_hex8(device.class as u32);
@@ -419,12 +644,12 @@ impl Xhci {
 
         if device.class == CLASS_HUB {
             write(b"usbd: xhci hub path\n");
-            self.select_msd_behind_hub(root_speed)
-        } else {
-            self.route_string = 0;
-            self.device_speed = root_speed;
-            self.select_msd()
+            self.attach_hub()?;
+            return Ok(false);
         }
+        self.select_msd()?;
+        self.finish_storage()?;
+        Ok(true)
     }
 
     /// USB2 port: port reset. USB3 port: wait for link training, reset only if it stays down.
@@ -434,7 +659,6 @@ impl Xhci {
             for _ in 0..100 {
                 let psc = self.regs.read32(off);
                 if psc & portsc::CCS != 0 && psc & portsc::PED != 0 {
-                    self.clear_port_change(port)?;
                     return Ok(());
                 }
                 // USB 3.2 §7.5.4: link training to U0 posts no event on every controller; poll PORTSC.
@@ -447,7 +671,7 @@ impl Xhci {
     /// Reads the configuration, finds the Bulk-Only interface and selects its configuration.
     fn select_msd(&mut self) -> Result<(), u64> {
         let mut config = [0u8; CONFIG_BUF_LEN];
-        let len = enumerate::read_config(self, DeviceAddress(self.slot_id), &mut config)?;
+        let len = enumerate::read_config(self, DeviceAddress(self.dev.slot_id), &mut config)?;
         let msd = descriptor::find_msd_bot(&config[..len]).map_err(|_| {
             write(b"usbd: xhci no Bulk-Only interface\n");
             6u64
@@ -458,9 +682,12 @@ impl Xhci {
         Ok(())
     }
 
-    /// Configures the hub, powers every port and tries each connected port in turn.
-    fn select_msd_behind_hub(&mut self, hub_speed: u32) -> Result<(), u64> {
-        let hub_slot = self.save_slot();
+    /// Configures the active device as the hub, powers its ports and looks for connected ones.
+    fn attach_hub(&mut self) -> Result<(), u64> {
+        if self.hub.is_some() {
+            write(b"usbd: xhci second hub not supported\n");
+            return Err(6);
+        }
         let mut hub_desc_buf = [0u8; HubDescriptor::FIXED_LEN];
         self.get_hub_descriptor(&mut hub_desc_buf)?;
         let hub_desc = HubDescriptor::decode_fixed(&hub_desc_buf)?;
@@ -469,13 +696,13 @@ impl Xhci {
         write(b"\n");
 
         let mut config = [0u8; CONFIG_BUF_LEN];
-        let len = enumerate::read_config(self, DeviceAddress(hub_slot.slot_id), &mut config)?;
-        let hub = descriptor::find_hub(&config[..len]).map_err(|_| {
+        let len = enumerate::read_config(self, DeviceAddress(self.dev.slot_id), &mut config)?;
+        let interface = descriptor::find_hub(&config[..len]).map_err(|_| {
             write(b"usbd: xhci hub config invalid\n");
             6u64
         })?;
-        self.set_configuration(hub.config_value as u16)?;
-        self.configure_hub_slot(hub_speed, hub_desc.b_nbr_ports)?;
+        self.set_configuration(interface.config_value as u16)?;
+        self.configure_hub_slot(hub_desc.b_nbr_ports, &interface.status_in)?;
 
         // The route string holds four bits per tier, so ports above 15 are unreachable.
         let ports = hub_desc.b_nbr_ports.min(MAX_ROUTE_PORT);
@@ -486,140 +713,133 @@ impl Xhci {
         let settle_ms = (hub_desc.b_pwr_on_2_pwr_good as u64)
             .saturating_mul(2)
             .max(50);
-        for _ in 0..(settle_ms + 9) / 10 {
-            // USB 2.0 §11.11: hub bPwrOn2PwrGood settle after port power.
-            sleep_until(now() + 10_000_000);
-        }
+        // USB 2.0 §11.11: hub bPwrOn2PwrGood settle after port power.
+        sleep_until(now() + settle_ms * 1_000_000);
 
-        let mut connected = 0u16;
+        let mut pending = 0u16;
         for _ in 0..40 {
             for port in 1..=ports {
                 if self.hub_get_port_status(port)?.connected() {
-                    connected |= 1 << port;
+                    pending |= 1 << port;
                 }
             }
-            if connected != 0 {
+            if pending != 0 {
                 break;
             }
-            // USB 2.0 §11.11: hub port status needs the hub interrupt endpoint, which `usbd` does not read.
+            // USB 2.0 §7.1.7.3: a device may take 100 ms after port power to connect. A later
+            // connection arrives through the status change endpoint.
             sleep_until(now() + 5_000_000);
         }
-        if connected == 0 {
+        if pending == 0 {
             write(b"usbd: xhci hub has no connected port\n");
-            return Err(6);
         }
-
-        for port in 1..=ports {
-            if connected & (1 << port) == 0 {
-                continue;
-            }
-            match self.select_msd_on_hub_port(&hub_slot, port) {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    write(b"usbd: xhci hub port ");
-                    write_dec(port as u32);
-                    write(b" skipped class=0x");
-                    write_hex2(self.device_class);
-                    write(b" err=");
-                    write_dec(e as u32);
-                    write(b"\n");
-                    self.restore_slot(&hub_slot);
-                }
-            }
+        if self.gone {
+            return Err(ERR_GONE);
         }
-        Err(6)
+        self.hub = Some(Hub {
+            dev: core::mem::replace(&mut self.dev, Device::NONE),
+            ports,
+            status_in: interface.status_in,
+            status_ring: ProducerRing::new(RING_TRBS),
+            armed: false,
+            changed: 0,
+            pending,
+        });
+        self.target = None;
+        Ok(())
     }
 
-    /// Resets hub `port`, addresses the device behind it with a route string and selects its
-    /// Bulk-Only configuration.
-    fn select_msd_on_hub_port(&mut self, hub: &SlotState, port: u8) -> Result<(), u64> {
-        self.device_class = 0;
-        let mut st = self.hub_get_port_status(port)?;
-        if st.connection_changed() {
-            self.hub_clear_port_feature(port, PortFeature::CConnection)?;
+    /// Waits until the connection on hub `port` is stable. The hub is active.
+    fn debounce_hub_port(&mut self, port: u8) -> Result<(), u64> {
+        self.hub_take_port_status(port)?;
+        for _ in 0..DEBOUNCE_TRIES {
+            sleep_until(now() + DEBOUNCE_NS);
+            let st = self.hub_take_port_status(port)?;
+            if !st.connected() {
+                break;
+            }
+            if !st.connection_changed() {
+                return Ok(());
+            }
         }
+        Err(ERR_GONE)
+    }
 
+    /// Resets hub `port` and returns the speed ID of the device. The hub is active.
+    fn reset_hub_port(&mut self, port: u8) -> Result<u32, u64> {
         self.hub_set_port_feature(port, PortFeature::Reset)?;
-        let mut enabled = false;
         for _ in 0..200 {
-            st = self.hub_get_port_status(port)?;
+            let st = self.hub_get_port_status(port)?;
             let resetting = st.w_port_status & tempori_usb::hub::port_status::RESET != 0;
             if st.enabled() && !resetting {
-                enabled = true;
-                break;
+                let st = self.hub_take_port_status(port)?;
+                if !st.connection_changed() {
+                    return Ok(st.xhci_speed());
+                }
+                // Another device sits there now. It gets its own enumeration.
+                if st.connected()
+                    && let Some(hub) = &mut self.hub
+                {
+                    hub.pending |= 1 << port;
+                }
+                return Err(ERR_GONE);
+            }
+            if !st.connected() {
+                return Err(ERR_GONE);
             }
             // USB 2.0 §7.1.7.5: TDRSTR, hold hub port reset for at least 50 ms.
             sleep_until(now() + 5_000_000);
         }
-        if !enabled {
-            write(b"usbd: xhci hub port reset failed\n");
-            return Err(6);
-        }
-        if st.reset_changed() {
-            self.hub_clear_port_feature(port, PortFeature::CReset)?;
-        }
-        let child_speed = st.xhci_speed();
+        write(b"usbd: xhci hub port reset failed\n");
+        Err(6)
+    }
+
+    /// Enumerates the storage device on hub `port`.
+    fn attach_hub_port(&mut self, port: u8) -> Result<(), u64> {
+        let root_port = self.hub.ok_or(ERR_GONE)?.dev.root_port;
+        self.device_class = 0;
+        self.gone = false;
+        self.target = Some(Place {
+            port: root_port,
+            hub_port: port,
+        });
+        let speed = self.on_hub(|x| {
+            x.debounce_hub_port(port)?;
+            x.reset_hub_port(port)
+        })?;
         write(b"usbd: xhci hub port enabled speed=");
-        write_dec(child_speed);
+        write_dec(speed);
         write(b"\n");
-
-        // Keep the hub device context; address the child on the second pool pages.
-        self.enable_and_address(
-            pool::DEV_CTX2_OFF,
-            pool::EP0_RING2_OFF,
-            hub.root_port,
-            route_string(&[port]).ok_or(3u64)?,
-            child_speed,
-            false,
-            0,
-        )?;
-        write(b"usbd: xhci msc behind hub slot=");
-        write_dec(self.slot_id as u32);
-        write(b" route=0x");
-        write_hex8(self.route_string);
-        write(b"\n");
-        let device = enumerate::read_device(self, DeviceAddress(self.slot_id))?;
-        self.device_class = device.class;
-        self.select_msd()
-    }
-
-    fn save_slot(&self) -> SlotState {
-        SlotState {
-            slot_id: self.slot_id,
-            dev_ctx_off: self.dev_ctx_off,
-            ep0_ring_off: self.ep0_ring_off,
-            ep0: self.ep0,
-            root_port: self.root_port,
-            route_string: self.route_string,
-            device_speed: self.device_speed,
+        // The reset changes are cleared. From here a change on the port means a lost device.
+        if let Some(hub) = &mut self.hub {
+            hub.changed &= !(1 << port);
+            hub.pending &= !(1 << port);
         }
+        self.arm_hub_status()?;
+        self.hub_watch = true;
+
+        self.enable_and_address(root_port, route_string(&[port]).ok_or(3u64)?, speed)?;
+        write(b"usbd: xhci msc behind hub slot=");
+        write_dec(self.dev.slot_id as u32);
+        write(b" route=0x");
+        write_hex8(self.dev.route_string);
+        write(b"\n");
+        let device = enumerate::read_device(self, DeviceAddress(self.dev.slot_id))?;
+        self.device_class = device.class;
+        self.select_msd()?;
+        self.finish_storage()
     }
 
-    /// Makes `state` the active slot again, so hub requests reach the hub after a failed child.
-    fn restore_slot(&mut self, state: &SlotState) {
-        self.slot_id = state.slot_id;
-        self.dev_ctx_off = state.dev_ctx_off;
-        self.ep0_ring_off = state.ep0_ring_off;
-        self.ep0 = state.ep0;
-        self.root_port = state.root_port;
-        self.route_string = state.route_string;
-        self.device_speed = state.device_speed;
-        self.msd = None;
-    }
-
+    /// Allocates a slot for the target, makes it the active device and addresses it.
     fn enable_and_address(
         &mut self,
-        dev_ctx_off: usize,
-        ep0_ring_off: usize,
         root_port: u8,
         route_string: u32,
         speed: u32,
-        is_hub: bool,
-        nbr_ports: u8,
     ) -> Result<(), u64> {
-        let _ = (is_hub, nbr_ports); // Hub bit applied in Configure Endpoint.
+        let (dev_ctx_off, ep0_ring_off) = self.free_pages();
         // Drain any port-status events from the reset.
-        self.drain_events()?;
+        self.drain_events();
 
         self.enqueue_cmd(Trb::enable_slot(self.cmd.cycle()))?;
         self.doorbell(0, 0)?;
@@ -635,14 +855,17 @@ impl Xhci {
             return Err(6);
         }
 
-        self.slot_id = slot;
-        self.dev_ctx_off = dev_ctx_off;
-        self.ep0_ring_off = ep0_ring_off;
-        self.root_port = root_port;
-        self.route_string = route_string;
-        self.device_speed = speed;
-
-        self.init_ep_ring(ep0_ring_off)?;
+        self.dev = Device {
+            slot_id: slot,
+            dev_ctx_off,
+            ep0_ring_off,
+            ep0: ProducerRing::new(RING_TRBS),
+            root_port,
+            route_string,
+            speed,
+            addressed: false,
+        };
+        self.clear_ring(ep0_ring_off);
         self.build_address_input(speed, root_port, route_string, ep0_ring_off)?;
 
         let input_bus = self.irq.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
@@ -662,7 +885,7 @@ impl Xhci {
             write(b"\n");
             return Err(6);
         }
-        self.addressed = true;
+        self.dev.addressed = true;
         self.sync_ep0_max_packet(speed)
     }
 
@@ -672,7 +895,7 @@ impl Xhci {
     /// value that the device actually uses.
     fn sync_ep0_max_packet(&mut self, speed: u32) -> Result<(), u64> {
         let default = default_ep0_mps(speed);
-        let actual = enumerate::read_ep0_max_packet(self, DeviceAddress(self.slot_id))?;
+        let actual = enumerate::read_ep0_max_packet(self, DeviceAddress(self.dev.slot_id))?;
         if actual == default {
             return Ok(());
         }
@@ -693,7 +916,7 @@ impl Xhci {
         let input_bus = self.irq.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
         self.enqueue_cmd(Trb::evaluate_context(
             input_bus,
-            self.slot_id,
+            self.dev.slot_id,
             self.cmd.cycle(),
         ))?;
         self.doorbell(0, 0)?;
@@ -741,26 +964,42 @@ impl Xhci {
         Ok(())
     }
 
-    fn configure_hub_slot(&mut self, speed: u32, nbr_ports: u8) -> Result<(), u64> {
+    /// Marks the slot as a hub and adds its status change endpoint.
+    fn configure_hub_slot(
+        &mut self,
+        nbr_ports: u8,
+        status_in: &descriptor::Endpoint,
+    ) -> Result<(), u64> {
+        self.clear_ring(pool::HUB_STATUS_RING_OFF);
         let cs = self.ctx_stride();
         unsafe {
             core::ptr::write_bytes(self.pool_va.add(pool::INPUT_CTX_OFF), 0, 0x1000);
         }
-        // Add Slot only — set Hub + Number of Ports; leave EP0 dequeue alone.
+        // Add Slot (Hub + Number of Ports) and the endpoint; leave EP0 dequeue alone.
+        let index = dci(status_in.number, true);
         self.write_ctx_u32(pool::INPUT_CTX_OFF, 0, 0)?;
-        self.write_ctx_u32(pool::INPUT_CTX_OFF, 4, 1 << 0)?;
+        self.write_ctx_u32(pool::INPUT_CTX_OFF, 4, 1 | 1 << index)?;
 
         let slot_off = pool::INPUT_CTX_OFF + cs;
-        // Hub=1 (bit 26), Context Entries=1, Speed, Route=0.
-        let dw0 = (1u32 << 27) | (1u32 << 26) | ((speed & 0xf) << 20);
-        let dw1 = ((self.root_port as u32) << 16) | ((nbr_ports as u32) << 24);
+        // Hub=1 (bit 26), Context Entries, Speed, Route=0.
+        let dw0 = (u32::from(index) << 27) | (1u32 << 26) | ((self.dev.speed & 0xf) << 20);
+        let dw1 = ((self.dev.root_port as u32) << 16) | ((nbr_ports as u32) << 24);
         self.write_ctx_u32(slot_off, 0, dw0)?;
         self.write_ctx_u32(slot_off, 4, dw1)?;
+
+        let ep_off = slot_off + cs * index as usize;
+        let ring_bus = self.irq.host.bus_addr(pool::HUB_STATUS_RING_OFF, 4096)?;
+        self.write_ep_ctx(ep_off, ep_type::INTERRUPT_IN, ring_bus, status_in)?;
+        let interval = interrupt_interval(self.dev.speed, status_in.interval);
+        self.write_ctx_u32(ep_off, 0, interval << 16)?;
+        // Max ESIT Payload and Average TRB Length: one report per interval.
+        let mps = u32::from(status_in.max_packet);
+        self.write_ctx_u32(ep_off, 16, mps << 16 | mps)?;
 
         let input_bus = self.irq.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
         self.enqueue_cmd(Trb::configure_endpoint(
             input_bus,
-            self.slot_id,
+            self.dev.slot_id,
             self.cmd.cycle(),
         ))?;
         self.doorbell(0, 0)?;
@@ -776,12 +1015,11 @@ impl Xhci {
     }
 
     fn configure_msc_endpoints(&mut self) -> Result<(), u64> {
-        if !self.addressed {
-            return Err(8);
-        }
         let msd = self.msd.ok_or(8u64)?;
-        self.init_ep_ring(pool::EP_OUT_RING_OFF)?;
-        self.init_ep_ring(pool::EP_IN_RING_OFF)?;
+        self.clear_ring(pool::EP_OUT_RING_OFF);
+        self.clear_ring(pool::EP_IN_RING_OFF);
+        self.ep_out = ProducerRing::new(RING_TRBS);
+        self.ep_in = ProducerRing::new(RING_TRBS);
 
         let cs = self.ctx_stride();
         unsafe {
@@ -796,9 +1034,9 @@ impl Xhci {
 
         let slot_off = pool::INPUT_CTX_OFF + cs;
         let entries = core::cmp::max(dci_out, dci_in) as u32;
-        let speed = self.device_speed;
-        let dw0 = (self.route_string & 0xf_ffff) | (entries << 27) | ((speed & 0xf) << 20);
-        let dw1 = (self.root_port as u32) << 16;
+        let speed = self.dev.speed;
+        let dw0 = (self.dev.route_string & 0xf_ffff) | (entries << 27) | ((speed & 0xf) << 20);
+        let dw1 = (self.dev.root_port as u32) << 16;
         self.write_ctx_u32(slot_off, 0, dw0)?;
         self.write_ctx_u32(slot_off, 4, dw1)?;
 
@@ -820,7 +1058,7 @@ impl Xhci {
         let input_bus = self.irq.host.bus_addr(pool::INPUT_CTX_OFF, 4096)?;
         self.enqueue_cmd(Trb::configure_endpoint(
             input_bus,
-            self.slot_id,
+            self.dev.slot_id,
             self.cmd.cycle(),
         ))?;
         self.doorbell(0, 0)?;
@@ -831,7 +1069,6 @@ impl Xhci {
             write(b"\n");
             return Err(6);
         }
-        self.configured = true;
         Ok(())
     }
 
@@ -843,7 +1080,7 @@ impl Xhci {
             w_index: 0,
             w_length: buf.len() as u16,
         };
-        self.control(DeviceAddress(self.slot_id), &setup, buf)?;
+        self.control(DeviceAddress(self.dev.slot_id), &setup, buf)?;
         Ok(())
     }
 
@@ -856,34 +1093,37 @@ impl Xhci {
             w_length: 0,
         };
         let mut empty: [u8; 0] = [];
-        self.control(DeviceAddress(self.slot_id), &setup, &mut empty)?;
+        self.control(DeviceAddress(self.dev.slot_id), &setup, &mut empty)?;
+        Ok(())
+    }
+
+    /// Sends a hub class request without data. The hub is active.
+    fn hub_request(
+        &mut self,
+        bm_request_type: u8,
+        request: HubRequest,
+        w_value: u16,
+        w_index: u16,
+    ) -> Result<(), u64> {
+        let setup = SetupPacket {
+            bm_request_type,
+            b_request: request as u8,
+            w_value,
+            w_index,
+            w_length: 0,
+        };
+        self.control(DeviceAddress(self.dev.slot_id), &setup, &mut [])?;
         Ok(())
     }
 
     fn hub_set_port_feature(&mut self, port: u8, feature: PortFeature) -> Result<(), u64> {
-        let setup = SetupPacket {
-            bm_request_type: RT_HUB_PORT_OUT,
-            b_request: HubRequest::SetFeature as u8,
-            w_value: feature as u16,
-            w_index: port as u16,
-            w_length: 0,
-        };
-        let mut empty: [u8; 0] = [];
-        self.control(DeviceAddress(self.slot_id), &setup, &mut empty)?;
-        Ok(())
+        let request = HubRequest::SetFeature;
+        self.hub_request(RT_HUB_PORT_OUT, request, feature as u16, port.into())
     }
 
     fn hub_clear_port_feature(&mut self, port: u8, feature: PortFeature) -> Result<(), u64> {
-        let setup = SetupPacket {
-            bm_request_type: RT_HUB_PORT_OUT,
-            b_request: HubRequest::ClearFeature as u8,
-            w_value: feature as u16,
-            w_index: port as u16,
-            w_length: 0,
-        };
-        let mut empty: [u8; 0] = [];
-        self.control(DeviceAddress(self.slot_id), &setup, &mut empty)?;
-        Ok(())
+        let request = HubRequest::ClearFeature;
+        self.hub_request(RT_HUB_PORT_OUT, request, feature as u16, port.into())
     }
 
     fn hub_get_port_status(&mut self, port: u8) -> Result<PortStatus, u64> {
@@ -895,7 +1135,7 @@ impl Xhci {
             w_index: port as u16,
             w_length: PortStatus::LEN as u16,
         };
-        self.control(DeviceAddress(self.slot_id), &setup, &mut buf)?;
+        self.control(DeviceAddress(self.dev.slot_id), &setup, &mut buf)?;
         Ok(PortStatus::decode(&buf))
     }
 
@@ -916,38 +1156,6 @@ impl Xhci {
         Ok(())
     }
 
-    fn msc_ready(&self) -> Result<(), u64> {
-        if !self.configured {
-            return Err(8);
-        }
-        Ok(())
-    }
-
-    /// Where the configured Bulk-Only interface sits, or `None` without storage.
-    pub fn storage(&self) -> Option<Storage> {
-        self.configured.then_some(Storage {
-            backend: 1,
-            speed: self.device_speed as u8,
-            port: self.root_port,
-            hub_port: (self.route_string & 0xf) as u8,
-        })
-    }
-
-    /// Consumes a pending controller IRQ and prints the IRQ delivery count.
-    pub fn report_irq(&mut self) {
-        let Self {
-            irq,
-            regs,
-            rt_base,
-            op_base,
-            ..
-        } = self;
-        irq.reap(|| ack_source(regs, *rt_base, *op_base));
-        write(b"usbd: irq wakes=");
-        write_dec(self.irq.wakes());
-        write(b"\n");
-    }
-
     fn ctx_stride(&self) -> usize {
         if self.ctx64 { 64 } else { 32 }
     }
@@ -960,18 +1168,20 @@ impl Xhci {
         Ok(())
     }
 
-    fn init_ep_ring(&mut self, ring_off: usize) -> Result<(), u64> {
+    /// Zeroes the ring page at pool offset `ring_off`.
+    fn clear_ring(&mut self, ring_off: usize) {
         unsafe {
             core::ptr::write_bytes(self.pool_va.add(ring_off), 0, 0x1000);
         }
-        if ring_off == pool::EP0_RING_OFF || ring_off == pool::EP0_RING2_OFF {
-            self.ep0 = ProducerRing::new(RING_TRBS);
-        } else if ring_off == pool::EP_OUT_RING_OFF {
-            self.ep_out = ProducerRing::new(RING_TRBS);
-        } else if ring_off == pool::EP_IN_RING_OFF {
-            self.ep_in = ProducerRing::new(RING_TRBS);
+    }
+
+    /// TRB slots of the ring at pool offset `ring_off`.
+    fn ring_slots<'a>(&self, ring_off: usize) -> &'a mut [Trb] {
+        // SAFETY: the pool stays mapped for the life of the process. Each ring page has one user
+        // at a time, and the slice does not outlive one push.
+        unsafe {
+            core::slice::from_raw_parts_mut(self.pool_va.add(ring_off) as *mut Trb, RING_TRBS)
         }
-        Ok(())
     }
 
     /// Pushes `trb` onto the ring at pool offset `ring_off`. The ring writes the link TRB at the
@@ -983,9 +1193,7 @@ impl Xhci {
         trb: Trb,
     ) -> Result<(), u64> {
         let bus = self.irq.host.bus_addr(ring_off, 4096)?;
-        let slots = unsafe {
-            core::slice::from_raw_parts_mut(self.pool_va.add(ring_off) as *mut Trb, RING_TRBS)
-        };
+        let slots = self.ring_slots(ring_off);
         ring(self).push(slots, trb, bus);
         Ok(())
     }
@@ -995,7 +1203,7 @@ impl Xhci {
     }
 
     fn enqueue_ep0(&mut self, trb: Trb) -> Result<(), u64> {
-        self.push_trb(|x| &mut x.ep0, self.ep0_ring_off, trb)
+        self.push_trb(|x| &mut x.dev.ep0, self.dev.ep0_ring_off, trb)
     }
 
     fn enqueue_ep_out(&mut self, trb: Trb) -> Result<(), u64> {
@@ -1033,39 +1241,53 @@ impl Xhci {
             || ack_source(regs, *rt_base, *op_base),
         )
         .map_err(watchdog_code)?;
-        if ev.trb_type() == trb_type::PORT_STATUS_CHANGE {
-            self.on_port_change(ev.port_id())?;
-        }
+        self.on_event(&ev);
         Ok(ev)
     }
 
-    /// Blocks until an event of type `want` arrives. Other events are consumed.
-    fn wait_event(&mut self, want: u32) -> Result<Trb, u64> {
+    /// Records port changes and hub reports. Other events belong to the caller.
+    fn on_event(&mut self, ev: &Trb) {
+        match ev.trb_type() {
+            trb_type::PORT_STATUS_CHANGE => self.on_port_change(ev.port_id()),
+            trb_type::TRANSFER_EVENT => self.on_hub_status(ev),
+            _ => {}
+        }
+    }
+
+    /// Waits for the Command Completion event. A lost device does not end the wait: the
+    /// controller completes every command.
+    fn wait_cmd_completion(&mut self) -> Result<Trb, u64> {
         let deadline = now() + WATCHDOG_NS;
         loop {
-            let ev = self.next_event(deadline)?;
-            if ev.trb_type() == want {
+            let ev = self
+                .next_event(deadline)
+                .inspect_err(|_| write(b"usbd: xhci cmd completion timeout\n"))?;
+            if ev.trb_type() == trb_type::COMMAND_COMPLETION {
                 return Ok(ev);
             }
         }
     }
 
-    fn wait_cmd_completion(&mut self) -> Result<Trb, u64> {
-        self.wait_event(trb_type::COMMAND_COMPLETION)
-            .inspect_err(|_| {
-                write(b"usbd: xhci cmd completion timeout\n");
-            })
+    /// Waits for the Transfer Event of endpoint `ep` of the active device and returns
+    /// `(completion code, residual bytes)`. Ends with [`ERR_GONE`] when the device is lost.
+    fn wait_transfer_event(&mut self, ep: u8) -> Result<(u32, u32), u64> {
+        let deadline = now() + WATCHDOG_NS;
+        while !self.dev_gone() {
+            let ev = self
+                .next_event(deadline)
+                .inspect_err(|_| write(b"usbd: xhci transfer timeout\n"))?;
+            if ev.trb_type() == trb_type::TRANSFER_EVENT
+                && ev.slot_id() == self.dev.slot_id
+                && ev.endpoint_id() == ep
+            {
+                return Ok((ev.completion_code(), ev.residual()));
+            }
+        }
+        Err(ERR_GONE)
     }
 
-    /// Waits for the next Transfer Event and returns `(completion code, residual bytes)`.
-    fn wait_transfer_event(&mut self) -> Result<(u32, u32), u64> {
-        self.wait_event(trb_type::TRANSFER_EVENT)
-            .map(|ev| (ev.completion_code(), ev.residual()))
-            .inspect_err(|_| write(b"usbd: xhci transfer timeout\n"))
-    }
-
-    fn wait_transfer_ok(&mut self) -> Result<(), u64> {
-        let (cc, _) = self.wait_transfer_event()?;
+    fn wait_transfer_ok(&mut self, ep: u8) -> Result<(), u64> {
+        let (cc, _) = self.wait_transfer_event(ep)?;
         if cc == trb_cc::SUCCESS || cc == trb_cc::SHORT_PACKET {
             return Ok(());
         }
@@ -1076,41 +1298,20 @@ impl Xhci {
     }
 
     /// Consumes every event that is already queued, without blocking.
-    fn drain_events(&mut self) -> Result<(), u64> {
-        while let Some(ev) = self.poll_event()? {
-            if ev.trb_type() == trb_type::PORT_STATUS_CHANGE {
-                self.on_port_change(ev.port_id())?;
-            }
+    fn drain_events(&mut self) {
+        while let Some(ev) = self.poll_event() {
+            self.on_event(&ev);
         }
-        Ok(())
     }
 
-    fn poll_event(&mut self) -> Result<Option<Trb>, u64> {
-        Ok(pop_event(
+    fn poll_event(&mut self) -> Option<Trb> {
+        pop_event(
             &mut self.events,
             self.pool_va,
             &self.regs,
             self.rt_base,
             self.evt_bus,
-        ))
-    }
-
-    fn clear_port_change(&self, port: u8) -> Result<(), u64> {
-        let off = portsc_offset(self.op_base, port);
-        let psc = self.regs.read32(off);
-        let clear = psc
-            & (portsc::CSC
-                | portsc::PEC
-                | portsc::WRC
-                | portsc::OCC
-                | portsc::PRC
-                | portsc::PLC
-                | portsc::CEC);
-        if clear != 0 {
-            let neutral = (psc & portsc::PRESERVE) | clear;
-            self.regs.write32(off, neutral);
-        }
-        Ok(())
+        )
     }
 }
 
@@ -1125,34 +1326,17 @@ impl HostController for Xhci {
             write(b"usbd: xhci port no CCS\n");
             return Err(6);
         }
-        // Power on if needed, then assert PR (preserve RWS, clear RW1C).
-        let mut v = (psc & portsc::PRESERVE) | portsc::PP | portsc::PR;
-        v |= portsc::CSC
-            | portsc::PEC
-            | portsc::WRC
-            | portsc::OCC
-            | portsc::PRC
-            | portsc::PLC
-            | portsc::CEC;
+        // Preserve RWS. The change bits stay: a connection change must reach `on_port_change`.
+        let v = (psc & portsc::PRESERVE) | portsc::PP | portsc::PR;
         self.regs.write32(off, v);
 
         let mut ped = false;
         let deadline = now() + WATCHDOG_NS;
-        loop {
+        while !self.gone {
             let s = self.regs.read32(off);
             if s & portsc::PR == 0 && s & portsc::PED != 0 {
                 ped = true;
-                // Clear PRC / CSC.
-                let clear = s
-                    & (portsc::CSC
-                        | portsc::PEC
-                        | portsc::WRC
-                        | portsc::OCC
-                        | portsc::PRC
-                        | portsc::PLC
-                        | portsc::CEC);
-                self.regs
-                    .write32(off, (s & portsc::PRESERVE) | clear | portsc::PP);
+                self.on_port_change(port.0);
                 break;
             }
             // Reset completion posts a Port Status Change event (PRC).
@@ -1176,8 +1360,11 @@ impl HostController for Xhci {
         setup: &SetupPacket,
         data: &mut [u8],
     ) -> Result<Completion, u64> {
-        if !self.addressed || addr.0 != self.slot_id {
+        if !self.dev.addressed || addr.0 != self.dev.slot_id {
             return Err(8);
+        }
+        if self.dev_gone() {
+            return Err(ERR_GONE);
         }
         let pkt = setup.encode();
         let len = setup.w_length as usize;
@@ -1194,7 +1381,7 @@ impl HostController for Xhci {
         } else {
             2
         };
-        self.enqueue_ep0(Trb::setup_stage(pkt, trt, self.ep0.cycle()))?;
+        self.enqueue_ep0(Trb::setup_stage(pkt, trt, self.dev.ep0.cycle()))?;
 
         if has_data {
             let xfer_page = self.irq.host.bus_addr(pool::XFER_BUF_OFF, 4096)?;
@@ -1220,16 +1407,16 @@ impl HostController for Xhci {
                 ctrl_bus,
                 len as u32,
                 dir_in,
-                self.ep0.cycle(),
+                self.dev.ep0.cycle(),
                 false,
             ))?;
         }
 
         // Status DIR: IN if no data or OUT data; OUT if IN data.
         let status_in = !has_data || !dir_in;
-        self.enqueue_ep0(Trb::status_stage(status_in, self.ep0.cycle(), true))?;
-        self.doorbell(self.slot_id, 1)?;
-        self.wait_transfer_ok()?;
+        self.enqueue_ep0(Trb::status_stage(status_in, self.dev.ep0.cycle(), true))?;
+        self.doorbell(self.dev.slot_id, CONTROL_DCI)?;
+        self.wait_transfer_ok(CONTROL_DCI)?;
 
         if has_data && dir_in {
             unsafe {
@@ -1247,7 +1434,7 @@ impl HostController for Xhci {
     }
 
     fn bulk_in(&mut self, ep: Endpoint, buf: &mut [u8]) -> Result<Completion, u64> {
-        if ep.addr.0 != self.slot_id || !ep.dir_in {
+        if ep.addr.0 != self.dev.slot_id || !ep.dir_in {
             return Err(8);
         }
         let actual = self.bulk_in_raw(buf).map_err(xfer_error_code)?;
@@ -1258,7 +1445,7 @@ impl HostController for Xhci {
     }
 
     fn bulk_out(&mut self, ep: Endpoint, buf: &[u8]) -> Result<Completion, u64> {
-        if ep.addr.0 != self.slot_id || ep.dir_in {
+        if ep.addr.0 != self.dev.slot_id || ep.dir_in {
             return Err(8);
         }
         let actual = self.bulk_out_raw(buf).map_err(xfer_error_code)?;
@@ -1270,6 +1457,9 @@ impl HostController for Xhci {
 }
 
 impl Xhci {
+    /// Largest bulk transfer: the pool bounce buffer.
+    pub(crate) const MAX_BULK: usize = xfer_off::DATA_LEN;
+
     /// Sends `data` on the Bulk-Only OUT endpoint through the bounce buffer.
     pub(crate) fn bulk_out_raw(&mut self, data: &[u8]) -> Result<usize, XferError> {
         let msd = self.bulk_ready(data.len())?;
@@ -1284,9 +1474,9 @@ impl Xhci {
             true,
         ))
         .map_err(|_| XferError::Device)?;
-        self.doorbell(self.slot_id, dci(msd.bulk_out.number, false))
+        self.doorbell(self.dev.slot_id, dci(msd.bulk_out.number, false))
             .map_err(|_| XferError::Device)?;
-        let residual = self.finish_bulk(data.len())?;
+        let residual = self.finish_bulk(dci(msd.bulk_out.number, false), data.len())?;
         Ok(data.len() - residual)
     }
 
@@ -1299,9 +1489,9 @@ impl Xhci {
         }
         self.enqueue_ep_in(Trb::normal(bus, buf.len() as u32, self.ep_in.cycle(), true))
             .map_err(|_| XferError::Device)?;
-        self.doorbell(self.slot_id, dci(msd.bulk_in.number, true))
+        self.doorbell(self.dev.slot_id, dci(msd.bulk_in.number, true))
             .map_err(|_| XferError::Device)?;
-        let actual = buf.len() - self.finish_bulk(buf.len())?;
+        let actual = buf.len() - self.finish_bulk(dci(msd.bulk_in.number, true), buf.len())?;
         unsafe {
             core::ptr::copy_nonoverlapping(self.data_va(), buf.as_mut_ptr(), actual);
         }
@@ -1331,7 +1521,11 @@ impl Xhci {
         };
         let index = dci(ep.number, dir_in);
         if self.ep_state(index) == EP_STATE_HALTED {
-            self.command_ok(Trb::reset_endpoint(self.slot_id, index, self.cmd.cycle()))?;
+            self.command_ok(Trb::reset_endpoint(
+                self.dev.slot_id,
+                index,
+                self.cmd.cycle(),
+            ))?;
             let ring_bus = self
                 .irq
                 .host
@@ -1341,7 +1535,7 @@ impl Xhci {
             self.command_ok(Trb::set_tr_dequeue(
                 deq,
                 cycle,
-                self.slot_id,
+                self.dev.slot_id,
                 index,
                 self.cmd.cycle(),
             ))?;
@@ -1354,7 +1548,7 @@ impl Xhci {
             w_length: 0,
         };
         let mut empty: [u8; 0] = [];
-        self.control(DeviceAddress(self.slot_id), &setup, &mut empty)
+        self.control(DeviceAddress(self.dev.slot_id), &setup, &mut empty)
             .map_err(|_| XferError::Device)?;
         Ok(())
     }
@@ -1370,7 +1564,7 @@ impl Xhci {
             w_length: 0,
         };
         let mut empty: [u8; 0] = [];
-        self.control(DeviceAddress(self.slot_id), &setup, &mut empty)
+        self.control(DeviceAddress(self.dev.slot_id), &setup, &mut empty)
             .map_err(|_| XferError::Device)?;
         self.clear_halt_ep(DataDir::In)?;
         self.clear_halt_ep(DataDir::Out)
@@ -1378,7 +1572,7 @@ impl Xhci {
 
     fn bulk_ready(&self, len: usize) -> Result<MsdInterface, XferError> {
         match self.msd {
-            Some(msd) if self.configured && len != 0 && len <= xfer_off::DATA_LEN => Ok(msd),
+            Some(msd) if !self.gone && len != 0 && len <= xfer_off::DATA_LEN => Ok(msd),
             _ => Err(XferError::Device),
         }
     }
@@ -1397,8 +1591,11 @@ impl Xhci {
     }
 
     /// Waits for the Transfer Event of a bulk TD and returns the residual byte count.
-    fn finish_bulk(&mut self, requested: usize) -> Result<usize, XferError> {
-        let (cc, residual) = self.wait_transfer_event().map_err(|_| XferError::Timeout)?;
+    fn finish_bulk(&mut self, ep: u8, requested: usize) -> Result<usize, XferError> {
+        let (cc, residual) = self.wait_transfer_event(ep).map_err(|e| match e {
+            ERR_GONE => XferError::Device,
+            _ => XferError::Timeout,
+        })?;
         match cc {
             trb_cc::SUCCESS | trb_cc::SHORT_PACKET => Ok((residual as usize).min(requested)),
             trb_cc::STALL_ERROR => Err(XferError::Stall),
@@ -1413,7 +1610,7 @@ impl Xhci {
 
     /// Endpoint state (xHCI §6.2.3.2) from the output Device Context.
     fn ep_state(&self, dci: u8) -> u32 {
-        let off = self.dev_ctx_off + dci as usize * self.ctx_stride();
+        let off = self.dev.dev_ctx_off + dci as usize * self.ctx_stride();
         unsafe { (self.pool_va.add(off) as *const u32).read_volatile() & 0x7 }
     }
 
@@ -1431,6 +1628,98 @@ impl Xhci {
             Err(XferError::Device)
         }
     }
+}
+
+impl BulkTransport for Xhci {
+    fn max_transfer(&self) -> usize {
+        Self::MAX_BULK
+    }
+
+    fn bulk_out(&mut self, data: &[u8]) -> Result<usize, XferError> {
+        self.bulk_out_raw(data)
+    }
+
+    fn bulk_in(&mut self, buf: &mut [u8]) -> Result<usize, XferError> {
+        self.bulk_in_raw(buf)
+    }
+
+    fn clear_halt(&mut self, dir: DataDir) -> Result<(), XferError> {
+        self.clear_halt_ep(dir)
+    }
+
+    fn reset_recovery(&mut self) -> Result<(), XferError> {
+        self.class_reset()
+    }
+
+    fn delay_ms(&mut self, ms: u32) {
+        retry_delay_ms(ms);
+    }
+}
+
+impl StorageHost for Xhci {
+    fn service(&mut self) {
+        let Self {
+            irq,
+            regs,
+            rt_base,
+            op_base,
+            ..
+        } = self;
+        // Clear the interrupt source first. An event that arrives later raises it again.
+        irq.reap(|| ack_source(regs, *rt_base, *op_base));
+        self.drain_events();
+        self.service_hub();
+        // After `service_hub`, because it can find out that the hub is gone.
+        if self.hub_gone && !self.behind_hub() {
+            self.drop_gone_hub();
+        }
+    }
+
+    fn attach(&mut self) -> Option<Storage> {
+        loop {
+            self.service();
+            match self.attach_next()? {
+                Ok(true) => return self.storage,
+                Ok(false) => {}
+                Err(_) => self.detach(),
+            }
+        }
+    }
+
+    fn attached(&self) -> bool {
+        self.storage.is_some() && !self.gone
+    }
+
+    fn detach(&mut self) {
+        // A port can report a change without a new connection, for example after a port error.
+        // `service_hub` reads the port next and drops the bit if nothing is connected.
+        if self.gone
+            && let Some(target) = self.target.filter(|t| t.hub_port != 0)
+            && let Some(hub) = self.hub.as_mut()
+            && hub.changed >> target.hub_port & 1 != 0
+        {
+            hub.pending |= 1 << target.hub_port;
+        }
+        self.storage = None;
+        self.msd = None;
+        let dev = core::mem::replace(&mut self.dev, Device::NONE);
+        self.disable_slot(dev);
+        self.target = None;
+        self.gone = false;
+        self.hub_watch = false;
+        if self.hub_gone {
+            self.drop_gone_hub();
+        }
+    }
+
+    fn irq_wakes(&self) -> u32 {
+        self.irq.wakes()
+    }
+}
+
+/// Bit of root `port` in the pending set. The set covers ports 1 to 63.
+fn port_bit(port: u8) -> u64 {
+    1u64.checked_shl(u32::from(port)).unwrap_or(0)
 }
 
 /// Maps a bulk failure to the old `u64` error codes of [`HostController`].

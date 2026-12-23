@@ -239,12 +239,22 @@ test-usb-bot-hub:
     USB_HUB=1 python3 scripts/qemu-usb-bot.py
 
 # devfs + peer: usbd registers /bird/dev/sda after the MSC probe, blkread checks LBA0, vfsd lists it.
-# Virt direct, virt behind usb-hub, and a no-storage break-check that must see no sda.
+# Virt direct, virt behind usb-hub, a writable medium with a host-side image compare, and a no-storage break-check that must see no sda.
 # Zero has no shell: test-zero2w-usb-bot covers its registry and peer.
 test-usb-vfs:
     STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py
     STRICT_QEMU=1 USB_HUB=1 python3 scripts/qemu-usb-vfs.py
+    STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py --write
     STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py --break
+
+# Unplug and replug over QMP: root port, hub, start without a stick, start with a slow stick, Zero DWC2. Compares the images after each run.
+test-usb-hotplug:
+    STRICT_QEMU=1 python3 scripts/qemu-usb-hotplug.py direct
+    STRICT_QEMU=1 python3 scripts/qemu-usb-hotplug.py hub
+    STRICT_QEMU=1 python3 scripts/qemu-usb-hotplug.py empty
+    STRICT_QEMU=1 python3 scripts/qemu-usb-hotplug.py slow
+    STRICT_QEMU=1 python3 scripts/qemu-usb-hotplug.py console
+    STRICT_QEMU=1 python3 scripts/qemu-zero2w-usb-hotplug.py
 
 # Guest BOT on every QEMU topology: virt direct, virt behind usb-hub (ports 1 and 3), Zero DWC2 direct.
 # A future merge that drops one of the three recipes fails here.
@@ -254,6 +264,7 @@ test-usb-guest:
     STRICT_QEMU=1 USB_HUB=1 USB_HUB_PORT=3 python3 scripts/qemu-usb-bot.py
     STRICT_QEMU=1 python3 scripts/qemu-zero2w-usb-bot.py
     just test-usb-vfs
+    just test-usb-hotplug
 
 # Build RTOS_BOARD=rpi-zero2w → target/zero2w-kernel.img and boot on QEMU raspi3ap.
 boot-zero2w:

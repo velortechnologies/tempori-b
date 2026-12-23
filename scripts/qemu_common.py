@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 
 def repo_root() -> Path:
@@ -82,6 +83,65 @@ def stream_until(proc, needles, timeout, *, echo=True):
         for n in needles:
             found[n] = found[n] or n in data
     return found, bytes(data)
+
+
+# Prompt of the Bird shell.
+PROMPT = b"bsh> "
+
+
+class Probe:
+    """A QEMU child with a growing serial buffer and a read cursor."""
+
+    def __init__(self, name: str, proc: subprocess.Popen, timeout: float) -> None:
+        self.name = name
+        self.proc = proc
+        self.timeout = timeout
+        self.data = bytearray()
+        self.cursor = 0
+
+    def until(self, marker: bytes, timeout: float | None = None) -> bytes:
+        """Returns the bytes after the cursor up to ``marker`` and moves the cursor past it."""
+        end = time.monotonic() + (self.timeout if timeout is None else timeout)
+        fd = self.proc.stdout.fileno()
+        while True:
+            at = self.data.find(marker, self.cursor)
+            if at >= 0:
+                chunk = bytes(self.data[self.cursor : at])
+                self.cursor = at + len(marker)
+                return chunk
+            left = end - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                self.fail(f"timeout waiting for {marker!r}")
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                self.fail(f"QEMU ended before {marker!r}")
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.flush()
+            self.data.extend(chunk)
+
+    def until_all(self, markers: list[bytes], timeout: float | None = None) -> bytes:
+        """Waits for every marker after the cursor, in any order. Moves the cursor past the last."""
+        start = self.cursor
+        end = start
+        for marker in markers:
+            self.cursor = start
+            self.until(marker, timeout)
+            end = max(end, self.cursor)
+        self.cursor = end
+        return bytes(self.data[start:end])
+
+    def run(self, line: bytes) -> bytes:
+        """Sends a shell line and returns the output up to the next prompt."""
+        self.proc.stdin.write(line + b"\n")
+        self.proc.stdin.flush()
+        return self.until(PROMPT)
+
+    def fail(self, why: str) -> NoReturn:
+        """Exits with ``why`` and the serial tail."""
+        raise SystemExit(
+            f"{self.name}: FAILED: {why}\n--- serial tail ---\n"
+            + bytes(self.data[-4000:]).decode("utf-8", errors="replace")
+        )
 
 
 def irq_wakes(serial: bytes) -> int:

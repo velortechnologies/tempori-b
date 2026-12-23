@@ -4,23 +4,30 @@
 //! Buffer-DMA host channels via mapped [`Regs`] MMIO. Completions are
 //! **IRQ-driven** (`HCINT.CHH` raises the core IRQ). HCDMA takes the bus address the kernel
 //! computes from the DTB `dma-ranges` ([`UsbHost::bus_addr`]).
-//! Bring-up ends once the Bulk-Only interface is configured; `service` probes the disk.
+//!
+//! [`Dwc2::bring_up()`] resets the core and powers the port. [`StorageHost::attach()`] resets the
+//! port and configures the Bulk-Only interface of a connected device. The core disables the port
+//! on a disconnect, and only a port reset enables it again. So a disabled port means that the
+//! device is gone. Every channel wait then ends at once.
+//!
+//! Limit: a hub needs split transactions, which this backend does not program.
 
 use crate::enumerate::{self, CONFIG_BUF_LEN};
+use crate::host::{ERR_GONE, Storage, StorageHost, retry_delay_ms};
 use crate::irq::UsbIrq;
 use crate::log::{write_dec, write_hex8, write_msd};
-use crate::service::Storage;
 use tempori::driver::{Regs, UsbHost};
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
 use tempori::write;
 use tempori_usb::descriptor::{self, MsdInterface};
 use tempori_usb::hc::{
-    Completion, DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE, DeviceAddress, Endpoint, HostController,
-    PortId, SetupPacket, TransferStatus,
+    Completion, DIR_DEVICE_TO_HOST, DIR_HOST_TO_DEVICE, DataToggle, DeviceAddress, Endpoint,
+    HostController, PortId, SetupPacket, TransferStatus,
 };
 use tempori_usb::irq::complete_after_irq;
-use tempori_usb::msc::{DataDir, XferError};
+use tempori_usb::msc::{BulkTransport, DataDir, XferError};
+use tempori_usb::port::take_changes;
 
 /// BCM2835/2836/2837 (and Zero 2 W / QEMU raspi3*) USB DWC2 register base.
 
@@ -58,6 +65,8 @@ const GRSTCTL_AHBIDLE: u32 = 1 << 31;
 
 const GINTMSK_HCHINT: u32 = 1 << 25;
 const GINTMSK_PRTINT: u32 = 1 << 24;
+/// Device disconnect, in `GINTSTS` (W1C) and `GINTMSK`.
+const GINT_DISCONN: u32 = 1 << 29;
 
 const HPRT0_CONNSTS: u32 = 1 << 0;
 const HPRT0_CONNDET: u32 = 1 << 1;
@@ -104,6 +113,10 @@ const FEATURE_ENDPOINT_HALT: u16 = 0;
 const EP0_MPS_INITIAL: u16 = 8;
 const REQ_SET_ADDRESS: u8 = 5;
 const REQ_SET_CONFIGURATION: u8 = 9;
+/// USB 2.0 §7.1.7.3: the connection must be stable for 100 ms before the reset.
+const DEBOUNCE_NS: u64 = 100_000_000;
+/// Port resets before a connection is given up.
+const RESET_TRIES: usize = 3;
 
 /// DMA scratch inside the USB pool (page 0).
 mod pool {
@@ -115,6 +128,12 @@ mod pool {
     pub const DATA_LEN: usize = PAGE_LEN - SECTOR_OFF;
 }
 
+/// What one channel transfer moved.
+struct Moved {
+    len: usize,
+    packets: u32,
+}
+
 /// DWC2 host controller with mapped MMIO + pool DMA buffers.
 pub struct Dwc2 {
     irq: UsbIrq,
@@ -123,16 +142,27 @@ pub struct Dwc2 {
     /// Address assigned to the MSC (0 until SET_ADDRESS).
     dev_addr: u8,
     ep0_mps: u16,
-    /// DATA0/DATA1 for bulk OUT / IN (HCTSIZ PID encoding).
-    bulk_out_pid: u32,
-    bulk_in_pid: u32,
+    /// Next data toggle of the bulk endpoints.
+    bulk_out_toggle: DataToggle,
+    bulk_in_toggle: DataToggle,
     configured: bool,
     /// Bulk-Only interface parsed from the configuration descriptor.
     msd: Option<MsdInterface>,
+    /// A connection waits for enumeration.
+    pending: bool,
+}
+
+/// How a channel wait ended.
+enum Halt {
+    /// The channel halted with these `HCINT` bits.
+    Channel(u32),
+    /// The port is disabled: the device is gone.
+    Port,
 }
 
 impl Dwc2 {
-    /// Core + port bring-up, hard-coded QEMU MSD enum, BOT READ(10) LBA0.
+    /// Resets the core, powers the port and waits for a connection. The wait is bounded: a later
+    /// connection raises the port interrupt.
     pub fn bring_up(host: UsbHost, regs: Regs, pool_va: *mut u8) -> Result<Self, u64> {
         let snps = regs.read32(GSNPSID);
         write(b"usbd: dwc2 GSNPSID=0x");
@@ -145,25 +175,42 @@ impl Dwc2 {
             pool_va,
             dev_addr: 0,
             ep0_mps: EP0_MPS_INITIAL,
-            bulk_out_pid: PID_DATA0,
-            bulk_in_pid: PID_DATA0,
+            bulk_out_toggle: DataToggle::Data0,
+            bulk_in_toggle: DataToggle::Data0,
             configured: false,
             msd: None,
+            pending: false,
         };
 
         hc.core_init()?;
         write(b"usbd: dwc2 core init\n");
 
-        hc.port_reset(PortId(1))?;
+        hc.hprt_rmw(0, HPRT0_PWR)?;
+        for _ in 0..20 {
+            // USB 2.0 §7.1.7.3: a device connects within 100 ms after VBUS is valid.
+            sleep_until(now() + 10_000_000);
+            if hc.rd(HPRT0)? & HPRT0_CONNSTS != 0 {
+                hc.pending = true;
+                break;
+            }
+        }
+        Ok(hc)
+    }
+
+    /// Resets the port, addresses the device and configures its Bulk-Only interface.
+    fn enumerate(&mut self) -> Result<(), u64> {
+        self.reset_stable_port()?;
         write(b"usbd: dwc2 port enabled\n");
 
-        hc.ep0_mps = enumerate::read_ep0_max_packet(&mut hc, DeviceAddress(0))?;
-        hc.set_address(1)?;
+        self.dev_addr = 0;
+        self.ep0_mps = EP0_MPS_INITIAL;
+        self.ep0_mps = enumerate::read_ep0_max_packet(self, DeviceAddress(0))?;
+        self.set_address(1)?;
         write(b"usbd: dwc2 addressed\n");
 
-        let device = enumerate::read_device(&mut hc, DeviceAddress(1))?;
+        let device = enumerate::read_device(self, DeviceAddress(1))?;
         let mut config = [0u8; CONFIG_BUF_LEN];
-        let len = enumerate::read_config(&mut hc, DeviceAddress(1), &mut config)?;
+        let len = enumerate::read_config(self, DeviceAddress(1), &mut config)?;
         let msd = descriptor::find_msd_bot(&config[..len]).map_err(|_| {
             write(b"usbd: dwc2 no Bulk-Only interface class=0x");
             write_hex8(device.class as u32);
@@ -171,31 +218,35 @@ impl Dwc2 {
             6u64
         })?;
         write_msd(&msd);
-        hc.set_configuration(msd.config_value as u16)?;
-        hc.msd = Some(msd);
-        hc.configured = true;
-        hc.bulk_out_pid = PID_DATA0;
-        hc.bulk_in_pid = PID_DATA0;
+        self.set_configuration(msd.config_value as u16)?;
+        self.msd = Some(msd);
+        self.configured = true;
+        self.bulk_out_toggle = DataToggle::Data0;
+        self.bulk_in_toggle = DataToggle::Data0;
         write(b"usbd: dwc2 configured\n");
-
-        Ok(hc)
+        Ok(())
     }
 
-    /// Where the configured Bulk-Only interface sits, or `None` without storage.
-    pub fn storage(&self) -> Option<Storage> {
-        self.configured.then_some(Storage {
-            backend: 2,
-            speed: 0,
-            port: 1,
-            hub_port: 0,
-        })
+    /// Waits for a stable connection and resets the port. A connection that bounces during the
+    /// reset leaves the port disabled and gets another reset.
+    fn reset_stable_port(&mut self) -> Result<(), u64> {
+        let mut result = Err(ERR_GONE);
+        for _ in 0..RESET_TRIES {
+            sleep_until(now() + DEBOUNCE_NS);
+            if self.rd(HPRT0)? & HPRT0_CONNSTS == 0 {
+                return Err(ERR_GONE);
+            }
+            result = self.port_reset(PortId(1));
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
     }
 
-    /// Prints the IRQ delivery count.
-    pub fn report_irq(&mut self) {
-        write(b"usbd: irq wakes=");
-        write_dec(self.irq.wakes());
-        write(b"\n");
+    /// Indicates whether the port is enabled. A disconnect disables it.
+    fn port_enabled(&self) -> bool {
+        self.regs.read32(HPRT0) & HPRT0_ENA != 0
     }
 
     fn core_init(&mut self) -> Result<(), u64> {
@@ -227,7 +278,7 @@ impl Dwc2 {
         ahb |= GAHBCFG_GLBL_INTR_EN | GAHBCFG_DMA_EN | GAHBCFG_HBSTLEN_INCR4;
         self.wr(GAHBCFG, ahb)?;
 
-        self.wr(GINTMSK, GINTMSK_HCHINT | GINTMSK_PRTINT)?;
+        self.wr(GINTMSK, GINTMSK_HCHINT | GINTMSK_PRTINT | GINT_DISCONN)?;
         self.wr(HAINTMSK, (1 << CH_CTRL) | (1 << CH_BULK))?;
         // Clear sticky global ints.
         let gst = self.rd(GINTSTS)?;
@@ -275,9 +326,12 @@ impl Dwc2 {
         pid: u32,
         buf_off: usize,
         len: usize,
-    ) -> Result<usize, u64> {
+    ) -> Result<Moved, u64> {
         if mps == 0 {
             return Err(3);
+        }
+        if !self.port_enabled() {
+            return Err(ERR_GONE);
         }
         let pktcnt = if len == 0 {
             1u32
@@ -317,7 +371,12 @@ impl Dwc2 {
         };
 
         if hcint & HCINT_XFRC != 0 {
-            return Ok(actual);
+            // The core counts HCTSIZ.PKTCNT down once per packet.
+            let left = hctsiz >> 19 & 0x3ff;
+            return Ok(Moved {
+                len: actual,
+                packets: pktcnt.saturating_sub(left),
+            });
         }
         if hcint & HCINT_STALL != 0 {
             write(b"usbd: dwc2 STALL ch=");
@@ -345,32 +404,39 @@ impl Dwc2 {
         Err(6)
     }
 
-    /// Waits for the channel halt interrupt (`HCINT.CHH`). The controller IRQ wakes the wait.
+    /// Waits for the channel halt interrupt (`HCINT.CHH`). The controller IRQ wakes the wait. A
+    /// lost device ends it with [`ERR_GONE`].
     fn wait_ch_halt(&mut self, ch: u8) -> Result<u32, u64> {
         let base = hc_base(ch);
-        let Self { irq, regs, .. } = self;
+        let Self {
+            irq, regs, pending, ..
+        } = self;
         let deadline = now() + WATCHDOG_NS;
         let done = complete_after_irq(
             irq,
             deadline,
             || {
                 let hcint = regs.read32(base + HCINT);
-                (hcint & HCINT_CHH != 0).then_some(hcint)
+                if hcint & HCINT_CHH != 0 {
+                    return Some(Halt::Channel(hcint));
+                }
+                (regs.read32(HPRT0) & HPRT0_ENA == 0).then_some(Halt::Port)
             },
-            || {
-                // Port changes also raise the core IRQ. Clear them so the level line can drop.
-                let hprt = regs.read32(HPRT0);
-                // ENA is write-1-to-disable: keep it clear. The change bits clear on write 1.
-                regs.write32(HPRT0, hprt & !HPRT0_ENA);
-            },
+            // Port changes also raise the core IRQ. Clear them so the level line can drop.
+            || take_port_change(regs, pending),
         );
         let hcint = match done {
-            Ok(hcint) => hcint,
-            Err(e) => {
-                write(b"usbd: dwc2 ch timeout\n");
+            Ok(Halt::Channel(hcint)) => hcint,
+            end => {
+                // Nobody waits for this channel now. Its halt must not hold the level IRQ line.
+                self.wr(base + HCINTMSK, 0)?;
                 // Best-effort halt.
                 let hcchar = self.rd(base + HCCHAR).unwrap_or(0);
                 let _ = self.wr(base + HCCHAR, hcchar | HCCHAR_CHDIS | HCCHAR_CHENA);
+                let Err(e) = end else {
+                    return Err(ERR_GONE);
+                };
+                write(b"usbd: dwc2 ch timeout\n");
                 return Err(u64::from(e));
             }
         };
@@ -434,7 +500,7 @@ impl HostController for Dwc2 {
         // Pulse W1C enable-change / connect-det so QEMU re-latches PED
         // (eggman / raspi3 bare-metal sequence).
         self.wr(HPRT0, HPRT0_PWR | HPRT0_ENCHNG | HPRT0_CONNDET)?;
-        // QEMU latches PED after the enable-change pulse; the port change IRQ is not modeled.
+        // QEMU latches PED after the enable-change pulse.
         sleep_until(now() + 5_000_000);
 
         let mut enabled = false;
@@ -508,7 +574,7 @@ impl HostController for Dwc2 {
                     );
                 }
             }
-            actual = self.channel_xfer(
+            let moved = self.channel_xfer(
                 CH_CTRL,
                 ep0,
                 self.ep0_mps,
@@ -518,6 +584,7 @@ impl HostController for Dwc2 {
                 pool::DATA_OFF,
                 data_len,
             )?;
+            actual = moved.len;
             if dir_in {
                 unsafe {
                     core::ptr::copy_nonoverlapping(
@@ -572,6 +639,9 @@ impl HostController for Dwc2 {
 }
 
 impl Dwc2 {
+    /// Largest bulk transfer: the pool bounce buffer.
+    pub(crate) const MAX_BULK: usize = pool::DATA_LEN;
+
     /// Sends `data` on the Bulk-Only OUT endpoint through the pool bounce buffer.
     pub(crate) fn bulk_out_raw(&mut self, data: &[u8]) -> Result<usize, XferError> {
         let msd = self.bulk_ready(data.len())?;
@@ -587,20 +657,20 @@ impl Dwc2 {
             number: msd.bulk_out.number,
             dir_in: false,
         };
-        let actual = self
+        let moved = self
             .channel_xfer(
                 CH_BULK,
                 ep,
                 msd.bulk_out.max_packet,
                 HCCHAR_EPTYPE_BULK,
                 false,
-                self.bulk_out_pid,
+                pid(self.bulk_out_toggle),
                 pool::SECTOR_OFF,
                 data.len(),
             )
             .map_err(xfer_error)?;
-        self.bulk_out_pid = toggle_pid(self.bulk_out_pid);
-        Ok(actual)
+        self.bulk_out_toggle = self.bulk_out_toggle.after(moved.packets);
+        Ok(moved.len)
     }
 
     /// Reads from the Bulk-Only IN endpoint through the pool bounce buffer.
@@ -611,27 +681,27 @@ impl Dwc2 {
             number: msd.bulk_in.number,
             dir_in: true,
         };
-        let actual = self
+        let moved = self
             .channel_xfer(
                 CH_BULK,
                 ep,
                 msd.bulk_in.max_packet,
                 HCCHAR_EPTYPE_BULK,
                 true,
-                self.bulk_in_pid,
+                pid(self.bulk_in_toggle),
                 pool::SECTOR_OFF,
                 buf.len(),
             )
             .map_err(xfer_error)?;
-        self.bulk_in_pid = toggle_pid(self.bulk_in_pid);
+        self.bulk_in_toggle = self.bulk_in_toggle.after(moved.packets);
         unsafe {
             core::ptr::copy_nonoverlapping(
                 self.pool_va.add(pool::SECTOR_OFF),
                 buf.as_mut_ptr(),
-                actual,
+                moved.len,
             );
         }
-        Ok(actual)
+        Ok(moved.len)
     }
 
     /// `CLEAR_FEATURE(ENDPOINT_HALT)` and a DATA0 toggle reset for the endpoint of `dir`.
@@ -653,8 +723,8 @@ impl Dwc2 {
         self.control(DeviceAddress(self.dev_addr), &setup, &mut empty)
             .map_err(|_| XferError::Device)?;
         match dir {
-            DataDir::In => self.bulk_in_pid = PID_DATA0,
-            _ => self.bulk_out_pid = PID_DATA0,
+            DataDir::In => self.bulk_in_toggle = DataToggle::Data0,
+            _ => self.bulk_out_toggle = DataToggle::Data0,
         }
         Ok(())
     }
@@ -692,6 +762,96 @@ fn xfer_error(code: u64) -> XferError {
     }
 }
 
+impl BulkTransport for Dwc2 {
+    fn max_transfer(&self) -> usize {
+        Self::MAX_BULK
+    }
+
+    fn bulk_out(&mut self, data: &[u8]) -> Result<usize, XferError> {
+        self.bulk_out_raw(data)
+    }
+
+    fn bulk_in(&mut self, buf: &mut [u8]) -> Result<usize, XferError> {
+        self.bulk_in_raw(buf)
+    }
+
+    fn clear_halt(&mut self, dir: DataDir) -> Result<(), XferError> {
+        self.clear_halt_ep(dir)
+    }
+
+    fn reset_recovery(&mut self) -> Result<(), XferError> {
+        self.class_reset()
+    }
+
+    fn delay_ms(&mut self, ms: u32) {
+        retry_delay_ms(ms);
+    }
+}
+
+impl StorageHost for Dwc2 {
+    fn service(&mut self) {
+        let Self {
+            irq, regs, pending, ..
+        } = self;
+        irq.reap(|| take_port_change(regs, pending));
+    }
+
+    fn attach(&mut self) -> Option<Storage> {
+        loop {
+            self.service();
+            if !core::mem::take(&mut self.pending) {
+                return None;
+            }
+            match self.enumerate() {
+                Ok(()) => {
+                    return Some(Storage {
+                        backend: 2,
+                        speed: 0,
+                        port: 1,
+                        hub_port: 0,
+                    });
+                }
+                Err(e) => {
+                    write(b"usbd: dwc2 port 1 skipped err=");
+                    write_dec(e as u32);
+                    write(b"\n");
+                    self.detach();
+                }
+            }
+        }
+    }
+
+    fn attached(&self) -> bool {
+        self.configured && self.port_enabled()
+    }
+
+    fn detach(&mut self) {
+        self.configured = false;
+        self.msd = None;
+        self.dev_addr = 0;
+    }
+
+    fn irq_wakes(&self) -> u32 {
+        self.irq.wakes()
+    }
+}
+
+/// Clears the port interrupt sources and records whether a new connection waits.
+fn take_port_change(regs: &Regs, pending: &mut bool) {
+    regs.write32(GINTSTS, GINT_DISCONN);
+    let port = take_changes(
+        HPRT0_W1C,
+        || regs.read32(HPRT0),
+        // ENA is write-1-to-disable: keep it clear. The change bits clear on write 1.
+        |hprt| regs.write32(HPRT0, hprt & !HPRT0_ENA),
+    );
+    if port.status & HPRT0_CONNSTS == 0 {
+        *pending = false;
+    } else if port.changes & HPRT0_CONNDET != 0 {
+        *pending = true;
+    }
+}
+
 /// Maps a bulk failure to the old `u64` error codes of [`HostController`].
 fn xfer_error_code(e: XferError) -> u64 {
     match e {
@@ -705,10 +865,10 @@ fn hc_base(ch: u8) -> u64 {
     0x500 + (ch as u64) * HC_STRIDE
 }
 
-fn toggle_pid(pid: u32) -> u32 {
-    if pid == PID_DATA0 {
-        PID_DATA1
-    } else {
-        PID_DATA0
+/// `HCTSIZ` PID encoding of a data toggle.
+fn pid(toggle: DataToggle) -> u32 {
+    match toggle {
+        DataToggle::Data0 => PID_DATA0,
+        DataToggle::Data1 => PID_DATA1,
     }
 }
