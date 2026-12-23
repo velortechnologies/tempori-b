@@ -3,7 +3,7 @@
 
 The same checks as ``qemu-usb-hotplug.py`` without a shell: pull, swap while the guest is stopped,
 and a pull in the middle of a transfer. A plug after that last pull is not covered, because QEMU
-aborts there. The second run boots without storage. After each run the
+aborts there. The last run boots without storage. After each run the
 script compares the images and checks that every new device starts with DATA0.
 
 Env: QEMU_AARCH64, QEMU_USB_HOTPLUG_TIMEOUT (seconds per wait, default 60).
@@ -90,7 +90,9 @@ def main() -> int:
         raise SystemExit(f"{NAME}: QEMU missing; set QEMU_AARCH64")
     timeout = float(os.environ.get("QEMU_USB_HOTPLUG_TIMEOUT", "60"))
     img = build_kernel_img(root)
-    for scenario in (with_storage, empty):
+    # `usbd` and its clients run on the last shared core. The device IRQ arrives on core 1, so two
+    # cores test the local delivery and four cores the remote one.
+    for scenario, cores in ((with_storage, 2), (with_storage, 4), (empty, 4)):
         # A unix socket path has a short limit, so the directory sits in /tmp.
         with tempfile.TemporaryDirectory(prefix="usb-hp-", dir="/tmp") as directory:
             tmp = Path(directory)
@@ -101,7 +103,8 @@ def main() -> int:
                 image = ensure_smoke_image(tmp / "boot.img")
                 extra += zero2w_usb_device_args(image, readonly=False)
             dtb = build_dtb(tmp / "zero2w.dtb")
-            cmd = zero2w_qemu_argv(img, dtb, initrd, "smp=2 user=usb", extra, qemu=qemu)
+            bootargs = f"smp={cores} user=usb"
+            cmd = zero2w_qemu_argv(img, dtb, initrd, bootargs, extra, qemu=qemu)
             proc = subprocess.Popen(
                 cmd,
                 cwd=root,
@@ -126,7 +129,7 @@ def main() -> int:
             problem = toggle_problem((tmp / "trace").read_text())
             if problem:
                 probe.fail(problem)
-        print(f"{NAME}: PASS ({scenario.__name__})", flush=True)
+        print(f"{NAME}: PASS ({scenario.__name__}, smp={cores})", flush=True)
     return 0
 
 

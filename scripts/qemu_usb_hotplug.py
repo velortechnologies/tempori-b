@@ -87,10 +87,15 @@ class Guest:
         self.expect_removed()
 
     def pull_busy(self, port: str) -> None:
-        """Pulls a stick in the middle of a transfer."""
-        # 2 KiB/s: one block takes 250 ms, so a transfer is in flight at any time.
-        self.plug("slow", port, SMALL_MIB, bps=2048)
-        self.probe.until(b"usbd: registered sda")
+        """Pulls a stick in the middle of a transfer of the holding client.
+
+        The client shares its core with `usbd`. An interrupt that `usbd` leaves active can keep
+        `usbd` running, and then `hold gone OK` never comes.
+        """
+        self.plug("slow", port, SMALL_MIB, bps=0)
+        self.expect_present(SMALL_MIB)
+        # 512 B/s: one block takes 1 s, so a transfer is in flight at any time.
+        self.qmp.throttle("slow", 512)
         time.sleep(1)
         start = time.monotonic()
         self.qmp.unplug("slow")
@@ -98,7 +103,7 @@ class Guest:
         took = time.monotonic() - start
         if took > BUSY_LIMIT_S:
             self.probe.fail(f"the pull during a transfer took {took:.2f} s")
-        self.probe.until(b"usbinit: removed /bird/dev/sda")
+        self.probe.until_all(REMOVED[1:])
 
     def pull_after_other_change(self, port: str, other: str) -> None:
         """Pulls a stick in the transfer in which another port of the hub changed."""

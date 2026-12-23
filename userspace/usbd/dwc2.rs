@@ -428,6 +428,8 @@ impl Dwc2 {
         let hcint = match done {
             Ok(Halt::Channel(hcint)) => hcint,
             end => {
+                // Nobody waits for this channel now. Its halt must not hold the level IRQ line.
+                self.wr(base + HCINTMSK, 0)?;
                 // Best-effort halt.
                 let hcchar = self.rd(base + HCCHAR).unwrap_or(0);
                 let _ = self.wr(base + HCCHAR, hcchar | HCCHAR_CHDIS | HCCHAR_CHENA);

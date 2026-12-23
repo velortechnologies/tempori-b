@@ -116,6 +116,8 @@ loop waits for the controller IRQ, the registry and the clients. See
 2. A transfer in flight ends at once with `ERR_GONE`. It does not wait for the watchdog.
    The hub endpoint is armed again after each report, also during a transfer. So a
    change on one hub port does not hide a later pull on another port.
+   DWC2 masks the interrupt of the abandoned channel before it halts the channel.
+   Otherwise the halt holds the level line, and `usbd` runs without end.
 3. xHCI runs Disable Slot for the lost device. A lost hub takes its devices with it.
 4. `usbd` prints `usbd: sda removed` and sends `REMOVED` to the registry.
 5. A new connection must stay stable for 100 ms. Then `usbd` resets the port,
