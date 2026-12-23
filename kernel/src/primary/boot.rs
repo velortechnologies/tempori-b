@@ -55,7 +55,7 @@ pub(super) fn run(dtb: *const u8) -> ! {
             kernel::bsp::uart::puts(e);
             panic!("bad SMP configuration")
         });
-        #[cfg(any(board = "qemu_virt", board = "rpi4"))]
+        #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
         if bootargs
             .split(|b| b.is_ascii_whitespace() || *b == 0)
             .any(|s| s == b"mm=probe")

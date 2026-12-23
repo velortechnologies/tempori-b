@@ -84,7 +84,7 @@ pub(super) fn call(i: usize, a: u64, b: u64, c: u64) -> Result<u64, u64> {
             w(b as usize, c as u32)
         }
         (2, 0) => return init(base),
-        (3, 0) if STARTED.load(Acquire) != 0 => lines::arm(2),
+        (3, 0) if STARTED.load(Acquire) != 0 => lines::arm(Device::Genet),
         (4, _) if STARTED.load(Acquire) != 0 => {
             let n = r(0x300c) & 65535;
             if r(0x3008) & 65535 == n {
