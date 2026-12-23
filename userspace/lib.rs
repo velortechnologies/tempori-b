@@ -11,6 +11,8 @@ pub use abi::*;
 #[path = "netd/ether.rs"]
 mod ether;
 #[cfg(test)]
+mod line;
+#[cfg(test)]
 mod link;
 
 #[cfg(test)]

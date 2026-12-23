@@ -417,6 +417,8 @@ pub mod driver;
 
 #[path = "link.rs"]
 pub mod link;
+
+pub mod line;
 #[path = "virtio.rs"]
 pub mod virtio;
 

@@ -10,11 +10,12 @@
 //! present at its open. Its requests get `Gone` after that disk is unplugged.
 
 use crate::host::{Storage, StorageHost};
-use crate::log::{log_msc_error, write_dec};
+use crate::log::log_msc_error;
 use tempori::block::{BLOCK_LEN, PAGE_LEN, Reply, Request, Status};
 use tempori::bpoll::{Bpoll, Event, Fd, HANGUP, READABLE, Token};
 use tempori::devfs::{NO_DEVICE, REGISTER, REMOVED, SDA_ID};
 use tempori::dynamic::{Interrupt, recv, send, send_until};
+use tempori::line::Line;
 use tempori::process::Pid;
 use tempori::process::now;
 use tempori::shm::{self, Access, Handle};
@@ -233,15 +234,14 @@ fn probe<H: StorageHost>(host: &mut H) -> Option<Disk<&mut H>> {
         write(b"usbd: unsupported block length\n");
         return None;
     }
-    write(b"usbd: msc ready blocks=");
-    write_dec(disk.blocks() as u32);
-    write(b" block=");
-    write_dec(disk.block_len());
-    write(b"\n");
+    let mut ready = Line::new(b"usbd: msc ready blocks=")
+        .dec(disk.blocks())
+        .text(b" block=")
+        .dec(disk.block_len().into());
+    write(ready.bytes());
     disk.transport_mut().service();
-    write(b"usbd: irq wakes=");
-    write_dec(disk.transport_mut().irq_wakes());
-    write(b"\n");
+    let wakes = disk.transport_mut().irq_wakes();
+    write(Line::new(b"usbd: irq wakes=").dec(wakes.into()).bytes());
     Some(disk)
 }
 

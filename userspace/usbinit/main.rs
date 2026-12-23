@@ -27,6 +27,7 @@ use tempori::{
     driver::{Device, grant},
     dynamic::*,
     exit, inspect,
+    line::Line,
     process::*,
     write,
 };
@@ -82,20 +83,6 @@ fn spawn_held(path: &[u8], cpu: u8, arg: u64) -> Pid {
     }
     .spawn(path, arg)
     .unwrap()
-}
-
-fn write_dec(mut v: u64) {
-    let mut buf = [0u8; 20];
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (v % 10) as u8;
-        v /= 10;
-        if v == 0 {
-            break;
-        }
-    }
-    write(&buf[i..]);
 }
 
 fn fail(msg: &[u8], code: u64) -> ! {
@@ -225,9 +212,9 @@ impl Supervisor {
             match self.notices.push(word) {
                 Ok(None) => {}
                 Ok(Some(Notice::Registered(sda))) => {
-                    write(b"usbinit: registered /bird/dev/sda blocks=");
-                    write_dec(sda.blocks);
-                    write(b"\n");
+                    let mut line =
+                        Line::new(b"usbinit: registered /bird/dev/sda blocks=").dec(sda.blocks);
+                    write(line.bytes());
                     self.generation += 1;
                     self.sda = Some(sda);
                 }

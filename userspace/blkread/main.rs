@@ -18,6 +18,7 @@ use tempori::{
     devfs::SDA_ID,
     dynamic::sleep_until,
     exit,
+    line::Line,
     process::now,
     write,
 };
@@ -109,25 +110,13 @@ fn check_write(dev: &mut BlockDevice) -> Result<(), Error> {
     Ok(())
 }
 
-fn write_dec(mut v: u64) {
-    let mut buf = [0u8; 20];
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (v % 10) as u8;
-        v /= 10;
-        if v == 0 {
-            break;
-        }
-    }
-    write(&buf[i..]);
-}
-
 /// Reads in a loop until the disk is unplugged. The old session must stay refused.
 fn hold_disk(dev: &mut BlockDevice) -> Result<(), Error> {
-    write(b"blkread: hold open blocks=");
-    write_dec(dev.blocks());
-    write(b"\n");
+    write(
+        Line::new(b"blkread: hold open blocks=")
+            .dec(dev.blocks())
+            .bytes(),
+    );
     let mut block = [0u8; BLOCK_LEN];
     loop {
         match dev.read(0, &mut block, deadline()) {
