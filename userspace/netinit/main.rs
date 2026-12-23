@@ -13,11 +13,8 @@ use tempori::{
 const DRIVER: &[u8] = b"/sbin/virtio-netd";
 fn launch(cpu: u8, peer: Option<Pid>, path: &[u8], mode: u64) -> Pid {
     Launch {
-        cpu,
-        priority: 12,
-        policy: Policy::Fifo,
-        held: true,
         peer,
+        ..Launch::held(cpu)
     }
     .spawn(path, mode)
     .unwrap()

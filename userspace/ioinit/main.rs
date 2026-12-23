@@ -2,15 +2,7 @@
 #![no_main]
 use tempori::{dynamic::*, exit, header::*, process::*, write};
 fn start(path: &[u8], dev: Device, cpu: u8) -> Pid {
-    let p = Launch {
-        cpu,
-        priority: 12,
-        policy: Policy::Fifo,
-        held: true,
-        peer: None,
-    }
-    .spawn(path, 0)
-    .unwrap();
+    let p = Launch::held(cpu).spawn(path, 0).unwrap();
     grant(p, dev).unwrap();
     assert_eq!(grant(p, dev), Err(2));
     resume(p).unwrap();

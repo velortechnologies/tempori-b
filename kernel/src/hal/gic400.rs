@@ -15,6 +15,10 @@ const GICD_ICFGR1: u64 = GICD_BASE + 0xC04;
 const GICD_TYPER: u64 = GICD_BASE + 0x004;
 const GICD_IIDR: u64 = GICD_BASE + 0x008;
 const GICD_ISPENDR0: u64 = GICD_BASE + 0x200;
+#[cfg(board = "rpi4")]
+const GICD_ICPENDR0: u64 = GICD_BASE + 0x280;
+#[cfg(board = "rpi4")]
+const GICD_ITARGETSR: u64 = GICD_BASE + 0x800;
 
 const GICC_CTLR: u64 = GICC_BASE;
 const GICC_PMR: u64 = GICC_BASE + 0x04;
@@ -109,4 +113,36 @@ pub fn send_mail(cpu: usize) {
     assert!(cpu < 4);
     unsafe { asm!("dsb ishst", options(nostack)) };
     mmio::write32(GICD_BASE + 0xf00, (1u32 << (16 + cpu)) | MAIL_SGI);
+}
+
+/// Shared peripheral interrupt lines.
+#[cfg(board = "rpi4")]
+pub mod spi {
+    use super::*;
+
+    fn write(base: u64, intid: u32) {
+        mmio::write32(base + 4 * u64::from(intid / 32), 1 << (intid % 32));
+        unsafe { asm!("dsb sy", options(nostack)) }
+    }
+
+    /// Masks the line.
+    pub fn mask(intid: u32) {
+        write(GICD_ICENABLER0, intid)
+    }
+
+    /// Unmasks the line.
+    pub fn unmask(intid: u32) {
+        write(GICD_ISENABLER0, intid)
+    }
+
+    /// Routes the masked line to `cpu` at priority `0xa0` and drops a latched state.
+    pub fn route(intid: u32, cpu: usize) {
+        assert!((32..1020).contains(&intid) && cpu < 4);
+        unsafe {
+            ((GICD_ITARGETSR + u64::from(intid)) as *mut u8).write_volatile(1 << cpu);
+            ((GICD_IPRIORITYR + u64::from(intid)) as *mut u8).write_volatile(0xa0);
+            asm!("dsb sy", options(nostack));
+        }
+        write(GICD_ICPENDR0, intid)
+    }
 }

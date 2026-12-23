@@ -2,10 +2,12 @@
 from importlib import import_module
 import sys
 import re
+
+from board import BOARD, run_bird
 capture = import_module("smp-pair").capture
 for n in range(int(sys.argv[1]) if len(sys.argv)>1 else 1):
-    for flags in ("smp=3", "smp=8 isolated=2 dedicated=3"):
-        out = capture(["./run-bird", *flags.split(), "user=dynamic"], b"] 0: ready")
+    for flags in ("smp=3", BOARD.dynamic):
+        out = capture(run_bird(f"{flags} user=dynamic"), b"] 0: ready")
         shm_base=(1<<32)+(32<<21)
         faults=[(int(ec),int(iss),int(far)) for ec,iss,far in
                 re.findall(r"dyn: fault EC=(\d+) ISS=(\d+) FAR=(\d+)",out)
@@ -45,7 +47,7 @@ for n in range(int(sys.argv[1]) if len(sys.argv)>1 else 1):
             raise SystemExit(out[-1600:])
         print(n+1, flags, "OK",flush=True)
 
-out = capture(["./run-bird", "smp=3", "dynroot=/sbin/dyninit"], b"dyn: scoped kill + PID reuse OK")
+out = capture(run_bird("smp=3 dynroot=/sbin/dyninit"), b"dyn: scoped kill + PID reuse OK")
 if "0: ready" not in out or "blocking send + timeout OK" not in out:
     raise SystemExit(out[-1600:])
 print("ordinary dynroot boot OK", flush=True)

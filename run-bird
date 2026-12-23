@@ -7,6 +7,21 @@ if [ "$(id -u)" = 0 ]; then
 fi
 export RTOS_BOARD=qemu-virt RTOS_KERNEL_RELEASE=1
 unset CARGO_TARGET_DIR
+# --zero2w is short for TEMPORI_BOARD=zero2w, which the smoke scripts set.
+board=${TEMPORI_BOARD:-virt}
+case "${1:-}" in
+    --zero2w) shift; board=zero2w;;
+    --pi4-ramfs) board=virt;;
+esac
+case "$board" in
+    virt) zero=false;;
+    zero2w)
+        zero=true
+        export RTOS_BOARD=rpi-zero2w
+        if [ "$#" = 0 ]; then set -- smp=4 user=bsh; fi
+        python3 scripts/qemu-zero2w-boot.py check "$@";;
+    *) echo "run-bird: TEMPORI_BOARD=$board: use virt or zero2w" >&2; exit 1;;
+esac
 pi4=false
 if [ "${1:-}" = --pi4-ramfs ]; then
     shift
@@ -15,7 +30,7 @@ if [ "${1:-}" = --pi4-ramfs ]; then
 fi
 tmp=$(mktemp -d)
 mkdir "$tmp/bin"
-trap 'rm -f "$tmp"/bin/*; rmdir "$tmp/bin"; rm -f "$tmp/libtempori_cia402.rlib" "$tmp/motor-demo" "$tmp/motor-mode" "$tmp/motor-bench" "$tmp/libtempori_tgz.rlib" "$tmp/libtempori_bare_sdk.rlib" "$tmp/encoder" "$tmp/devinit" "$tmp/dhcpd" "$tmp/cyw43455" "$tmp/broadcom-genet" "$tmp/ethercatd" "$tmp/ecprobe" "$tmp/ecat-ctl" "$tmp/imuread" "$tmp/imud" "$tmp/ioinit" "$tmp/gpiod" "$tmp/i2cd" "$tmp/libtempori.rlib" "$tmp/libtempori_usb.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/usbinit" "$tmp/usbd" "$tmp/blkread" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd" "$tmp/udpd" "$tmp/bareio" "$tmp/bclient" "$tmp/broot" "$tmp/vfsd" "$tmp/barectl" "$tmp/bareignore" "$tmp/beacon"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp"/bin/*; rmdir "$tmp/bin"; rm -f "$tmp/libtempori_cia402.rlib" "$tmp/motor-demo" "$tmp/motor-mode" "$tmp/motor-bench" "$tmp/libtempori_tgz.rlib" "$tmp/libtempori_bare_sdk.rlib" "$tmp/encoder" "$tmp/devinit" "$tmp/dhcpd" "$tmp/cyw43455" "$tmp/broadcom-genet" "$tmp/ethercatd" "$tmp/ecprobe" "$tmp/ecat-ctl" "$tmp/imuread" "$tmp/imud" "$tmp/ioinit" "$tmp/i2ccheck" "$tmp/gpiod" "$tmp/i2cd" "$tmp/libtempori.rlib" "$tmp/libtempori_usb.rlib" "$tmp/init" "$tmp/bsh" "$tmp/ls" "$tmp/env" "$tmp/cat" "$tmp/capd" "$tmp/captest" "$tmp/procd" "$tmp/pltest" "$tmp/bird" "$tmp/ascheck" "$tmp/aschild" "$tmp/dyninit" "$tmp/dynchild" "$tmp/barecheck" "$tmp/barefault" "$tmp/drvinit" "$tmp/uartd" "$tmp/dmad" "$tmp/usbinit" "$tmp/usbd" "$tmp/blkread" "$tmp/netinit" "$tmp/virtio-netd" "$tmp/netd" "$tmp/udpd" "$tmp/bareio" "$tmp/bclient" "$tmp/broot" "$tmp/vfsd" "$tmp/barectl" "$tmp/bareignore" "$tmp/beacon"; rmdir "$tmp"' EXIT
 opts=""; case " $* " in *" user=devfs "*) opts="--cfg pi_lab";; esac
 rustc $opts --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes userspace/lib.rs -o "$tmp/libtempori.rlib"
 rustc -D warnings --edition 2024 --target aarch64-unknown-none-softfloat --crate-name tempori_usb --crate-type rlib -C panic=abort -C opt-level=z -C embed-bitcode=yes tempori-usb/src/lib.rs -o "$tmp/libtempori_usb.rlib"
@@ -26,7 +41,7 @@ if "$pi4" || [ -n "$opts" ] || [ "${TEMPORI_MOTOR_SIM:-0}" = 1 ]; then
 fi
 apps="init bsh ls env cat capd procd"
 case " $* " in *" user=nettest "*) apps="$apps dhcpd";; esac
-case " $* " in *" user=devfs "*) apps="$apps motor-demo motor-mode motor-bench encoder devinit dhcpd cyw43455 broadcom-genet ethercatd ecprobe ecat-ctl netd udpd imuread imud gpiod i2cd vfsd";; *" dynroot=/sbin/ioinit "*) apps="$apps ioinit gpiod i2cd";; esac
+case " $* " in *" user=devfs "*) apps="$apps motor-demo motor-mode motor-bench encoder devinit dhcpd cyw43455 broadcom-genet ethercatd ecprobe ecat-ctl netd udpd imuread imud gpiod i2cd vfsd";; *" dynroot=/sbin/ioinit "*) apps="$apps ioinit gpiod i2cd";; *" dynroot=/sbin/i2ccheck "*) apps="$apps i2ccheck i2cd";; esac
 case " $* " in *" user=unified "*) apps="$apps vfsd virtio-netd netd udpd beacon";; *" user=bsh "*|"  ") apps="$apps vfsd";; esac
 for word do case "$word" in user=dynamic|dynroot=*) apps="$apps dyninit dynchild";; user=aspace) apps="$apps ascheck aschild";; user=bird) apps="$apps bird pltest";; user=proc) apps="$apps pltest";; user=caps) apps="$apps captest";; esac; done
 case " $* " in *" user=net "*|*" user=nettest "*) apps="$apps netinit virtio-netd netd udpd";; esac
@@ -86,6 +101,10 @@ exit 0
 fi
 export TEMPORI_BIN="$tmp"
 export TEMPORI_INIT="$tmp/init"
+if "$zero"; then
+    python3 scripts/qemu-zero2w-boot.py bird "$@"
+    exit
+fi
 if [ "$#" = 0 ]; then set -- smp=8 user=bsh; fi
 echo 'Tempori-B | QEMU AArch64 | exit: Ctrl+A then X'
 python3 scripts/qemu-boot.py "$@"

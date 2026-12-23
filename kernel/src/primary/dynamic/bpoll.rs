@@ -16,7 +16,10 @@ enum Kind {
     Ipc(u64),
     Signals(u64),
     Irq(u64),
-    Reader { writer: u64, data: Option<u64> },
+    Reader {
+        writer: u64,
+        data: Option<u64>,
+    },
     Writer(u64),
     File(&'static [u8]),
     Directory(kernel::ramfs::Dir),
@@ -238,19 +241,29 @@ impl Table {
         Ok((n, until))
     }
 }
+/// Indicates whether some lease of this board covers interrupt `line`.
+pub(super) fn irq_exists(line: u64) -> bool {
+    #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
+    if header::lines::exists(line) {
+        return true;
+    }
+    cfg!(not(board = "rpi4")) && kernel::driver_policy::line_device(line).is_some()
+}
 /// Indicates whether task `i` may wait for interrupt `line`: it leads the process that owns the
 /// device lease of the line.
 pub(super) fn irq_ok(i: usize, line: u64) -> bool {
+    #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
+    if header::lines::allowed(i, line) {
+        return true;
+    }
     #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
+    if leader(i)
+        && kernel::driver_policy::line_device(line)
+            .is_some_and(|dev| driver::device(DIR[i].pid.load(Acquire)) == Some(dev))
     {
-        leader(i)
-            && kernel::driver_policy::line_device(line)
-                .is_some_and(|dev| driver::device(DIR[i].pid.load(Acquire)) == Some(dev))
+        return true;
     }
-    #[cfg(board = "rpi4")]
-    {
-        header::lines::allowed(i, line)
-    }
+    false
 }
 // Recheck after publishing the sleep intent. A mutation invalidates the
 // previously computed alarm, even when it did not make a descriptor ready.

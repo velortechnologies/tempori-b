@@ -487,11 +487,10 @@ pub unsafe fn prepare_jobs(
             dynamic::driver::ENABLE.store(1, Release)
         }
         assert!(plan.count > 1 && plan.roles[1] == Role::Shared);
-        #[cfg(board = "rpi4")]
-        if (root == b"/sbin/ioinit" || devfs)
-            && boot
-                .split(|b| b.is_ascii_whitespace() || *b == 0)
-                .any(|s| s == b"drivers=header")
+        #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
+        if boot
+            .split(|b| b.is_ascii_whitespace() || *b == 0)
+            .any(|s| s == b"drivers=header")
         {
             dynamic::header::ENABLE.store(1, Release);
         }
@@ -1189,7 +1188,7 @@ pub(crate) fn shell_metric(key: u64, cpu: u64) -> u64 {
         4 => stats::query(cpu, Some(kernel::bsp::PPI_ARCH_TIMER as u64))
             .map_or(u64::MAX, |row| row[2]),
         5 => dynamic::contexts(),
-        #[cfg(board = "qemu_virt")]
+        #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         6 => dynamic::driver::leases(),
         #[cfg(board = "rpi4")]
         6 => 0,

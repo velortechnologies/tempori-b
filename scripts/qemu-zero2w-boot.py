@@ -18,79 +18,35 @@ Subcommands:
   probe  — build, boot, require stage0 banner + Board + CurrentEL=1 + DWC2
            HPRT0
   run    — interactive QEMU (default)
+  check  — refuse boot arguments that the board cannot run
+  bird   — boot the userspace that ``./run-bird --zero2w`` built (``TEMPORI_INIT``,
+           ``TEMPORI_BIN``) with the remaining arguments as boot arguments
 """
 
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
-from qemu_common import find_qemu, kernel_elf, repo_root
-from qemu_zero2w import build_dtb, zero2w_qemu_argv
+from qemu_common import find_qemu, repo_root
+from qemu_zero2w import (
+    build_dtb,
+    build_kernel_img,
+    cpu_count,
+    i2c_bus_control_args,
+    i2c_device_args,
+    i2c_eeprom,
+    profile_problem,
+    run_machine,
+    zero2w_qemu_argv,
+)
 from qemu_usb import ensure_smoke_image, smoke_image_path, zero2w_usb_device_args
-
-BOARD = "rpi-zero2w"
-IMG_NAME = "zero2w-kernel.img"
-
-
-def find_objcopy() -> str:
-    env = os.environ.get("OBJCOPY")
-    if env and shutil.which(env):
-        return env
-    sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
-    for p in Path(sysroot).joinpath("lib/rustlib").rglob("llvm-objcopy"):
-        if p.is_file() and os.access(p, os.X_OK):
-            return str(p)
-    for name in ("rust-objcopy", "llvm-objcopy", "aarch64-linux-gnu-objcopy"):
-        found = shutil.which(name)
-        if found:
-            return found
-    raise SystemExit("qemu-zero2w-boot: no objcopy (set OBJCOPY=… or install llvm-tools)")
-
-
-def elf_path(root: Path, *, release: bool) -> Path:
-    return kernel_elf(root, release=release)
-
-
-def img_path(root: Path) -> Path:
-    return root / "target" / IMG_NAME
-
-
-def build(root: Path) -> Path:
-    release = os.environ.get("RTOS_KERNEL_RELEASE") == "1"
-    if os.environ.get("NO_BUILD") != "1":
-        cmd = [
-            "cargo",
-            "build",
-            "-p",
-            "kernel",
-            "--target",
-            "aarch64-unknown-none-softfloat",
-        ]
-        if release:
-            cmd.append("--release")
-        env = dict(os.environ, RTOS_BOARD=BOARD)
-        subprocess.run(cmd, cwd=root, check=True, env=env)
-
-    elf = elf_path(root, release=release)
-    if not elf.is_file():
-        raise SystemExit(f"qemu-zero2w-boot: missing ELF {elf}")
-
-    out = img_path(root)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    objcopy = find_objcopy()
-    subprocess.run(
-        [objcopy, "--strip-all", "-O", "binary", str(elf), str(out)],
-        check=True,
-    )
-    print(f"image: {out} ({out.stat().st_size} bytes)", flush=True)
-    return out
-
+from usermode1_common import write_initrd_tar
 
 def _usb_attach() -> bool:
     return os.environ.get("USB_ATTACH", "") in ("1", "true", "yes")
@@ -104,7 +60,9 @@ def _usb_readonly() -> bool:
     return os.environ.get("USB_RW", "") not in ("1", "true", "yes")
 
 
-def qemu_cmd(root: Path, img: Path) -> list[str]:
+def qemu_cmd(
+    root: Path, img: Path, *, initrd: Path | None = None, words: Sequence[str] = (), tmp: Path | None = None
+) -> list[str]:
     qemu = find_qemu()
     if qemu is None:
         raise SystemExit("qemu-zero2w-boot: QEMU missing; set QEMU_AARCH64")
@@ -113,14 +71,25 @@ def qemu_cmd(root: Path, img: Path) -> list[str]:
         image = Path(os.environ["USB_IMAGE"]) if os.environ.get("USB_IMAGE") else smoke_image_path(root)
         ensure_smoke_image(image)
         extra = zero2w_usb_device_args(image, hub=_usb_hub(), readonly=_usb_readonly())
-    dtb = build_dtb(Path(tempfile.mkdtemp(prefix="zero2w-dtb-")) / "zero2w.dtb")
-    return zero2w_qemu_argv(img, dtb, None, "", extra, qemu=qemu)
+    tmp = tmp or Path(tempfile.mkdtemp(prefix="zero2w-dtb-"))
+    if "drivers=header" in words:
+        eeprom = tmp / "i2c.bin"
+        eeprom.write_bytes(i2c_eeprom())
+        extra += i2c_device_args(eeprom) + i2c_bus_control_args(tmp)
+    # Same switches as for QEMU virt: 48 free pages, or two reserved pages at the top.
+    starved = os.environ.get("TEMPORI_AS_OOM") == "1" and "user=aspace" in words
+    dtb = build_dtb(
+        tmp / "zero2w.dtb",
+        free_pages=48 if starved else None,
+        reserved_top=2 if os.environ.get("TEMPORI_TEST_RESERVE_TOP") == "1" else 0,
+    )
+    return zero2w_qemu_argv(img, dtb, initrd, " ".join(words), extra, qemu=qemu)
 
 
 def cmd_probe(root: Path) -> int:
     import select
 
-    img = build(root)
+    img = build_kernel_img(root, smp=False)
     timeout = float(os.environ.get("ZERO2W_TIMEOUT", "8"))
     cmd = qemu_cmd(root, img)
     proc = subprocess.Popen(
@@ -192,12 +161,31 @@ def cmd_probe(root: Path) -> int:
 
 
 def cmd_run(root: Path) -> int:
-    img = build(root)
+    img = build_kernel_img(root, smp=False)
     print(
         "Tempori-B | QEMU raspi3ap (Zero 2 W) | exit: Ctrl+A then X",
         flush=True,
     )
     return subprocess.run(qemu_cmd(root, img), cwd=root).returncode
+
+
+def check_profile(words: list[str]) -> None:
+    problem = profile_problem(words)
+    if problem:
+        raise SystemExit(f"qemu-zero2w-boot: {problem}")
+
+
+def cmd_bird(root: Path, words: list[str]) -> int:
+    check_profile(words)
+    img = build_kernel_img(root, smp=cpu_count(words) > 1)
+    with tempfile.TemporaryDirectory(prefix="zero2w-bird-") as directory:
+        tmp = Path(directory)
+        initrd = tmp / "initrd.tar"
+        write_initrd_tar(
+            str(initrd), Path(os.environ["TEMPORI_INIT"]).read_bytes(), Path(os.environ["TEMPORI_BIN"])
+        )
+        cmd = qemu_cmd(root, img, initrd=initrd, words=words, tmp=tmp)
+        return run_machine(cmd, root, stopped=tmp if "drivers=header" in words else None)
 
 
 def main() -> int:
@@ -207,13 +195,19 @@ def main() -> int:
         print(__doc__)
         return 0
     if action == "build":
-        build(root)
+        build_kernel_img(root, smp=False)
         return 0
     if action == "probe":
         return cmd_probe(root)
     if action == "run":
         return cmd_run(root)
-    raise SystemExit(f"unknown action {action!r}; use build|probe|run")
+    words = " ".join(sys.argv[2:]).split()
+    if action == "check":
+        check_profile(words)
+        return 0
+    if action == "bird":
+        return cmd_bird(root, words)
+    raise SystemExit(f"unknown action {action!r}; use build|probe|run|check|bird")
 
 
 if __name__ == "__main__":

@@ -15,9 +15,10 @@
 use crate::enumerate::{self, CONFIG_BUF_LEN};
 use crate::host::{ERR_GONE, Storage, StorageHost, retry_delay_ms};
 use crate::irq::UsbIrq;
-use crate::log::{write_dec, write_hex8, write_msd};
+use crate::log::log_msd;
 use tempori::driver::{Regs, UsbHost};
 use tempori::dynamic::sleep_until;
+use tempori::line::Line;
 use tempori::process::now;
 use tempori::write;
 use tempori_usb::descriptor::{self, MsdInterface};
@@ -165,9 +166,7 @@ impl Dwc2 {
     /// connection raises the port interrupt.
     pub fn bring_up(host: UsbHost, regs: Regs, pool_va: *mut u8) -> Result<Self, u64> {
         let snps = regs.read32(GSNPSID);
-        write(b"usbd: dwc2 GSNPSID=0x");
-        write_hex8(snps);
-        write(b"\n");
+        write(Line::new(b"usbd: dwc2 GSNPSID=0x").hex(snps, 8).bytes());
 
         let mut hc = Self {
             irq: UsbIrq::new(host),
@@ -212,12 +211,14 @@ impl Dwc2 {
         let mut config = [0u8; CONFIG_BUF_LEN];
         let len = enumerate::read_config(self, DeviceAddress(1), &mut config)?;
         let msd = descriptor::find_msd_bot(&config[..len]).map_err(|_| {
-            write(b"usbd: dwc2 no Bulk-Only interface class=0x");
-            write_hex8(device.class as u32);
-            write(b"\n");
+            write(
+                Line::new(b"usbd: dwc2 no Bulk-Only interface class=0x")
+                    .hex(device.class as u32, 8)
+                    .bytes(),
+            );
             6u64
         })?;
-        write_msd(&msd);
+        log_msd(&msd);
         self.set_configuration(msd.config_value as u16)?;
         self.msd = Some(msd);
         self.configured = true;
@@ -379,28 +380,32 @@ impl Dwc2 {
             });
         }
         if hcint & HCINT_STALL != 0 {
-            write(b"usbd: dwc2 STALL ch=");
-            write_dec(ch as u32);
-            write(b"\n");
+            write(
+                Line::new(b"usbd: dwc2 STALL ch=")
+                    .dec(u64::from(ch))
+                    .bytes(),
+            );
             return Err(ERR_STALL);
         }
         if hcint & (HCINT_XACTERR | HCINT_BBLERR) != 0 {
-            write(b"usbd: dwc2 xact/babble hcint=0x");
-            write_hex8(hcint);
-            write(b"\n");
+            write(
+                Line::new(b"usbd: dwc2 xact/babble hcint=0x")
+                    .hex(hcint, 8)
+                    .bytes(),
+            );
             return Err(6);
         }
         // NAK on bulk/control: core may auto-retry; if we halted with only NAK,
         // treat as retryable failure.
         if hcint & HCINT_NAK != 0 && hcint & HCINT_XFRC == 0 {
-            write(b"usbd: dwc2 NAK hcint=0x");
-            write_hex8(hcint);
-            write(b"\n");
+            write(Line::new(b"usbd: dwc2 NAK hcint=0x").hex(hcint, 8).bytes());
             return Err(7);
         }
-        write(b"usbd: dwc2 ch halt hcint=0x");
-        write_hex8(hcint);
-        write(b"\n");
+        write(
+            Line::new(b"usbd: dwc2 ch halt hcint=0x")
+                .hex(hcint, 8)
+                .bytes(),
+        );
         Err(6)
     }
 
@@ -521,9 +526,11 @@ impl HostController for Dwc2 {
         }
         if !enabled {
             let hprt = self.rd(HPRT0).unwrap_or(0);
-            write(b"usbd: dwc2 port enable fail HPRT0=0x");
-            write_hex8(hprt);
-            write(b"\n");
+            write(
+                Line::new(b"usbd: dwc2 port enable fail HPRT0=0x")
+                    .hex(hprt, 8)
+                    .bytes(),
+            );
             return Err(6);
         }
         Ok(())
@@ -812,9 +819,7 @@ impl StorageHost for Dwc2 {
                     });
                 }
                 Err(e) => {
-                    write(b"usbd: dwc2 port 1 skipped err=");
-                    write_dec(e as u32);
-                    write(b"\n");
+                    write(Line::new(b"usbd: dwc2 port 1 skipped err=").dec(e).bytes());
                     self.detach();
                 }
             }

@@ -136,7 +136,7 @@ pub fn pci_bar64_size(lo_mask: u32, hi_mask: u32) -> u64 {
 
 /// Device whose owner may wait for interrupt `line` through `WAIT_ANY` or a bpoll descriptor.
 ///
-/// The Pi 4 header lines 3 to 5 have their own owner table.
+/// The header lines 3 to 5 have their own owner table.
 pub fn line_device(line: u64) -> Option<u64> {
     match line {
         1 => Some(VIRTIO),
@@ -152,22 +152,6 @@ pub fn usb_ack(pending: u64, event: u64) -> Result<(), u64> {
         return Err(3);
     }
     Ok(())
-}
-
-/// Synthetic INTID the Zero 2 W shim reports for GPU IRQ 9 (DWC2): 64 + 9.
-pub const ZERO_USB_IRQ: u32 = 73;
-/// BCM2836 core IRQ source bit for the GPU interrupt line.
-const ZERO_SRC_GPU: u32 = 1 << 8;
-/// ARMCTRL pending-1 bit for GPU IRQ 9.
-const ZERO_PENDING1_USB: u32 = 1 << 9;
-
-/// Decodes the BCM2836 core source and ARMCTRL pending-1 into an INTID. 1023 means none.
-pub fn zero_decode_irq(core_src: u32, pending1: u32) -> u32 {
-    if core_src & ZERO_SRC_GPU != 0 && pending1 & ZERO_PENDING1_USB != 0 {
-        ZERO_USB_IRQ
-    } else {
-        1023
-    }
 }
 
 /// Pages mapped into EL0 for a controller register window (4 KiB..=256 KiB, page multiple).
@@ -198,13 +182,6 @@ fn usb_ack_matches_pending_only() {
     assert_eq!(usb_ack(3, 3), Ok(()));
     assert_eq!(usb_ack(3, 2), Err(3));
     assert_eq!(usb_ack(0, 0), Err(3));
-}
-
-#[test]
-fn zero_gpu_usb_irq_decode() {
-    assert_eq!(zero_decode_irq(1 << 8, 1 << 9), ZERO_USB_IRQ);
-    assert_eq!(zero_decode_irq(1 << 8, 0), 1023);
-    assert_eq!(zero_decode_irq(0, 1 << 9), 1023);
 }
 
 #[test]

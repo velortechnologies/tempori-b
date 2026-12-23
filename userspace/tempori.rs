@@ -221,6 +221,7 @@ pub mod bird {
     use super::{
         Selector,
         caps::invoke,
+        line::decimal,
         process::{Pid, pid},
     };
     pub fn authorize_issuer(p: Pid) -> Result<(), u64> {
@@ -231,17 +232,6 @@ pub mod bird {
     }
     pub fn info(p: Pid) -> Result<u64, u64> {
         invoke(Selector::PROC_INFO, p, 0, 0)
-    }
-    fn decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
-        let mut i = 20;
-        loop {
-            i -= 1;
-            buf[i] = b'0' + (n % 10) as u8;
-            n /= 10;
-            if n == 0 {
-                return &buf[i..];
-            }
-        }
     }
     pub fn read(path: &[u8], out: &mut [u8]) -> Result<usize, u64> {
         let key = path
@@ -313,6 +303,16 @@ pub mod dynamic {
         pub peer: Option<Pid>,
     }
     impl Launch {
+        /// A service that waits for its grants: FIFO, priority 12, no peer.
+        pub fn held(cpu: u8) -> Self {
+            Self {
+                cpu,
+                priority: 12,
+                policy: Policy::Fifo,
+                held: true,
+                peer: None,
+            }
+        }
         pub fn spawn(self, path: &[u8], arg: u64) -> Result<Pid, u64> {
             let kind = match self.policy {
                 Policy::Fifo => 0,

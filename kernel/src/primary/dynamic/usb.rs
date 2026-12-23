@@ -12,7 +12,7 @@ use super::*;
 #[cfg(board = "qemu_virt")]
 use kernel::driver_policy::USB_BACKEND_XHCI_PCI;
 use kernel::{
-    bsp::aspace,
+    bsp::{aspace, gic::spi},
     driver_policy::{self as policy, PAGE, USB, USB_BACKEND_DWC2, USB_POOL_PAGES, usb_window_info},
 };
 
@@ -55,42 +55,25 @@ fn intid() -> u32 {
     INTID.load(Acquire) as u32
 }
 
-/// Indicates whether `id` is the interrupt line of the bound controller.
-pub(crate) fn owns(id: u32) -> bool {
-    id != 0 && id == intid()
-}
-
-/// Runs on the owning PE with interrupts masked. Masks the level line and publishes a sequence.
-pub(crate) fn interrupt() {
-    if CPU.load(Acquire) != sched::cpu_id() as u64 {
-        return;
+/// Handles the line of the bound controller: masks it and publishes a sequence. Runs with
+/// interrupts masked, on the PE that the board steers the line to. Returns whether the owner runs
+/// on this PE.
+///
+/// `id` comes from the controller, because the owner can release [`INTID`] meanwhile.
+pub(crate) fn interrupt(id: u32) -> bool {
+    if id == 0 || id != intid() {
+        return false;
     }
-    line_mask();
+    spi::mask(id);
+    let owner = CPU.load(Acquire);
+    if owner == NONE {
+        return false;
+    }
     if let Some(seq) = SERIAL.load(Relaxed).checked_add(1) {
         SERIAL.store(seq, Relaxed);
         PENDING.store(seq, Release);
     }
-}
-
-fn line_route(cpu: usize) {
-    #[cfg(board = "qemu_virt")]
-    kernel::bsp::gic::spi::route(intid(), cpu);
-    #[cfg(board = "rpi_zero2w")]
-    kernel::bsp::gic::usb::route(cpu);
-}
-
-fn line_mask() {
-    #[cfg(board = "qemu_virt")]
-    kernel::bsp::gic::spi::mask(intid());
-    #[cfg(board = "rpi_zero2w")]
-    kernel::bsp::gic::usb::mask();
-}
-
-fn line_unmask() {
-    #[cfg(board = "qemu_virt")]
-    kernel::bsp::gic::spi::unmask(intid());
-    #[cfg(board = "rpi_zero2w")]
-    kernel::bsp::gic::usb::unmask();
+    hand_over(owner as usize)
 }
 
 pub(super) fn cleanup(i: usize) {
@@ -98,7 +81,7 @@ pub(super) fn cleanup(i: usize) {
     if driver::device(pid) != Some(USB) || CPU.load(Acquire) == NONE {
         return;
     }
-    line_mask();
+    spi::mask(intid());
     quiesce();
     halt_and_unmap(i);
     INTID.store(0, Release);
@@ -232,7 +215,7 @@ fn bind(pid: u64, pool: u64) -> Result<u64, u64> {
                 kernel::usb_dwc2::MMIO_BASE,
                 kernel::usb_dwc2::MMIO_SIZE,
                 USB_BACKEND_DWC2,
-                kernel::bsp::gic::usb::IRQ,
+                kernel::armctrl::USB_IRQ,
             )
         }
     };
@@ -253,9 +236,10 @@ fn bind(pid: u64, pool: u64) -> Result<u64, u64> {
     INTID.store(u64::from(intid), Release);
     PENDING.store(0, Release);
     CPU.store(sched::cpu_id() as u64, Release);
-    line_route(sched::cpu_id());
+    #[cfg(board = "qemu_virt")]
+    spi::route(intid, sched::cpu_id());
     // Armed from bind: an IRQ that lands between two waits stays pending for the next wait.
-    line_unmask();
+    spi::unmask(intid);
     kernel::bsp::uart::puts("usb: irq intid=");
     kernel::bsp::uart::put_u64_decimal(u64::from(intid));
     kernel::bsp::uart::puts(" cpu=");
@@ -333,10 +317,9 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, _c: u64) -> Result<u64, u6
         super::sysno::USB_INFO => window(a),
         super::sysno::USB_MAP => map_window(i, a),
         super::sysno::USB_BUS => bus_addr(a, if b == 0 { 4096 } else { b }),
+        // The line stays unmasked from bind or ack until the next event. Unmasking it here could
+        // hit a handler on another PE, which would then publish a second event.
         super::sysno::USB_WAIT => {
-            if !pending() {
-                line_unmask();
-            }
             wait(i, Block::Usb, a)?;
             Ok(PENDING.load(Acquire))
         }
@@ -344,7 +327,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, _c: u64) -> Result<u64, u6
             policy::usb_ack(PENDING.load(Acquire), a)?;
             PENDING.store(0, Release);
             unsafe { asm!("dsb sy", options(nostack)) }
-            line_unmask();
+            spi::unmask(intid());
             Ok(0)
         }
         super::sysno::USB_RESET => {

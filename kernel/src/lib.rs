@@ -211,3 +211,6 @@ pub mod accounting;
     )
 ))]
 pub mod driver_policy;
+
+#[cfg(any(test, all(feature = "smp", board = "rpi_zero2w")))]
+pub mod armctrl;

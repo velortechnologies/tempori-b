@@ -25,10 +25,9 @@ mod xhci;
 
 use dwc2::Dwc2;
 use host::StorageHost;
-use log::write_dec;
 use tempori::driver::{USB_POOL_PAGES, UsbBackend, UsbHost};
 use tempori::shm::{Access, create};
-use tempori::{exit, write};
+use tempori::{exit, line::Line, write};
 use xhci::Xhci;
 
 /// Private DMA pool → map → [`UsbHost::bind`] (map required for `dma_owner`).
@@ -61,9 +60,11 @@ fn run() -> Result<(), u64> {
         Ok((host, pool_va)) => {
             announce_bound(&host);
             let regs = host.map(0)?;
-            write(b"usbd: regs mapped len=");
-            write_dec(regs.len() as u32);
-            write(b"\n");
+            write(
+                Line::new(b"usbd: regs mapped len=")
+                    .dec(regs.len() as u64)
+                    .bytes(),
+            );
             match host.backend() {
                 UsbBackend::XhciPci => serve(Xhci::bring_up(host, regs, pool_va))?,
                 UsbBackend::Dwc2 => serve(Dwc2::bring_up(host, regs, pool_va))?,
