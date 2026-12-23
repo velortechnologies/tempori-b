@@ -3,6 +3,8 @@ import re
 import sys
 from importlib import import_module
 
+from board import BOARD, run_bird
+
 capture = import_module("smp-pair").capture
 runs = int(sys.argv[1]) if len(sys.argv)>1 else 1
 for n in range(runs):
@@ -12,9 +14,9 @@ for n in range(runs):
         ("cycle","smp=3","cycle"),
         ("load","smp=3","load"),
         ("donate","smp=3","donation"),
-        ("donate","smp=8 isolated=2 dedicated=3","donation"),
+        ("donate",BOARD.reserved,"donation"),
     ]:
-        out = capture(["./run-bird", *flags.split(), "user="+mode], f"smp: {marker} OK".encode())
+        out = capture(run_bird(f"{flags} user={mode}"), f"smp: {marker} OK".encode())
         if mode=="load":
             lo,avg,hi=map(int,re.search(r"RTT ns min/mean/max (\d+) (\d+) (\d+)",out).groups())
             if not 0<lo<=avg<=hi:raise SystemExit("invalid RTT")

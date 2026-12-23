@@ -240,12 +240,15 @@ test-usb-bot-hub:
 
 # devfs + peer: usbd registers /bird/dev/sda after the MSC probe, blkread checks LBA0, vfsd lists it.
 # Virt direct, virt behind usb-hub, a writable medium with a host-side image compare, and a no-storage break-check that must see no sda.
-# Zero has no shell: test-zero2w-usb-bot covers its registry and peer.
+# The Zero 2 W runs the same checks on four cores, with usbd on another core than the IRQ.
 test-usb-vfs:
     STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py
     STRICT_QEMU=1 USB_HUB=1 python3 scripts/qemu-usb-vfs.py
     STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py --write
     STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py --break
+    TEMPORI_BOARD=zero2w STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py
+    TEMPORI_BOARD=zero2w STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py --write
+    TEMPORI_BOARD=zero2w STRICT_QEMU=1 python3 scripts/qemu-usb-vfs.py --break
 
 # Unplug and replug over QMP: root port, hub, start without a stick, start with a slow stick, Zero DWC2. Compares the images after each run.
 test-usb-hotplug:
@@ -285,6 +288,31 @@ test-zero2w-usb-el0:
 # Zero 2 W EL0 DWC2 host channels + BOT READ(10) LBA0 → `usbd: bot sector0 OK`.
 test-zero2w-usb-bot:
     python3 scripts/qemu-zero2w-usb-bot.py
+
+# Zero 2 W with the full userspace on raspi3ap: the smokes of QEMU virt on up to four cores.
+# TEMPORI_BOARD=zero2w selects the board for each script.
+test-zero2w-smp:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export TEMPORI_BOARD=zero2w
+    for args in "" --single --isolated; do python3 scripts/bsh-smoke.py $args; done
+    python3 scripts/smp-pair.py
+    python3 scripts/smp-contract.py
+    python3 scripts/dynamic-smoke.py
+    python3 scripts/bpoll-bench.py
+    python3 scripts/mm-smoke.py
+    python3 scripts/ram-smoke.py
+    python3 scripts/aspace-smoke.py
+    python3 scripts/process-smoke.py
+    python3 scripts/caps-smoke.py
+    python3 scripts/bird-smoke.py
+    python3 scripts/bare-smoke.py
+    python3 scripts/bare-lifecycle.py
+    python3 scripts/bare-link-smoke.py
+
+# Zero 2 W I2C1 on raspi3ap: lease, GPU IRQ 53 through bpoll, i2cd on cores 1 to 3.
+test-zero2w-i2c:
+    python3 scripts/zero2w-i2c-smoke.py
 
 test-net:
     cargo test --locked -p kernel --lib

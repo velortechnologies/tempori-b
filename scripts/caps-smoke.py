@@ -1,10 +1,12 @@
 """Real scheduled RAMFS policy service and two clients."""
 from importlib import import_module
 
+from board import BOARD, run_bird
+
 capture = import_module("smp-pair").capture
 for n in range(5):
-    for flags in ("smp=3", "smp=8 isolated=2 dedicated=3"):
-        out = capture(["./run-bird", *flags.split(), "user=caps"], b"] 0: ready")
+    for flags in ("smp=3", BOARD.reserved):
+        out = capture(run_bird(f"{flags} user=caps"), b"] 0: ready")
         if ("caps: EL0 policy and revocation OK" not in out
                 or "ramfs: /sbin: init capd procd captest" not in out):
             raise SystemExit(out[-1600:])
