@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guest probe: ``usb-storage`` is pulled and plugged again while the xHCI guest runs.
 
-Boots ``USB_XHCI=1 ./run-bird smp=2 user=usb`` with ``TEMPORI_USB_HOLD=1``. ``usbinit`` then keeps
+Boots ``USB_XHCI=1 ./run-bird smp=<n> user=usb`` with ``TEMPORI_USB_HOLD=1``. ``usbinit`` then keeps
 a second ``blkread`` running. That client reads LBA 0 in a loop, reports a lost disk and opens the
 new one in the same process. The script drives QEMU over QMP.
 
@@ -156,18 +156,20 @@ def console(guest: Guest) -> None:
     check_listing(guest, b"usb1-2", SMALL_MIB)
 
 
-# Scenario, extra environment and the xHCI slots in use at the end.
+# Scenario, cores, extra environment and the xHCI slots in use at the end. `usbinit`,
+# `usbd` and the clients run on the last shared core. The core count changes which events of the
+# supervisor fall into one wait.
 SCENARIOS = {
-    "direct": (direct, {}, 0),
-    "hub": (hub, {"USB_HUB": "1"}, 2),
-    "empty": (empty, {"USB_NO_STORAGE": "1"}, 1),
-    "slow": (slow, {"USB_NO_STORAGE": "1"}, 1),
-    "console": (console, {"TEMPORI_SLOW_CONSOLE": "1"}, 1),
+    "direct": (direct, 4, {}, 0),
+    "hub": (hub, 2, {"USB_HUB": "1"}, 2),
+    "empty": (empty, 4, {"USB_NO_STORAGE": "1"}, 1),
+    "slow": (slow, 2, {"USB_NO_STORAGE": "1"}, 1),
+    "console": (console, 2, {"TEMPORI_SLOW_CONSOLE": "1"}, 1),
 }
 
 
 def run(name: str, root: Path, timeout: float) -> None:
-    scenario, extra, slots = SCENARIOS[name]
+    scenario, cores, extra, slots = SCENARIOS[name]
     # A unix socket path has a short limit, so the directory sits in /tmp.
     with tempfile.TemporaryDirectory(prefix="usb-hp-", dir="/tmp") as directory:
         tmp = Path(directory)
@@ -181,7 +183,7 @@ def run(name: str, root: Path, timeout: float) -> None:
             TEMPORI_USB_HOLD="1",
             **extra,
         )
-        cmd = [str(root / "run-bird"), "smp=2", "user=usb"]
+        cmd = [str(root / "run-bird"), f"smp={cores}", "user=usb"]
         print(f"{NAME}: {name}:", " ".join(cmd), flush=True)
         proc = subprocess.Popen(
             cmd,

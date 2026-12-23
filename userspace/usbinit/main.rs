@@ -112,6 +112,8 @@ enum Role {
 struct Client {
     pid: Pid,
     fd: Fd,
+    /// Never reused. An event of an ended client in the same batch must not reach its successor.
+    token: Token,
     role: Role,
     /// Disk that was present at the start.
     generation: u32,
@@ -132,6 +134,7 @@ struct Supervisor {
     /// Last disk that got a peer check.
     checked: u32,
     clients: [Option<Client>; MAX_CLIENTS],
+    next_token: u32,
     booted: bool,
     /// Deadline of a boot request that waits for its reply.
     start: Option<u64>,
@@ -158,6 +161,7 @@ impl Supervisor {
             #[cfg(slow_console)]
             stall: false,
             clients: [None; MAX_CLIENTS],
+            next_token: FIRST_CLIENT,
             booted: false,
             start: None,
         })
@@ -175,7 +179,7 @@ impl Supervisor {
                 match event.token {
                     USBD_TOKEN => self.on_usbd(event.flags),
                     CONSOLE_TOKEN => self.on_console(),
-                    Token(n) => self.on_client((n - FIRST_CLIENT) as usize, event.flags),
+                    token => self.on_client(token, event.flags),
                 }
             }
             self.expire();
@@ -263,11 +267,13 @@ impl Supervisor {
         };
         let pid = spawn_held(BLKREAD, self.cpu, role as u64);
         let fd = Fd::ipc(pid).unwrap();
-        let token = Token(FIRST_CLIENT + slot as u32);
+        let token = Token(self.next_token);
+        self.next_token += 1;
         self.poll.register(fd, token, READABLE).unwrap();
         self.clients[slot] = Some(Client {
             pid,
             fd,
+            token,
             role,
             generation: self.generation,
             deadline,
@@ -277,8 +283,13 @@ impl Supervisor {
     }
 
     /// Answers the `OPEN` request of a client.
-    fn on_client(&mut self, slot: usize, flags: u32) {
-        let Some(client) = self.clients[slot] else {
+    fn on_client(&mut self, token: Token, flags: u32) {
+        let found = self
+            .clients
+            .iter()
+            .enumerate()
+            .find_map(|(slot, c)| c.filter(|c| c.token == token).map(|c| (slot, c)));
+        let Some((slot, client)) = found else {
             return;
         };
         if let Ok(req) = recv(client.pid, now()) {
