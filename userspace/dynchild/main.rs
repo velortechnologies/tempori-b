@@ -57,27 +57,30 @@ unsafe extern "C" fn _start(args: *const u64) -> ! {
             exit(2)
         }
         3 => {
-            let got: u64;
-            let tls: u64;
-            let hi: u64;
-            // No SVC or yield between writes and reads.
-            unsafe {
-                asm!(".arch_extension simd","msr tpidr_el0,{tag}","fmov d0,{tag}","fmov d31,{tag}",
-                "mov x10,#0x80","lsl x10,x10,#16","2:","subs x10,x10,#1","b.ne 2b",
-                "fmov {got},d0","fmov {hi},d31","mrs {tls},tpidr_el0",
-                tag=in(reg)me,got=out(reg)got,hi=out(reg)hi,tls=out(reg)tls,out("x10") _,options(nostack))
-            }
-            if (got, hi, tls) != (me, me, me) {
-                exit(93)
-            }
-            let t = tempori::inspect::thread_stats(me, me).unwrap();
-            exit(
+            // The peer can start late on a loaded host. Run until it takes the core.
+            let end = now() + 1_000_000_000;
+            loop {
+                let got: u64;
+                let tls: u64;
+                let hi: u64;
+                // No SVC or yield between writes and reads.
+                unsafe {
+                    asm!(".arch_extension simd","msr tpidr_el0,{tag}","fmov d0,{tag}","fmov d31,{tag}",
+                    "mov x10,#0x80","lsl x10,x10,#16","2:","subs x10,x10,#1","b.ne 2b",
+                    "fmov {got},d0","fmov {hi},d31","mrs {tls},tpidr_el0",
+                    tag=in(reg)me,got=out(reg)got,hi=out(reg)hi,tls=out(reg)tls,out("x10") _,options(nostack))
+                }
+                if (got, hi, tls) != (me, me, me) {
+                    exit(93)
+                }
+                let t = tempori::inspect::thread_stats(me, me).unwrap();
                 if preemptions() > 0 && t.preemptions > 0 && t.starts >= 2 && t.ready_ticks > 0 {
-                    3
-                } else {
-                    94
-                },
-            )
+                    exit(3)
+                }
+                if now() >= end {
+                    exit(94)
+                }
+            }
         }
         4 => {
             send(0, 1).unwrap();
