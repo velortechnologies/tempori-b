@@ -1,48 +1,41 @@
-//! Canonical `/bird/dev` and `/bird/sys` path strings for USB (sketch).
-//! vfsd `Sys` lists `/bird/sys/usb/…` stubs; `sda` REGISTER is still pending —
-//! see `docs/usb-vfs.md`.
+//! Canonical `/bird/dev` and `/bird/sys` path strings for USB.
+//! `usbd` registers `sda` through `usbinit`; vfsd serves the `sys` tree from live values.
+//! See `docs/usb-vfs.md`.
 
-/// First Mass Storage LUN block node (BOT READ target for smoke).
+/// First Mass Storage LUN. A typed endpoint, opened through the registry.
 pub const DEV_SDA: &str = "/bird/dev/sda";
 
 /// USB introspection root under sysfs.
 pub const SYS_USB: &str = "/bird/sys/usb";
 
-/// Host-controller directory (one node per bound backend later).
+/// Host-controller directory.
 pub const SYS_USB_CONTROLLERS: &str = "/bird/sys/usb/controllers";
 
-/// First controller (qemu-xhci or DWC2 catalogue).
+/// First controller. Reads `xhci` or `dwc2`.
 pub const SYS_USB_CONTROLLER0: &str = "/bird/sys/usb/controllers/0";
 
-/// Enumerated device tree (addressed devices + hub ports).
+/// Directory of the storage device. The entry is `usb1-<port>` or `usb1-<port>.<hub port>`.
 pub const SYS_USB_DEVICES: &str = "/bird/sys/usb/devices";
 
-/// Root hub under controller 0 (ports are children once hub enum works).
-pub const SYS_USB_ROOT_HUB: &str = "/bird/sys/usb/devices/usb1";
+/// Name prefix of an entry in `SYS_USB_DEVICES`.
+pub const DEVICE_PREFIX: &str = "usb1-";
 
-/// First downstream hub (QEMU `usb-hub` when `USB_HUB=1`).
-pub const SYS_USB_HUB0: &str = "/bird/sys/usb/devices/usb1-1";
+/// Number leaves under a device entry.
+pub const DEVICE_LEAVES: &[&str] = &["blocks", "block_len"];
 
-/// Mass Storage function under the first hub port / root port.
-pub const SYS_USB_MSD0: &str = "/bird/sys/usb/devices/usb1-1.1";
-
-/// All documented USB VFS paths (for tests and future registry wiring).
+/// All fixed USB VFS paths (for tests and docs).
 pub const ALL: &[&str] = &[
     DEV_SDA,
     SYS_USB,
     SYS_USB_CONTROLLERS,
     SYS_USB_CONTROLLER0,
     SYS_USB_DEVICES,
-    SYS_USB_ROOT_HUB,
-    SYS_USB_HUB0,
-    SYS_USB_MSD0,
 ];
 
 #[cfg(test)]
 mod test {
     use super::{
-        ALL, DEV_SDA, SYS_USB_CONTROLLER0, SYS_USB_CONTROLLERS, SYS_USB_DEVICES, SYS_USB_MSD0,
-        SYS_USB_ROOT_HUB,
+        ALL, DEV_SDA, DEVICE_LEAVES, DEVICE_PREFIX, SYS_USB_CONTROLLER0, SYS_USB_CONTROLLERS,
     };
 
     #[test]
@@ -58,8 +51,15 @@ mod test {
     fn storage_dev_and_sys_usb_roots() {
         assert_eq!(DEV_SDA, "/bird/dev/sda");
         assert!(SYS_USB_CONTROLLER0.starts_with(SYS_USB_CONTROLLERS));
-        assert!(SYS_USB_ROOT_HUB.starts_with(SYS_USB_DEVICES));
-        assert!(SYS_USB_MSD0.starts_with(SYS_USB_DEVICES));
+    }
+
+    #[test]
+    fn docs_usb_vfs_names_device_entries() {
+        let doc = include_str!("../../docs/usb-vfs.md");
+        assert!(doc.contains(DEVICE_PREFIX));
+        for leaf in DEVICE_LEAVES {
+            assert!(doc.contains(leaf), "docs/usb-vfs.md missing {leaf}");
+        }
     }
 
     #[test]

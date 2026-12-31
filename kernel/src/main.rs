@@ -42,6 +42,8 @@ mod secondary;
 mod smp;
 #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
 mod space;
+#[path = "../../abi/syscalls.rs"]
+mod sysno;
 mod time;
 
 use core::arch::asm;

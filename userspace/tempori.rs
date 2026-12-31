@@ -3,36 +3,51 @@
 #[path = "../abi/syscalls.rs"]
 mod sysno;
 use core::arch::asm;
-fn call(op: u64, mut x0: u64, x1: u64, x2: u64, x3: u64, x4: u64) -> i64 {
+use sysno::{Selector, boot};
+fn call(op: Selector, mut x0: u64, x1: u64, x2: u64, x3: u64, x4: u64) -> i64 {
     unsafe {
-        asm!("svc #26",in("x8") op,inlateout("x0") x0,inlateout("x1") x1=>_,in("x2") x2,in("x3") x3,in("x4") x4);
+        asm!("svc #26",in("x8") op as u64,inlateout("x0") x0,inlateout("x1") x1=>_,in("x2") x2,in("x3") x3,in("x4") x4);
+    }
+    x0 as i64
+}
+fn call_boot(op: boot::Selector, mut x0: u64, x1: u64, x2: u64, x3: u64, x4: u64) -> i64 {
+    unsafe {
+        asm!("svc #26",in("x8") op as u64,inlateout("x0") x0,inlateout("x1") x1=>_,in("x2") x2,in("x3") x3,in("x4") x4);
     }
     x0 as i64
 }
 pub fn write(bytes: &[u8]) {
     for chunk in bytes.chunks(256) {
-        if call(5, chunk.as_ptr() as u64, chunk.len() as u64, 0, 0, 0) != chunk.len() as i64 {
+        if call(
+            Selector::WRITE,
+            chunk.as_ptr() as u64,
+            chunk.len() as u64,
+            0,
+            0,
+            0,
+        ) != chunk.len() as i64
+        {
             exit(2);
         }
     }
 }
 pub fn exit(status: u64) -> ! {
-    call(6, status, 0, 0, 0, 0);
+    call(Selector::EXIT, status, 0, 0, 0, 0);
     loop {
         core::hint::spin_loop();
     }
 }
 pub fn read_byte() -> u8 {
-    call(7, 0, 0, 0, 0, 0) as u8
+    call(Selector::READ_BYTE, 0, 0, 0, 0, 0) as u8
 }
-#[path = "vfs.rs"]
-pub mod vfs;
 #[path = "bpoll.rs"]
 pub mod bpoll;
+#[path = "vfs.rs"]
+pub mod vfs;
 pub use vfs::{chdir, read_at, read_dir, spawn_wait};
 pub fn raw_dir(path: &[u8], index: u64, out: &mut [u8]) -> i64 {
     call(
-        8,
+        Selector::RAMFS_READ_DIR,
         path.as_ptr() as u64,
         path.len() as u64,
         index,
@@ -55,7 +70,7 @@ pub fn getenv<'a>(env: &'a [u8; 256], key: &[u8]) -> Option<&'a [u8]> {
 }
 fn raw_spawn(path: &[u8], args: &[u8; 256], env: &[u8; 256]) -> i64 {
     call(
-        9,
+        Selector::SPAWN_WAIT,
         path.as_ptr() as u64,
         path.len() as u64,
         args.as_ptr() as u64,
@@ -65,7 +80,7 @@ fn raw_spawn(path: &[u8], args: &[u8; 256], env: &[u8; 256]) -> i64 {
 }
 pub fn raw_read(path: &[u8], offset: u64, out: &mut [u8]) -> i64 {
     call(
-        11,
+        Selector::RAMFS_READ,
         path.as_ptr() as u64,
         path.len() as u64,
         offset,
@@ -77,30 +92,30 @@ pub fn raw_read(path: &[u8], offset: u64, out: &mut [u8]) -> i64 {
 /// SVC 26 heap for scheduled EL0 tasks only. Opt in at the executable root:
 /// `#[global_allocator] static HEAP: tempori::heap::Heap = tempori::heap::Heap;`
 pub mod heap {
-    use super::call;
+    use super::{Selector, call};
     use core::alloc::{GlobalAlloc, Layout};
 
     pub struct Heap;
 
     /// Available growth budget, not a contiguous allocation guarantee.
     pub fn growth_bytes() -> usize {
-        call(33, 0, 0, 0, 0, 0) as usize
+        call(Selector::HEAP_GROWTH_BYTES, 0, 0, 0, 0, 0) as usize
     }
     /// Aggregate free bytes in the original small allocation page.
     pub fn free_bytes() -> usize {
-        call(32, 0, 0, 0, 0, 0) as usize
+        call(Selector::HEAP_FREE_BYTES, 0, 0, 0, 0, 0) as usize
     }
 
     /// Returns null on invalid layout, unsupported alignment or exhaustion.
     pub fn allocate(size: usize, align: usize) -> *mut u8 {
-        call(30, size as u64, align as u64, 0, 0, 0) as *mut u8
+        call(Selector::HEAP_ALLOC, size as u64, align as u64, 0, 0, 0) as *mut u8
     }
 
     /// # Safety
     /// If this address names a live allocation, own it exclusively and
     /// stop using it on success. A stale pointer can name a reused block.
     pub unsafe fn release(ptr: *mut u8) -> bool {
-        call(31, ptr as u64, 0, 0, 0, 0) == 1
+        call(Selector::HEAP_FREE, ptr as u64, 0, 0, 0, 0) == 1
     }
 
     // SAFETY: the scheduled ABI returns distinct aligned regions, or zero.
@@ -117,63 +132,64 @@ pub mod heap {
 
 /// Scheduled ABI. Passing a handle number alone never transfers authority.
 pub mod caps {
+    use super::Selector;
     use core::arch::asm;
     pub type Handle = u64;
-    pub(super) fn invoke(op: u64, mut a: u64, mut b: u64, c: u64) -> Result<u64, u64> {
+    pub(super) fn invoke(op: Selector, mut a: u64, mut b: u64, c: u64) -> Result<u64, u64> {
         unsafe {
-            asm!("svc #26",in("x8")op,inlateout("x0")a,inlateout("x1")b,inlateout("x2")c=>_);
+            asm!("svc #26",in("x8")op as u64,inlateout("x0")a,inlateout("x1")b,inlateout("x2")c=>_);
         }
         if b == 0 { Ok(a) } else { Err(b) }
     }
     pub fn task_id() -> u64 {
-        super::call(17, 0, 0, 0, 0, 0) as u64
+        super::call(Selector::TASK_ID, 0, 0, 0, 0, 0) as u64
     }
     pub fn issue(owner: u64, dst: u64, delegate: bool) -> Result<Handle, u64> {
-        invoke(40, owner, dst, delegate as u64)
+        invoke(Selector::CAP_ISSUE, owner, dst, delegate as u64)
     }
     pub fn revoke(h: Handle) -> Result<(), u64> {
-        invoke(41, h, 0, 0).map(|_| ())
+        invoke(Selector::CAP_REVOKE, h, 0, 0).map(|_| ())
     }
     pub fn send(h: Handle, word: u64) -> Result<(), u64> {
-        invoke(42, h, word, 0).map(|_| ())
+        invoke(Selector::CAP_SEND, h, word, 0).map(|_| ())
     }
     pub fn try_recv(src: u64) -> Result<u64, u64> {
-        invoke(43, src, 0, 0)
+        invoke(Selector::CAP_TRY_RECV, src, 0, 0)
     }
     pub fn copy_send(h: Handle, to: u64) -> Result<(), u64> {
-        invoke(44, h, to, 0).map(|_| ())
+        invoke(Selector::CAP_COPY_SEND, h, to, 0).map(|_| ())
     }
     /// Bootstrap channel: requires the corresponding static grant.
     pub fn control_send(peer: u64, word: u64) -> Result<(), u64> {
-        invoke(12, word, peer, 0).map(|_| ())
+        invoke(Selector::TASK_SEND_WORD, word, peer, 0).map(|_| ())
     }
     pub fn control_recv(peer: u64) -> Result<u64, u64> {
-        invoke(14, 0, peer, 0)
+        invoke(Selector::TASK_RECV_WORD, 0, peer, 0)
     }
 }
 
 /// Bounded process pools; absolute monotonic deadlines in nanoseconds.
 pub mod process {
-    use super::caps::invoke;
+    use super::{Selector, caps::invoke};
     pub type Pid = u64;
     pub const FAULT: u64 = 1 << 32;
     pub const LOAD_FAILED: u64 = 3 << 32;
     pub const KILLED: u64 = 2 << 32;
     pub fn now() -> u64 {
-        super::call(26, 0, 0, 0, 0, 0) as u64
+        super::call(Selector::CLOCK_NS, 0, 0, 0, 0, 0) as u64
     }
     pub fn spawn_with_signal(path: &[u8], arg: u64, target: Pid) -> Result<Pid, u64> {
-        launch(50, path, arg, target)
+        launch(Selector::PROC_SPAWN_SIGNAL, path, arg, target)
     }
     /// Request a minimum stack in 4 KiB pages (1..=64).
     pub fn spawn_with_stack(path: &[u8], arg: u64, pages: u64) -> Result<Pid, u64> {
-        launch(60, path, arg, pages)
+        launch(Selector::PROC_SPAWN_STACK, path, arg, pages)
     }
-    fn launch(op: u64, path: &[u8], arg: u64, target: u64) -> Result<Pid, u64> {
+    fn launch(op: Selector, path: &[u8], arg: u64, target: u64) -> Result<Pid, u64> {
         let mut a = path.as_ptr() as u64;
         let mut b = path.len() as u64;
         unsafe {
-            core::arch::asm!("svc #26",in("x8")op,inlateout("x0")a,inlateout("x1")b,in("x2")arg,in("x3")target);
+            core::arch::asm!("svc #26",in("x8")op as u64,inlateout("x0")a,inlateout("x1")b,in("x2")arg,in("x3")target);
         }
         if b == 0 { Ok(a) } else { Err(b) }
     }
@@ -181,39 +197,40 @@ pub mod process {
         spawn_with_signal(path, arg, 0)
     }
     pub fn kill(pid: Pid) -> Result<(), u64> {
-        invoke(51, pid, 0, 0).map(|_| ())
+        invoke(Selector::PROC_KILL, pid, 0, 0).map(|_| ())
     }
     pub fn wait(pid: Pid, end: u64) -> Result<u64, u64> {
-        invoke(52, pid, end, 0)
+        invoke(Selector::PROC_WAIT, pid, end, 0)
     }
     pub fn signal(pid: Pid, bits: u64) -> Result<(), u64> {
-        invoke(53, pid, bits, 0).map(|_| ())
+        invoke(Selector::PROC_SIGNAL, pid, bits, 0).map(|_| ())
     }
     pub fn wait_signal(mask: u64, end: u64) -> Result<u64, u64> {
-        invoke(54, mask, end, 0)
+        invoke(Selector::PROC_WAIT_SIGNAL, mask, end, 0)
     }
     pub fn poll_signal(mask: u64) -> Result<u64, u64> {
         wait_signal(mask, 0)
     }
     pub fn pid() -> Result<Pid, u64> {
-        invoke(55, 0, 0, 0)
+        invoke(Selector::PROC_PID, 0, 0, 0)
     }
 }
 
 /// Read-only native process view, independent of the boot shell.
 pub mod bird {
     use super::{
+        Selector,
         caps::invoke,
         process::{Pid, pid},
     };
     pub fn authorize_issuer(p: Pid) -> Result<(), u64> {
-        invoke(58, p, 0, 0).map(|_| ())
+        invoke(Selector::PROC_AUTHORIZE_ISSUER, p, 0, 0).map(|_| ())
     }
     pub fn entry(slot: u64) -> Result<Pid, u64> {
-        invoke(57, slot, 0, 0)
+        invoke(Selector::PROC_ENTRY, slot, 0, 0)
     }
     pub fn info(p: Pid) -> Result<u64, u64> {
-        invoke(56, p, 0, 0)
+        invoke(Selector::PROC_INFO, p, 0, 0)
     }
     fn decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
         let mut i = 20;
@@ -280,7 +297,7 @@ pub mod bird {
 
 /// Dynamic supervisor profile. All time values are monotonic ns.
 pub mod dynamic {
-    use super::{caps::invoke, process::Pid};
+    use super::{Selector, caps::invoke, process::Pid};
     #[derive(Clone, Copy)]
     pub enum Policy {
         Fifo,
@@ -309,23 +326,23 @@ pub mod dynamic {
             let mut a = path.as_ptr() as u64;
             let mut b = path.len() as u64;
             unsafe {
-                core::arch::asm!("svc #26",in("x8")61u64,inlateout("x0")a,inlateout("x1")b,in("x2")arg,in("x3")config,in("x4")self.peer.unwrap_or(u64::MAX));
+                core::arch::asm!("svc #26",in("x8")Selector::PROC_SPAWN as u64,inlateout("x0")a,inlateout("x1")b,in("x2")arg,in("x3")config,in("x4")self.peer.unwrap_or(u64::MAX));
             }
             if b == 0 { Ok(a) } else { Err(b) }
         }
     }
     /// Supervisor only. Bind an unbound process to a generation-checked peer.
     pub fn connect(client: Pid, server: Pid) -> Result<(), u64> {
-        invoke(129, client, server, 0).map(|_| ())
+        invoke(Selector::PROC_CONNECT, client, server, 0).map(|_| ())
     }
     pub fn resume(p: Pid) -> Result<u64, u64> {
-        invoke(62, p, 0, 0)
+        invoke(Selector::PROC_RESUME, p, 0, 0)
     }
     pub fn send(p: Pid, v: u64) -> Result<u64, u64> {
-        invoke(63, p, v, 0)
+        invoke(Selector::PROC_SEND, p, v, 0)
     }
     pub fn recv(p: Pid, deadline: u64) -> Result<u64, u64> {
-        invoke(64, p, deadline, 0)
+        invoke(Selector::PROC_RECV, p, deadline, 0)
     }
     pub const FIRST: u64 = 1;
     pub const SECOND: u64 = 2;
@@ -351,30 +368,35 @@ pub mod dynamic {
         let mut a = peers[0].unwrap_or(u64::MAX);
         let mut b = peers[1].unwrap_or(u64::MAX);
         unsafe {
-            core::arch::asm!("svc #26",in("x8")118u64,inlateout("x0")a,inlateout("x1")b,in("x2")signals,in("x3")irq as u64,in("x4")deadline);
+            core::arch::asm!("svc #26",in("x8")Selector::WAIT_ANY as u64,inlateout("x0")a,inlateout("x1")b,in("x2")signals,in("x3")irq as u64,in("x4")deadline);
         }
         if b == 0 { Ok(a) } else { Err(b) }
     }
     pub fn yield_cpu() {
-        invoke(65, 0, 0, 0).unwrap();
+        invoke(Selector::SCHED_YIELD, 0, 0, 0).unwrap();
     }
     pub fn sleep_until(t: u64) {
-        invoke(66, t, 0, 0).unwrap();
+        invoke(Selector::SCHED_SLEEP_UNTIL, t, 0, 0).unwrap();
     }
     pub fn send_until(p: Pid, value: u64, deadline: u64) -> Result<u64, u64> {
-        invoke(70, p, value, deadline)
+        invoke(Selector::PROC_SEND_UNTIL, p, value, deadline)
     }
     pub fn timer_irqs() -> u64 {
-        invoke(68, 0, 0, 0).unwrap()
+        invoke(Selector::SCHED_TIMER_IRQS, 0, 0, 0).unwrap()
     }
     pub fn grant_kill(holder: Pid, target: Option<Pid>) -> Result<u64, u64> {
-        invoke(69, holder, target.unwrap_or(u64::MAX), 0)
+        invoke(
+            Selector::PROC_GRANT_KILL,
+            holder,
+            target.unwrap_or(u64::MAX),
+            0,
+        )
     }
     pub fn preemptions() -> u64 {
-        invoke(67, 0, 0, 0).unwrap()
+        invoke(Selector::SCHED_PREEMPTIONS, 0, 0, 0).unwrap()
     }
     pub fn priority() -> u64 {
-        invoke(27, 0, 0, 0).unwrap()
+        invoke(Selector::TASK_PRIORITY, 0, 0, 0).unwrap()
     }
 }
 
@@ -395,24 +417,24 @@ pub mod link;
 #[path = "virtio.rs"]
 pub mod virtio;
 
-#[path = "tcp.rs"]
-pub mod tcp;
 #[path = "socket.rs"]
 pub mod socket;
+#[path = "tcp.rs"]
+pub mod tcp;
 
 #[path = "bare.rs"]
 pub mod bare;
 
 pub mod bootctl {
-    use super::caps::invoke;
+    use super::{Selector, boot, caps::invoke};
     pub fn request(cmd: u64) -> i64 {
-        super::call(124, cmd, 0, 0, 0, 0)
+        super::call_boot(boot::Selector::CONSOLE_REQUEST, cmd, 0, 0, 0, 0)
     }
     pub fn next() -> Result<u64, u64> {
-        invoke(124, 0, 0, 0)
+        invoke(Selector::CONSOLE_NEXT, 0, 0, 0)
     }
     pub fn reply(value: u64) -> Result<u64, u64> {
-        invoke(125, value, 0, 0)
+        invoke(Selector::CONSOLE_REPLY, value, 0, 0)
     }
 }
 
@@ -424,5 +446,5 @@ pub mod devfs;
 #[path = "ethercat.rs"]
 pub mod ethercat;
 
-#[path="net.rs"]
+#[path = "net.rs"]
 pub mod net;

@@ -176,35 +176,36 @@ fn dma(m: Map, offset: u64, len: u64) -> Result<u64, u64> {
     POISON.store(1, Release);
     Err(6)
 }
+#[deny(unreachable_patterns)]
 pub(super) fn call(i: usize, op: u64, a: u64, b: u64) -> Result<u64, u64> {
     if ENABLE.load(Acquire) == 0 || !leader(i) {
         return Err(8);
     }
-    if op == 100 {
+    if op == super::sysno::DRIVER_GRANT {
         return grant(i, a, b);
     }
     let dev = device(DIR[i].pid.load(Acquire)).ok_or(8u64)?;
     match (dev, op) {
-        (UART, 101) => return map(i, dev, 0),
-        (FW, 106) => return map(i, dev, a),
+        (UART, super::sysno::UART_BIND) => return map(i, dev, 0),
+        (FW, super::sysno::DMA_ALLOC) => return map(i, dev, a),
         _ => (),
     }
     let m = unsafe { MAPS[i] }.ok_or(8u64)?;
     match (dev, op) {
-        (UART, 102) if !ready() => {
+        (UART, super::sysno::IRQ_UNMASK) if !ready() => {
             uart1::unmask();
             Ok(0)
         }
-        (UART, 102) => Err(2),
-        (UART, 103) => {
+        (UART, super::sysno::IRQ_UNMASK) => Err(2),
+        (UART, super::sysno::IRQ_MASK) => {
             uart1::mask();
             Ok(0)
         }
-        (UART, 104) => {
+        (UART, super::sysno::IRQ_WAIT) => {
             wait(i, Block::Irq, a)?;
             Ok(PENDING.load(Acquire))
         }
-        (UART, 105) => {
+        (UART, super::sysno::IRQ_ACK) => {
             if a == 0 || PENDING.compare_exchange(a, 0, AcqRel, Acquire).is_err() {
                 return Err(3);
             }
@@ -213,8 +214,8 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64) -> Result<u64, u64> {
             uart1::unmask();
             Ok(0)
         }
-        (FW, 107) => dma(m, a, b),
-        (FW, 108) => release(i, dev),
+        (FW, super::sysno::DMA_FW_SIGNATURE) => dma(m, a, b),
+        (FW, super::sysno::DMA_FREE) => release(i, dev),
         _ => Err(8),
     }
 }

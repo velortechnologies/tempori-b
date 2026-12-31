@@ -1,4 +1,5 @@
 //! Driver SDK v1. One exclusive device assigned before resume. No PA API.
+use super::Selector;
 use super::{caps::invoke, process::Pid, shm::Handle};
 #[repr(u64)]
 #[derive(Clone, Copy)]
@@ -10,7 +11,7 @@ pub enum Device {
     Usb0 = 4,
 }
 pub fn grant(pid: Pid, device: Device) -> Result<(), u64> {
-    invoke(100, pid, device as u64, 0).map(|_| ())
+    invoke(Selector::DRIVER_GRANT, pid, device as u64, 0).map(|_| ())
 }
 /// A mapped register window and an interrupt endpoint for this process.
 pub struct Mmio(*mut u32);
@@ -18,7 +19,7 @@ pub struct Irq(());
 pub struct Uart1;
 impl Uart1 {
     pub fn bind() -> Result<(Mmio, Irq), u64> {
-        invoke(101, 0, 0, 0).map(|va| (Mmio(va as *mut u32), Irq(())))
+        invoke(Selector::UART_BIND, 0, 0, 0).map(|va| (Mmio(va as *mut u32), Irq(())))
     }
 }
 impl Mmio {
@@ -38,17 +39,17 @@ impl Mmio {
 }
 impl Irq {
     pub fn unmask(&self) -> Result<(), u64> {
-        invoke(102, 0, 0, 0).map(|_| ())
+        invoke(Selector::IRQ_UNMASK, 0, 0, 0).map(|_| ())
     }
     pub fn mask(&self) -> Result<(), u64> {
-        invoke(103, 0, 0, 0).map(|_| ())
+        invoke(Selector::IRQ_MASK, 0, 0, 0).map(|_| ())
     }
     pub fn wait(&self, deadline_ns: u64) -> Result<u64, u64> {
-        invoke(104, deadline_ns, 0, 0)
+        invoke(Selector::IRQ_WAIT, deadline_ns, 0, 0)
     }
     /// Deassert the device source first. A stale event cannot rearm the line.
     pub fn ack(&self, event: u64) -> Result<(), u64> {
-        invoke(105, event, 0, 0).map(|_| ())
+        invoke(Selector::IRQ_ACK, event, 0, 0).map(|_| ())
     }
 }
 pub struct DmaBuffer {
@@ -57,7 +58,7 @@ pub struct DmaBuffer {
 }
 impl DmaBuffer {
     pub fn alloc(pages: usize) -> Result<Self, u64> {
-        invoke(106, pages as u64, 0, 0).map(|a| Self {
+        invoke(Selector::DMA_ALLOC, pages as u64, 0, 0).map(|a| Self {
             base: a as *mut u8,
             len: pages * 4096,
         })
@@ -70,10 +71,10 @@ impl DmaBuffer {
     }
     /// Bounded QEMU coherent test transport, not a generic bus address.
     pub fn fw_signature(&mut self, offset: usize, len: usize) -> Result<usize, u64> {
-        invoke(107, offset as u64, len as u64, 0).map(|n| n as usize)
+        invoke(Selector::DMA_FW_SIGNATURE, offset as u64, len as u64, 0).map(|n| n as usize)
     }
     pub fn free(self) -> Result<(), u64> {
-        invoke(108, 0, 0, 0).map(|_| ())
+        invoke(Selector::DMA_FREE, 0, 0, 0).map(|_| ())
     }
 }
 
@@ -150,7 +151,7 @@ pub struct UsbHost {
 impl UsbHost {
     /// Pin a private SHM pool (`USB_POOL_PAGES`) for rings and device contexts.
     pub fn bind(pool: Handle) -> Result<Self, u64> {
-        let b = invoke(super::sysno::USB_BIND, pool.token(), 0, 0)?;
+        let b = invoke(Selector::USB_BIND, pool.token(), 0, 0)?;
         let backend = match b {
             1 => UsbBackend::XhciPci,
             2 => UsbBackend::Dwc2,
@@ -162,10 +163,10 @@ impl UsbHost {
         self.backend
     }
     pub fn window_count(&self) -> Result<u64, u64> {
-        invoke(super::sysno::USB_COUNT, 0, 0, 0)
+        invoke(Selector::USB_COUNT, 0, 0, 0)
     }
     pub fn window(&self, index: u64) -> Result<UsbWindow, u64> {
-        let w = invoke(super::sysno::USB_INFO, index, 0, 0)?;
+        let w = invoke(Selector::USB_INFO, index, 0, 0)?;
         Ok(UsbWindow {
             index,
             size: w as u32,
@@ -180,7 +181,7 @@ impl UsbHost {
     /// release.
     pub fn map(&self, window: u64) -> Result<Regs, u64> {
         let size = self.window(window)?.size as usize;
-        let va = invoke(super::sysno::USB_MAP, window, 0, 0)?;
+        let va = invoke(Selector::USB_MAP, window, 0, 0)?;
         Ok(Regs {
             base: va as *mut u32,
             len: size,
@@ -188,21 +189,21 @@ impl UsbHost {
     }
     /// Bus address, as the controller sees it, for a page-aligned span inside the pinned pool.
     pub fn bus_addr(&self, offset: usize, len: usize) -> Result<u64, u64> {
-        invoke(super::sysno::USB_BUS, offset as u64, len as u64, 0)
+        invoke(Selector::USB_BUS, offset as u64, len as u64, 0)
     }
     /// Blocks until the controller IRQ fires or the absolute `deadline_ns` passes.
     ///
     /// Returns the event sequence to pass to [`Self::ack()`]. `Err(6)` means the deadline passed.
     pub fn wait(&self, deadline_ns: u64) -> Result<u64, u64> {
-        invoke(super::sysno::USB_WAIT, deadline_ns, 0, 0)
+        invoke(Selector::USB_WAIT, deadline_ns, 0, 0)
     }
 
     /// Re-arms the controller line for `event`. Clear the device interrupt source first.
     pub fn ack(&self, event: u64) -> Result<(), u64> {
-        invoke(super::sysno::USB_ACK, event, 0, 0).map(|_| ())
+        invoke(Selector::USB_ACK, event, 0, 0).map(|_| ())
     }
     /// Soft quiesce + unpin. Hardware HC halt needs a live MMIO window.
     pub fn reset(self) -> Result<(), u64> {
-        invoke(super::sysno::USB_RESET, 0, 0, 0).map(|_| ())
+        invoke(Selector::USB_RESET, 0, 0, 0).map(|_| ())
     }
 }

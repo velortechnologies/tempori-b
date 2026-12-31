@@ -66,7 +66,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
     if ENABLE.load(Acquire) == 0 || !leader(i) {
         return Err(8);
     }
-    if op == 126 {
+    if op == super::sysno::HEADER_GRANT {
         if i != 0 {
             return Err(8);
         }
@@ -90,22 +90,22 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             .map_err(|_| 2u64)?;
         return Ok(0);
     }
-    if op == 131 {
+    if op == super::sysno::HEADER_SDIO {
         if OWN[3].load(Acquire) != DIR[i].pid.load(Acquire) {
             return Err(8);
         }
         return sdio::call(a, b, c);
     }
-    if op == 130 {
+    if op == super::sysno::HEADER_GENET {
         if OWN[2].load(Acquire) != DIR[i].pid.load(Acquire) {
             return Err(8);
         }
         return genet::call(i, a, b, c);
     }
-    if OWN[(op - 127) as usize].load(Acquire) != DIR[i].pid.load(Acquire) {
+    if OWN[(op - super::sysno::HEADER_GPIO) as usize].load(Acquire) != DIR[i].pid.load(Acquire) {
         return Err(8);
     }
-    if op == 127 {
+    if op == super::sysno::HEADER_GPIO {
         if !matches!(a, 17 | 22 | 27) {
             return Err(8);
         }

@@ -1,7 +1,8 @@
 //! Dynamic profile only. Individual records, not an atomic system snapshot.
 //! Errors: 2 address space unavailable, 3 absent/invalid, 8 denied.
+use super::Selector;
 use super::{caps::invoke, process::Pid};
-fn read(op: u64, p: Pid, k: u64) -> Result<[u64; 8], u64> {
+fn read(op: Selector, p: Pid, k: u64) -> Result<[u64; 8], u64> {
     let mut row = [0u64; 8];
     match invoke(op, p, k, row.as_mut_ptr() as u64)? {
         64 => Ok(row),
@@ -41,7 +42,7 @@ impl System {
     }
 }
 pub fn system() -> Result<System, u64> {
-    let [abi, uptime_ns, cpus, roles, slots, a, b, c] = read(90, 0, 0)?;
+    let [abi, uptime_ns, cpus, roles, slots, a, b, c] = read(Selector::INSPECT_SYSTEM, 0, 0)?;
     if abi != 1 {
         return Err(3);
     }
@@ -75,7 +76,7 @@ pub fn memory() -> Result<Memory, u64> {
         cached_live,
         shm_objects,
         shm_pages,
-    ] = read(91, 0, 0)?;
+    ] = read(Selector::INSPECT_MEMORY, 0, 0)?;
     Ok(Memory {
         page_bytes,
         ram_bytes,
@@ -99,7 +100,8 @@ pub struct Process {
     pub effective: u64,
 }
 pub fn process(pid: Pid) -> Result<Process, u64> {
-    let [pid, state, cpu, cpu_mask, threads, held, base, effective] = read(92, pid, 0)?;
+    let [pid, state, cpu, cpu_mask, threads, held, base, effective] =
+        read(Selector::INSPECT_PROCESS, pid, 0)?;
     Ok(Process {
         pid,
         state,
@@ -127,7 +129,8 @@ pub struct Thread {
     pub detached: bool,
 }
 pub fn thread_at(pid: Pid, slot: u64) -> Result<Thread, u64> {
-    let [tid, pid, state, cpu, base, effective, held, detached] = read(93, pid, slot)?;
+    let [tid, pid, state, cpu, base, effective, held, detached] =
+        read(Selector::INSPECT_THREAD, pid, slot)?;
     Ok(Thread {
         tid,
         pid,
@@ -159,7 +162,7 @@ pub fn space(pid: Pid) -> Result<Space, u64> {
         grants,
         shared_pages,
         ..,
-    ] = read(94, pid, 0)?;
+    ] = read(Selector::INSPECT_HEAP, pid, 0)?;
     Ok(Space {
         pid,
         small_free_bytes,
@@ -199,10 +202,11 @@ impl Iterator for Mappings {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let k = self.cursor.take()?;
-            let [next, base, bytes, flags, kind, ..] = match read(95, self.pid, k) {
-                Ok(r) => r,
-                Err(e) => return Some(Err(e)),
-            };
+            let [next, base, bytes, flags, kind, ..] =
+                match read(Selector::INSPECT_MAPPING, self.pid, k) {
+                    Ok(r) => r,
+                    Err(e) => return Some(Err(e)),
+                };
             if next != 0 && next <= k {
                 return Some(Err(3));
             }
@@ -249,7 +253,7 @@ pub fn scheduler(cpu: u64) -> Result<Scheduler, u64> {
         blocked,
         peak_runnable,
         sampled_at,
-    ] = read(96, cpu, 0)?;
+    ] = read(Selector::INSPECT_SCHEDULER, cpu, 0)?;
     Ok(Scheduler {
         busy,
         idle,
@@ -283,7 +287,7 @@ pub fn irq(cpu: u64, id: u64) -> Result<Irq, u64> {
         frequency,
         timer_id,
         ipi_id,
-    ] = read(97, cpu, id)?;
+    ] = read(Selector::INSPECT_IRQ, cpu, id)?;
     Ok(Irq {
         cpu,
         id,
@@ -320,7 +324,7 @@ pub fn thread_stats(pid: Pid, tid: u64) -> Result<ThreadStats, u64> {
         boosts,
         sampled_at,
         state,
-    ] = read(98, pid, tid)?;
+    ] = read(Selector::INSPECT_THREAD_STATS, pid, tid)?;
     Ok(ThreadStats {
         cpu_ticks,
         ready_ticks,

@@ -1,6 +1,7 @@
 //! Synchronous boot client. All mount and backend decisions belong to vfsd.
-use super::{call, raw_spawn};
-fn request(op: u64, p: &[u8], i: u64, out: &mut [u8]) -> i64 {
+use super::{Selector, sysno::boot};
+use super::{call, call_boot, raw_spawn};
+fn request(op: Selector, p: &[u8], i: u64, out: &mut [u8]) -> i64 {
     call(
         op,
         p.as_ptr() as u64,
@@ -11,11 +12,11 @@ fn request(op: u64, p: &[u8], i: u64, out: &mut [u8]) -> i64 {
     )
 }
 fn dir(p: &[u8]) -> Result<(), i64> {
-    let n = request(120, p, 0, &mut [0; 256]);
+    let n = request(Selector::VFS_READ_DIR, p, 0, &mut [0; 256]);
     if n < 0 { Err(n) } else { Ok(()) }
 }
 pub fn readlink(path: &[u8], out: &mut [u8]) -> i64 {
-    walk(path, false, |p| request(149, p, 0, out))
+    walk(path, false, |p| request(Selector::VFS_READLINK, p, 0, out))
 }
 fn resolve(path: &[u8], op: impl FnOnce(&[u8]) -> i64) -> i64 {
     walk(path, true, op)
@@ -27,7 +28,14 @@ fn walk(path: &[u8], follow: bool, op: impl FnOnce(&[u8]) -> i64) -> i64 {
     let mut buf = [0u8; 256];
     let mut n = 1;
     if path[0] != b'/' {
-        let r = call(12, buf.as_mut_ptr() as u64, 0, 0, 0, 0);
+        let r = call_boot(
+            boot::Selector::SDK_PATH_GET,
+            buf.as_mut_ptr() as u64,
+            0,
+            0,
+            0,
+            0,
+        );
         if r < 0 {
             return r;
         }
@@ -63,7 +71,7 @@ fn walk(path: &[u8], follow: bool, op: impl FnOnce(&[u8]) -> i64) -> i64 {
                         && buf[..n].windows(4).any(|w| w == b"/fd/")
                     {
                         let mut target = [0; 256];
-                        let k = request(149, &buf[..n], 0, &mut target);
+                        let k = request(Selector::VFS_READLINK, &buf[..n], 0, &mut target);
                         if k == -22 {
                             break;
                         }
@@ -98,14 +106,21 @@ pub fn chdir(path: &[u8]) -> i64 {
         }
         let mut cwd = [0; 256];
         cwd[..p.len()].copy_from_slice(p);
-        call(13, cwd.as_ptr() as u64, 0, 0, 0, 0)
+        call_boot(
+            boot::Selector::SDK_PATH_SET,
+            cwd.as_ptr() as u64,
+            0,
+            0,
+            0,
+            0,
+        )
     })
 }
 pub fn read_dir(path: &[u8], i: u64, out: &mut [u8]) -> i64 {
-    resolve(path, |p| request(120, p, i, out))
+    resolve(path, |p| request(Selector::VFS_READ_DIR, p, i, out))
 }
 pub fn read_at(path: &[u8], i: u64, out: &mut [u8]) -> i64 {
-    resolve(path, |p| request(121, p, i, out))
+    resolve(path, |p| request(Selector::VFS_READ, p, i, out))
 }
 pub fn spawn_wait(path: &[u8], args: &[u8; 256], env: &[u8; 256]) -> i64 {
     resolve(path, |p| raw_spawn(p, args, env))

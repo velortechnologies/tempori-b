@@ -1,5 +1,7 @@
 //! Single-producer / single-consumer UDP endpoint. One shared TX lane, separate RX slots per binding.
 #[cfg(not(test))]
+use super::Selector;
+#[cfg(not(test))]
 use super::{
     dynamic::{recv, send},
     process::Pid,
@@ -340,7 +342,7 @@ impl Server {
         super::tcp::Lane(self.tx.0)
     }
     pub fn alive(&self) -> bool {
-        super::caps::invoke(145, self.app, 0, 0).is_ok()
+        super::caps::invoke(Selector::PEER_ALIVE, self.app, 0, 0).is_ok()
     }
     pub fn close(self) -> Result<(), u64> {
         self.page.close()
@@ -391,7 +393,7 @@ impl Server {
         (v != 0).then_some(((v >> 32) as u32).to_be_bytes())
     }
     fn notify(&self) {
-        let _ = super::caps::invoke(144, self.app, 0, 0);
+        let _ = super::caps::invoke(Selector::PEER_NOTIFY, self.app, 0, 0);
     }
     pub fn discard(&mut self) {
         self.tx.state().store(0, Release);

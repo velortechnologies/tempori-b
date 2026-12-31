@@ -1,5 +1,7 @@
 //! Fixed boot ABI: 0 commands, 1 events, 2 process image, 3 mailbox.
 #[cfg(not(test))]
+use super::Selector;
+#[cfg(not(test))]
 use super::caps::invoke;
 use core::sync::atomic::{AtomicU64 as A, Ordering::*};
 #[path = "../tempori-bare-sdk/src/pages.rs"]
@@ -11,12 +13,12 @@ pub struct Client(Pages);
 mod payload;
 #[cfg(not(test))]
 pub fn grant(cpu: u64, pid: u64) -> Result<(), u64> {
-    invoke(116, cpu, pid, 0).map(|_| ())
+    invoke(Selector::BARE_GRANT, cpu, pid, 0).map(|_| ())
 }
 impl Client {
     #[cfg(not(test))]
     pub fn attach(cpu: u64) -> Result<Self, u64> {
-        invoke(117, cpu, 0, 0).map(|v| Self(Pages(v as *mut A)))
+        invoke(Selector::BARE_ATTACH, cpu, 0, 0).map(|v| Self(Pages(v as *mut A)))
     }
     pub fn try_send(&mut self, id: u8, v: u64) -> Result<(), u64> {
         if id != 0 {
@@ -76,5 +78,12 @@ fn roundtrip() {
 /// Synchronous shell ABI. Only the trusted barectl ELF holds this right.
 #[cfg(not(test))]
 pub fn control(cpu: u64, op: u64, path: &[u8]) -> i64 {
-    super::call(123, cpu, op, path.as_ptr() as u64, path.len() as u64, 0)
+    super::call(
+        Selector::BARE_CONTROL,
+        cpu,
+        op,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        0,
+    )
 }

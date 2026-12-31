@@ -205,6 +205,7 @@ fn report_el1_sync_abort(esr: u64, ec: u64) {
 }
 
 /// EL1 SVC demux: `svc #26, x8=0` yield, `svc #26, x8=1` sleep-until (`x0` = deadline ns), `svc #26, x8=2` TCG timer poll (rearm + tick).
+#[deny(unreachable_patterns)]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn sync_dispatch_rust(frame: *mut El1IrqFrame) {

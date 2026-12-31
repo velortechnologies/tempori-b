@@ -1,5 +1,6 @@
 //! Single-client v1. One outstanding request per peer. Reopen with a fresh
 //! driver process after a timeout; never treat a stale reply as a new one.
+use super::Selector;
 use super::{
     caps::invoke,
     dynamic::{recv, send},
@@ -14,7 +15,7 @@ pub enum Device {
     Wifi = 3,
 }
 pub fn grant(pid: Pid, d: Device) -> Result<(), u64> {
-    invoke(126, pid, d as u64, 0).map(|_| ())
+    invoke(Selector::HEADER_GRANT, pid, d as u64, 0).map(|_| ())
 }
 #[repr(u8)]
 #[derive(Clone, Copy)]
@@ -131,19 +132,19 @@ impl I2c {
 pub mod controller {
     use super::*;
     pub fn gpio(pin: u64, mode: u64, value: u64) -> Result<u64, u64> {
-        invoke(127, pin, mode, value)
+        invoke(Selector::HEADER_GPIO, pin, mode, value)
     }
     pub fn line(off: u64) -> Result<u64, u64> {
-        invoke(128, 0, off, 0)
+        invoke(Selector::HEADER_I2C, 0, off, 0)
     }
     pub fn bsc_init() -> Result<(), u64> {
-        invoke(128, 0, 256, 0).map(|_| ())
+        invoke(Selector::HEADER_I2C, 0, 256, 0).map(|_| ())
     }
     pub fn read(off: u64) -> Result<u64, u64> {
-        invoke(128, 0, off, 0)
+        invoke(Selector::HEADER_I2C, 0, off, 0)
     }
     pub fn write(off: u64, v: u64) -> Result<(), u64> {
-        invoke(128, 1, off, v).map(|_| ())
+        invoke(Selector::HEADER_I2C, 1, off, v).map(|_| ())
     }
     pub fn serve(f: fn(u64) -> Result<u64, u64>) -> ! {
         while let Ok(req) = recv(0, u64::MAX) {
@@ -157,39 +158,44 @@ pub mod controller {
 }
 /// BCM2711 GENET v5: private DMA buffers, no caller-supplied bus addresses.
 pub mod genet {
-    use super::invoke;
+    use super::{Selector, invoke};
     pub fn read(o: u64) -> Result<u64, u64> {
-        invoke(130, 0, o, 0)
+        invoke(Selector::HEADER_GENET, 0, o, 0)
     }
     pub fn write(o: u64, v: u64) -> Result<u64, u64> {
-        invoke(130, 1, o, v)
+        invoke(Selector::HEADER_GENET, 1, o, v)
     }
     pub fn setup() -> Result<u64, u64> {
-        invoke(130, 2, 0, 0)
+        invoke(Selector::HEADER_GENET, 2, 0, 0)
     }
     pub fn arm() -> Result<u64, u64> {
-        invoke(130, 3, 0, 0)
+        invoke(Selector::HEADER_GENET, 3, 0, 0)
     }
     pub fn receive(frame: &mut [u8; 1514]) -> Result<usize, u64> {
-        invoke(130, 4, frame.as_mut_ptr() as u64, 0).map(|n| n as usize)
+        invoke(Selector::HEADER_GENET, 4, frame.as_mut_ptr() as u64, 0).map(|n| n as usize)
     }
     pub fn send(frame: &[u8]) -> Result<u64, u64> {
-        invoke(130, 5, frame.as_ptr() as u64, frame.len() as u64)
+        invoke(
+            Selector::HEADER_GENET,
+            5,
+            frame.as_ptr() as u64,
+            frame.len() as u64,
+        )
     }
 }
 
 pub mod sdio {
-    use super::invoke;
+    use super::{Selector, invoke};
     pub fn read(off: u64) -> Result<u32, u64> {
-        invoke(131, 0, off, 0).map(|v| v as u32)
+        invoke(Selector::HEADER_SDIO, 0, off, 0).map(|v| v as u32)
     }
     pub fn write(off: u64, v: u32) -> Result<(), u64> {
-        invoke(131, 1, off, v.into()).map(|_| ())
+        invoke(Selector::HEADER_SDIO, 1, off, v.into()).map(|_| ())
     }
     pub fn power(on: bool) -> Result<(), u64> {
-        invoke(131, 2, 0, on as u64).map(|_| ())
+        invoke(Selector::HEADER_SDIO, 2, 0, on as u64).map(|_| ())
     }
     pub fn pins() -> Result<(), u64> {
-        invoke(131, 2, 1, 0).map(|_| ())
+        invoke(Selector::HEADER_SDIO, 2, 1, 0).map(|_| ())
     }
 }

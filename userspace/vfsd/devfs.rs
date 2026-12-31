@@ -1,4 +1,6 @@
 use super::{Backend, entry};
+/// Bit of the device mask that announces the USB block endpoint `sda`.
+const SDA_BIT: i64 = 1 << 16;
 pub struct Dev;
 pub struct EthercatOnly;
 fn node(mut index: u64, only: bool, out: &mut [u8]) -> i64 {
@@ -26,6 +28,12 @@ fn node(mut index: u64, only: bool, out: &mut [u8]) -> i64 {
         if (256..=265).contains(&v) {
             if index == 0 {
                 return entry(&[b'i', b'2', b'c', b'0' + (v - 256) as u8], false, out);
+            }
+            index -= 1;
+        }
+        if g & SDA_BIT != 0 {
+            if index == 0 {
+                return entry(b"sda", false, out);
             }
             index -= 1;
         }

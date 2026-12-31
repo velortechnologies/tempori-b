@@ -139,6 +139,7 @@ pub(crate) fn drain(i: usize) {
         park(Block::Drain, NONE)
     }
 }
+#[deny(unreachable_patterns)]
 pub(super) fn manage(i: usize, op: u64, id: u64, until: u64) -> Result<u64, u64> {
     let j = index(id);
     {
@@ -153,7 +154,7 @@ pub(super) fn manage(i: usize, op: u64, id: u64, until: u64) -> Result<u64, u64>
             return Err(3);
         }
         match op {
-            73 => {
+            super::sysno::THREAD_DETACH => {
                 if r.state.load(Acquire) == DONE {
                     reap(j);
                 } else {
@@ -161,8 +162,8 @@ pub(super) fn manage(i: usize, op: u64, id: u64, until: u64) -> Result<u64, u64>
                 }
                 return Ok(0);
             }
-            74 | 75 if live(id) => {
-                if op == 74 {
+            super::sysno::THREAD_CANCEL | super::sysno::THREAD_RESUME if live(id) => {
+                if op == super::sysno::THREAD_CANCEL {
                     r.cancel.store(1, Release);
                     r.held.store(0, Release)
                 } else {
@@ -171,7 +172,7 @@ pub(super) fn manage(i: usize, op: u64, id: u64, until: u64) -> Result<u64, u64>
                 poke(j);
                 return Ok(0);
             }
-            72 => (),
+            super::sysno::THREAD_JOIN => (),
             _ => return Err(3),
         }
     }

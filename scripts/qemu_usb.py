@@ -78,10 +78,12 @@ def virt_xhci_usb_device_args(
     hub: bool = False,
     hub_port: int = 1,
     readonly: bool = True,
+    storage: bool = True,
 ) -> list[str]:
     """Attach qemu-xhci + usb-storage on QEMU `virt` (Pi 4 / VL805 path stand-in).
 
     With ``hub``, the storage sits on port ``hub_port`` (1..=8) of a ``usb-hub``.
+    With ``storage=False`` only the controller is attached (break-check topology).
     """
     if hub and not 1 <= hub_port <= 8:
         raise ValueError(f"hub_port must be 1..=8, got {hub_port}")
@@ -95,6 +97,8 @@ def virt_xhci_usb_device_args(
         "-drive",
         drive,
     ]
+    if not storage:
+        return args
     if hub:
         args.extend(
             [

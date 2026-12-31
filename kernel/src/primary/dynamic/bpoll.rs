@@ -124,7 +124,9 @@ impl Table {
         }
         let found = self.watches.iter().position(|w| w.poll == p && w.fd == f);
         let j = match (op, found) {
-            (super::sysno::POLL_ADD, None) => self.watches.iter().position(|w| w.poll == 0).ok_or(2u64)?,
+            (super::sysno::POLL_ADD, None) => {
+                self.watches.iter().position(|w| w.poll == 0).ok_or(2u64)?
+            }
             (super::sysno::POLL_ADD, Some(_)) => return Err(2),
             (_, Some(j)) => j,
             _ => return Err(3),
@@ -291,6 +293,7 @@ fn select(i: usize, p: u64, deadline: u64, limit: u64) -> Res {
 fn fs() -> &'static kernel::ramfs::RamFs<'static> {
     unsafe { (*ptr::addr_of!(FS)).as_ref().unwrap() }
 }
+#[deny(unreachable_patterns)]
 pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Res {
     if op == super::sysno::POLL_WAIT {
         return select(i, a, b, c);

@@ -7,7 +7,7 @@ Same build/pack path as ``qemu-zero2w-usb-el0.py``, with ``usb-storage`` on
   - ``usbd: UsbHost bound backend=Dwc2``
   - ``usbd: regs mapped`` and ``usbd: dwc2 GSNPSID=0x4f54``
   - ``usbd: msd if=0 in=0x81 out=0x02``  (endpoints parsed from the descriptors)
-  - ``usbd: bot sector0 OK``  (never faked — SECTOR0_MARK must match)
+  - ``blkread: /bird/dev/sda lba0 OK``  (the peer compares SECTOR0_MARK itself, never faked)
 
 Env: ``QEMU_AARCH64``, ``ZERO2W_USB_BOT_TIMEOUT`` (default 90).
 """
@@ -36,9 +36,11 @@ NEEDLES = (
     b"usbd: dwc2 GSNPSID=0x4f54",
     b"usbd: msd if=0 in=0x81 out=0x02",
     b"usbd: msc ready blocks=16384 block=512",
-    b"usbd: bot sector0 OK",
-    b"usb: hc halted",
+    b"usbd: registered sda",
     b"usbd: ready",
+    b"usbinit: registered /bird/dev/sda blocks=16384",
+    b"blkread: /bird/dev/sda lba0 OK",
+    b"usbinit: peer read OK",
 )
 
 
@@ -81,7 +83,12 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="zero-usb-bot-") as tmp:
         tdir = Path(tmp)
-        build_userspace(root, tdir, ["usbinit", "usbd"], warnings_as_errors={"usbinit", "usbd"})
+        build_userspace(
+            root,
+            tdir,
+            ["usbinit", "usbd", "blkread"],
+            warnings_as_errors={"usbinit", "usbd", "blkread"},
+        )
         build_zero_init(root, tdir)
         bio = io.BytesIO()
         with tarfile.open(fileobj=bio, mode="w:", format=tarfile.USTAR_FORMAT) as tf:
@@ -94,6 +101,7 @@ def main() -> int:
                 ("sbin/init", tdir / "init"),
                 ("sbin/usbinit", tdir / "usbinit"),
                 ("sbin/usbd", tdir / "usbd"),
+                ("sbin/blkread", tdir / "blkread"),
             ):
                 data = path.read_bytes()
                 item = tarfile.TarInfo(name)
@@ -119,7 +127,7 @@ def main() -> int:
         check_serial("qemu-zero2w-usb-bot", serial, missing)
         require_irq_wakes("qemu-zero2w-usb-bot", serial)
         print(
-            "raspi3ap rpi-zero2w: Dwc2 BOT READ(10) LBA0 OK (usbd: bot sector0 OK)",
+            "raspi3ap rpi-zero2w: Dwc2 BOT READ(10) LBA0 OK (blkread: /bird/dev/sda lba0 OK)",
             flush=True,
         )
         return 0

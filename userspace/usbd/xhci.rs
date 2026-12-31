@@ -4,7 +4,7 @@
 //! reset/PED → Enable Slot → Address Device. If the root device is a Hub, power and walk every
 //! hub port, then Address each connected device with a route string until one has a
 //! Bulk-Only interface. Then SET_CONFIGURATION → Configure Endpoint → BOT READ(10) LBA0.
-//! Progress is printed as serial banners; success ends with `usbd: bot sector0 OK`.
+//! Progress is printed as serial banners; success ends with `usbd: registered sda`.
 //! Never prints that line unless SECTOR0_MARK matches.
 //!
 //! Limit: a device that is skipped (no Bulk-Only interface) keeps its slot. `usbd` does not
@@ -13,7 +13,7 @@
 use crate::enumerate::{self, CONFIG_BUF_LEN};
 use crate::irq::UsbIrq;
 use crate::log::{write_dec, write_hex2, write_hex8, write_msd};
-use crate::transport::{self, XhciBulk};
+use crate::service::Storage;
 use tempori::driver::{Regs, UsbHost};
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
@@ -269,32 +269,17 @@ impl Xhci {
             return Ok(xhci);
         }
 
-        match xhci.enumerate_and_bot() {
-            Ok(()) => {
-                let Self {
-                    irq,
-                    regs,
-                    rt_base,
-                    op_base,
-                    ..
-                } = &mut xhci;
-                irq.reap(|| ack_source(regs, *rt_base, *op_base));
-                write(b"usbd: irq wakes=");
-                write_dec(xhci.irq.wakes());
-                write(b"\n");
-            }
-            Err(e) => {
-                write(b"usbd: xhci enum/BOT stopped err=");
-                write_dec(e as u32);
-                write(b"\n");
-                // Bring-up itself succeeded (Run bit); leave Xhci usable for debug.
-            }
+        if let Err(e) = xhci.enumerate_and_bot() {
+            write(b"usbd: xhci enum/BOT stopped err=");
+            write_dec(e as u32);
+            write(b"\n");
+            // Bring-up itself succeeded (Run bit); `storage()` stays `None`.
         }
 
         Ok(xhci)
     }
 
-    /// Finds an attached Bulk-Only device on a root port or behind a hub and reads sector 0.
+    /// Finds an attached Bulk-Only device on a root port or behind a hub and configures it.
     ///
     /// Boot attach comes from the initial port scan. Later changes arrive as Port Status Change
     /// events and join the same pending list.
@@ -306,7 +291,7 @@ impl Xhci {
                     write(b"usbd: xhci set_config\n");
                     self.configure_msc_endpoints()?;
                     write(b"usbd: xhci eps configured\n");
-                    return self.bot_read10_lba0();
+                    return self.msc_ready();
                 }
                 Err(e) => {
                     write(b"usbd: xhci port ");
@@ -931,11 +916,36 @@ impl Xhci {
         Ok(())
     }
 
-    fn bot_read10_lba0(&mut self) -> Result<(), u64> {
+    fn msc_ready(&self) -> Result<(), u64> {
         if !self.configured {
             return Err(8);
         }
-        transport::read_sector0(XhciBulk::new(self))
+        Ok(())
+    }
+
+    /// Where the configured Bulk-Only interface sits, or `None` without storage.
+    pub fn storage(&self) -> Option<Storage> {
+        self.configured.then_some(Storage {
+            backend: 1,
+            speed: self.device_speed as u8,
+            port: self.root_port,
+            hub_port: (self.route_string & 0xf) as u8,
+        })
+    }
+
+    /// Consumes a pending controller IRQ and prints the IRQ delivery count.
+    pub fn report_irq(&mut self) {
+        let Self {
+            irq,
+            regs,
+            rt_base,
+            op_base,
+            ..
+        } = self;
+        irq.reap(|| ack_source(regs, *rt_base, *op_base));
+        write(b"usbd: irq wakes=");
+        write_dec(self.irq.wakes());
+        write(b"\n");
     }
 
     fn ctx_stride(&self) -> usize {

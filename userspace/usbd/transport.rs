@@ -1,13 +1,12 @@
-//! [`BulkTransport`] adapters for the `usbd` backends, and the sector 0 probe.
+//! [`BulkTransport`] adapters for the `usbd` backends.
 
 use crate::dwc2::Dwc2;
-use crate::log::write_dec;
+use crate::service::IrqReport;
 use crate::xhci::Xhci;
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
 use tempori::write;
-use tempori_usb::bot::{SECTOR_SIZE, sector0_matches};
-use tempori_usb::msc::{BulkTransport, DataDir, Disk, Error, XferError};
+use tempori_usb::msc::{BulkTransport, DataDir, Error, XferError};
 
 /// Bulk pipes of the xHCI Bulk-Only interface.
 pub struct XhciBulk<'a> {
@@ -83,29 +82,8 @@ fn delay_ms(ms: u32) {
     sleep_until(now() + u64::from(ms) * 1_000_000);
 }
 
-/// Probes the disk, reads LBA 0 and checks the smoke marker.
-///
-/// Prints `usbd: bot sector0 OK` only after the marker matches.
-pub fn read_sector0<T: BulkTransport>(transport: T) -> Result<(), u64> {
-    let mut disk = Disk::probe(transport).map_err(log_msc_error)?;
-    write(b"usbd: msc ready blocks=");
-    write_dec(disk.blocks() as u32);
-    write(b" block=");
-    write_dec(disk.block_len());
-    write(b"\n");
-    let mut sector = [0u8; SECTOR_SIZE];
-    disk.read(0, &mut sector).map_err(log_msc_error)?;
-    if !sector0_matches(&sector) {
-        write(b"usbd: sector0 mismatch\n");
-        return Err(6);
-    }
-    write(b"usbd: bot sector0 OK\n");
-    crate::publish_vfs_stub();
-    Ok(())
-}
-
 /// Logs the error variant and maps it to the `u64` exit codes of `usbd`.
-fn log_msc_error(e: Error) -> u64 {
+pub fn log_msc_error(e: Error) -> u64 {
     write(b"usbd: msc error ");
     let name: &[u8] = match e {
         Error::Transport(XferError::Stall) => b"transport-stall",
@@ -122,5 +100,17 @@ fn log_msc_error(e: Error) -> u64 {
     match e {
         Error::Transport(XferError::Timeout) => 6,
         _ => 5,
+    }
+}
+
+impl IrqReport for XhciBulk<'_> {
+    fn report_irq(&mut self) {
+        self.hc.report_irq();
+    }
+}
+
+impl IrqReport for Dwc2Bulk<'_> {
+    fn report_irq(&mut self) {
+        self.hc.report_irq();
     }
 }

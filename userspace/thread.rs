@@ -1,4 +1,5 @@
 //! Native threads for the QEMU dynamic profile. No global allocator required.
+use super::Selector;
 pub use super::dynamic::Policy;
 use super::{caps::invoke, heap, process};
 use core::{
@@ -9,10 +10,10 @@ use core::{
 pub type Tid = u64;
 pub type Result<T> = core::result::Result<T, u64>;
 pub fn current() -> Result<Tid> {
-    invoke(76, 0, 0, 0)
+    invoke(Selector::THREAD_ID, 0, 0, 0)
 }
 pub fn cancelled() -> bool {
-    invoke(77, 0, 0, 0) == Ok(1)
+    invoke(Selector::THREAD_CANCELLED, 0, 0, 0) == Ok(1)
 }
 pub fn signal(t: Tid, bits: u64) -> Result<()> {
     process::signal(t, bits)
@@ -120,7 +121,7 @@ impl Builder {
             (*p).published.store(1, Release);
             let mut a = trampoline::<F, R> as *const () as u64;
             let mut b = p as u64;
-            core::arch::asm!("svc #26",in("x8")71u64,inlateout("x0")a,inlateout("x1")b,in("x2")cfg,in("x3")self.bytes.div_ceil(4096) as u64);
+            core::arch::asm!("svc #26",in("x8")Selector::THREAD_SPAWN as u64,inlateout("x0")a,inlateout("x1")b,in("x2")cfg,in("x3")self.bytes.div_ceil(4096) as u64);
             if b != 0 {
                 core::ptr::drop_in_place(p);
                 heap::release(p.cast());
@@ -138,26 +139,26 @@ impl JoinHandle {
         self.0
     }
     pub fn resume(&self) -> Result<()> {
-        invoke(75, self.0, 0, 0).map(|_| ())
+        invoke(Selector::THREAD_RESUME, self.0, 0, 0).map(|_| ())
     }
     pub fn cancel(&self) -> Result<()> {
-        invoke(74, self.0, 0, 0).map(|_| ())
+        invoke(Selector::THREAD_CANCEL, self.0, 0, 0).map(|_| ())
     }
     pub fn join_until(&self, deadline: u64) -> Result<u64> {
-        invoke(72, self.0, deadline, 0)
+        invoke(Selector::THREAD_JOIN, self.0, deadline, 0)
     }
     pub fn join(self) -> Result<u64> {
         self.join_until(u64::MAX)
     }
     pub fn detach(self) -> Result<()> {
-        invoke(73, self.0, 0, 0).map(|_| ())
+        invoke(Selector::THREAD_DETACH, self.0, 0, 0).map(|_| ())
     }
 }
 pub fn futex_wait(word: &AtomicU64, value: u64, deadline: u64) -> Result<()> {
-    invoke(78, word.as_ptr() as u64, value, deadline).map(|_| ())
+    invoke(Selector::FUTEX_WAIT, word.as_ptr() as u64, value, deadline).map(|_| ())
 }
 pub fn futex_wake(word: &AtomicU64, count: u64) -> Result<u64> {
-    invoke(80, word.as_ptr() as u64, count, 0)
+    invoke(Selector::FUTEX_WAKE, word.as_ptr() as u64, count, 0)
 }
 /// Nonrecursive PI mutex. Owner death fails closed (4); never steal a guard.
 pub struct Mutex<T> {
@@ -182,7 +183,12 @@ impl<T> Mutex<T> {
             match self.owner.compare_exchange(0, tid, Acquire, Relaxed) {
                 Ok(_) => return Ok(Guard(self, PhantomData)),
                 Err(id) if id == tid => return Err(9),
-                Err(id) => match invoke(79, self.owner.as_ptr() as u64, id, end) {
+                Err(id) => match invoke(
+                    Selector::FUTEX_LOCK_WAIT,
+                    self.owner.as_ptr() as u64,
+                    id,
+                    end,
+                ) {
                     Ok(_) | Err(2) => (),
                     Err(e) => return Err(e),
                 },
@@ -209,9 +215,9 @@ impl<T> Drop for Guard<'_, T> {
 }
 /// Current pinned logical processor.
 pub fn cpu() -> Result<u8> {
-    invoke(82, 0, 0, 0).map(|v| v as u8)
+    invoke(Selector::CPU_ID, 0, 0, 0).map(|v| v as u8)
 }
 /// Supervisor only, before resuming the suspended child process.
 pub fn grant_cpu(pid: process::Pid, cpu: u8) -> Result<()> {
-    invoke(81, pid, cpu as u64, 0).map(|_| ())
+    invoke(Selector::PROC_GRANT_CPU, pid, cpu as u64, 0).map(|_| ())
 }

@@ -16,7 +16,7 @@ pub(super) fn service(i: usize, op: u64, value: u64) -> Result<u64, u64> {
     if i != 0 || ENABLE.load(Acquire) == 0 {
         return Err(8);
     }
-    if op == 125 {
+    if op == super::sysno::CONSOLE_REPLY {
         RESULT.store(value, Relaxed);
         PHASE
             .compare_exchange(2, 3, Release, Relaxed)

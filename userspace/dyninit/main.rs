@@ -1,9 +1,11 @@
 #![no_std]
 #![no_main]
+mod inspect;
 #[cfg(bpoll_bench)]
 mod pollbench;
-mod inspect;
 mod shared;
+#[path = "../../abi/syscalls.rs"]
+mod sysno;
 mod threads;
 use tempori::{dynamic::*, exit, process::*, write};
 const CHILD: &[u8] = b"/sbin/dynchild";

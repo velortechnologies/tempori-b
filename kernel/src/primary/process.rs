@@ -199,7 +199,7 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
     if !enabled() {
         return Err(DENIED);
     }
-    if op == 56 {
+    if op == sysno::PROC_INFO {
         if i != 0 && a != SLOTS[i].pid.load(Acquire) {
             return Err(DENIED);
         }
@@ -211,7 +211,7 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
         }
         return Ok(state | ((ROUTE[j].load(Acquire) / 4) << 8));
     }
-    if op == 57 {
+    if op == sysno::PROC_ENTRY {
         if i != 0 {
             return Err(DENIED);
         }
@@ -224,7 +224,7 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
         }
         return Ok(s.pid.load(Acquire));
     }
-    if op == 58 && i == 0 && a != 0 {
+    if op == sysno::PROC_AUTHORIZE_ISSUER && i == 0 && a != 0 {
         let _guard = claim()?;
         live(a)?;
         ISSUER
@@ -232,10 +232,10 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
             .map_err(|_| BUSY)?;
         return Ok(0);
     }
-    if op == 55 {
+    if op == sysno::PROC_PID {
         return Ok(SLOTS[i].pid.load(Acquire));
     }
-    if op == 54 && i != 0 {
+    if op == sysno::PROC_WAIT_SIGNAL && i != 0 {
         let s = &SLOTS[i];
         if a == 0 {
             return Err(INVALID);
@@ -255,7 +255,7 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
             park_until(0, b)
         }
     }
-    if i != 0 && op == 53 && a != 0 && SLOTS[i].signal_to.load(Acquire) == a {
+    if i != 0 && op == sysno::PROC_SIGNAL && a != 0 && SLOTS[i].signal_to.load(Acquire) == a {
         let j = (a & 3) as usize;
         let s = &SLOTS[j];
         if s.gate.compare_exchange(0, 1, AcqRel, Acquire).is_err() {
@@ -278,10 +278,10 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
     if i != 0 {
         return Err(DENIED);
     }
-    if op == 50 {
+    if op == sysno::PROC_SPAWN_SIGNAL {
         return spawn(a, b, c, d, 0);
     }
-    if op == 60 {
+    if op == sysno::PROC_SPAWN_STACK {
         if !(1..=64).contains(&d) {
             return Err(INVALID);
         }
@@ -293,7 +293,7 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
         return Err(INVALID);
     }
     match op {
-        51 => {
+        sysno::PROC_KILL => {
             s.state
                 .fetch_update(AcqRel, Acquire, |v| {
                     matches!(v, START | RUN).then_some(STOP)
@@ -302,7 +302,7 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
             poke(j);
             Ok(0)
         }
-        52 => {
+        sysno::PROC_WAIT => {
             while s.state.load(Acquire) != DONE {
                 if time::monotonic_ns() >= b {
                     return Err(TIMEOUT);
@@ -320,7 +320,7 @@ pub(super) fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64) -> Resul
             s.state.store(FREE, Release);
             Ok(result)
         }
-        53 if b != 0 && matches!(s.state.load(Acquire), START | RUN) => {
+        sysno::PROC_SIGNAL if b != 0 && matches!(s.state.load(Acquire), START | RUN) => {
             s.pending.fetch_or(b, AcqRel);
             poke(j);
             Ok(0)
@@ -363,7 +363,10 @@ pub(super) fn cap(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64>
     // Never let an unauthorized issue/revoke attempt claim the transaction
     // or return retryable BUSY instead of DENIED. Recheck under the guard.
     let candidate = ISSUER.load(Acquire);
-    if candidate == 0 || (matches!(op, 40 | 41) && candidate != SLOTS[i].pid.load(Acquire)) {
+    if candidate == 0
+        || (matches!(op, sysno::CAP_ISSUE | sysno::CAP_REVOKE)
+            && candidate != SLOTS[i].pid.load(Acquire))
+    {
         return Err(DENIED);
     }
     let _guard = claim()?;
@@ -374,9 +377,11 @@ pub(super) fn cap(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64>
     let me = SLOTS[i].pid.load(Acquire);
     live(me)?;
     match op {
-        40 if issuer == me && c <= 1 => CAPS.issue(0, live(a)?, live(b)?, c == 1).ok_or(BUSY),
-        41 if issuer == me && CAPS.revoke(0, a) => Ok(0),
-        42 => {
+        sysno::CAP_ISSUE if issuer == me && c <= 1 => {
+            CAPS.issue(0, live(a)?, live(b)?, c == 1).ok_or(BUSY)
+        }
+        sysno::CAP_REVOKE if issuer == me && CAPS.revoke(0, a) => Ok(0),
+        sysno::CAP_SEND => {
             let dst = CAPS.target(i, a).ok_or(DENIED)?;
             live(SLOTS[dst].pid.load(Acquire))?;
             let mut p = Packet::EMPTY;
@@ -385,14 +390,14 @@ pub(super) fn cap(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64>
             INBOX[i][dst].send(&p).map_err(|_| BUSY)?;
             Ok(0)
         }
-        43 => {
+        sysno::CAP_TRY_RECV => {
             let src = live(a)?;
             INBOX[src][i]
                 .recv()
                 .map(|p| u64::from_le_bytes(p.data[..8].try_into().unwrap()))
                 .map_err(|_| 1)
         }
-        44 if CAPS.copy_send(i, a, live(b)?) => Ok(0),
+        sysno::CAP_COPY_SEND if CAPS.copy_send(i, a, live(b)?) => Ok(0),
         _ => Err(DENIED),
     }
 }

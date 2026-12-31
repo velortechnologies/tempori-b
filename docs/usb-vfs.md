@@ -1,57 +1,101 @@
-# USB · `/bird/dev` and `/bird/sys` path sketch
+# USB · `/bird/dev` and `/bird/sys`
 
-USB Mass Storage and hub state should appear under the same trees as other
-EL0 devices (`docs/vfs.md`). This document names the **exact** paths for the
-first QEMU smoke.
+USB Mass Storage appears under the same trees as other EL0 devices
+(`docs/vfs.md`). `usbd` registers `/bird/dev/sda`. vfsd serves `/bird/sys/usb`
+from live values.
 
-Path string constants (and unit tests) live in
-`tempori-usb/src/vfs_names.rs`. After BOT READ(10) succeeds, `usbd` prints the
-controller and `sda` paths plus `usbd: vfs published` (serial stub until a real
-REGISTER path exists).
+Path constants and their unit tests live in `tempori-usb/src/vfs_names.rs`.
+The test `docs_usb_vfs_lists_all_paths` fails when this page misses a path.
 
-## devfs — block node
+## devfs: block node
 
 | Path | Meaning |
 |---|---|
-| `/bird/dev/sda` | First USB Mass Storage LUN (BOT). Smoke: guest `READ(10)` of LBA 0 must match `TEMPORI-USB-SECTOR0` from `scripts/qemu_usb.py`. |
+| `/bird/dev/sda` | First USB Mass Storage LUN (Bulk-Only). A typed endpoint, not a `cat`-able file. |
 
-Device nodes are typed endpoints (not `cat`-able files), same model as
-`/bird/dev/i2c0` / `/bird/dev/gpio0`. A future `usbd` or `usb-storage`
-process will `REGISTER` an id into the userspace registry; vfsd will list
-`sda` once that id is mapped. Until then the path is reserved by convention
-and echoed on the usbd serial line after BOT OK.
+`sda` has the fixed id `SDA_ID` (48) in `userspace/devfs.rs`.
+`block_instance("/bird/dev/sda")` maps the path to that id.
 
-## sysfs — USB tree
+### Registration
+
+The `user=usb` profile has three roles:
+
+| Process | Role |
+|---|---|
+| `usbinit` | Supervisor and registry. Grants `Usb0` to `usbd`. |
+| `usbd` | Owns the controller. Serves the block endpoint. |
+| `blkread` | Peer client. Never holds `Usb0`. |
+
+The flow follows the `devinit` pattern:
+
+1. `usbinit` spawns `usbd` held, grants `Usb0` and resumes it.
+2. `usbd` finishes enumeration and the Bulk-Only probe.
+3. Only then `usbd` sends `REGISTER | SDA_ID`. Three info words follow:
+   block count, block length, and `backend | speed << 8 | route << 16`.
+4. If the bus has no storage interface, `usbd` sends `NO_DEVICE` instead.
+   `usbinit` prints `usbinit: no /bird/dev/sda`.
+5. `usbinit` sets bit 16 of the devfs bit mask (bridge code 40). vfsd then lists `sda`.
+6. A client sends `OPEN | SDA_ID` to its supervisor. `usbinit` replies with the
+   `usbd` pid. A denied open replies `u64::MAX`.
+
+An endpoint does not grant controller access. The client talks to `usbd` only.
+
+### Block requests
+
+After `OPEN` the client creates one shared page and sends the handle to `usbd`.
+It then sends one request word per read. `usbd` answers with one reply word.
+
+| Word | Layout |
+|---|---|
+| Request `Read` | op 1 in bits 63:56, block count in bits 47:40, LBA in bits 31:0 |
+| Reply | status in bits 63:56, byte count in bits 31:0 |
+
+A request holds 1 to 8 blocks (one 4 KiB page). Status codes: `Ok`, `Io`,
+`Range`, `BadRequest`, `Gone`. The code is in `tempori-usb/src/block.rs`.
+
+`usbd` reads into its own DMA pool. It copies the data into the shared page.
+The page is not DMA memory, so shared memory grants no DMA access.
+
+`blkread` reads LBA 0 and compares the bytes with `TEMPORI-USB-SECTOR0` itself.
+It prints `blkread: /bird/dev/sda lba0 OK` only after the compare.
+
+## sysfs: USB tree
 
 | Path | Meaning |
 |---|---|
-| `/bird/sys/usb` | USB introspection root |
+| `/bird/sys/usb` | USB root |
 | `/bird/sys/usb/controllers` | Bound host controllers |
-| `/bird/sys/usb/controllers/0` | First HC (`XhciPci` or `Dwc2`) |
-| `/bird/sys/usb/devices` | Enumerated devices |
-| `/bird/sys/usb/devices/usb1` | Root hub on controller 0 |
-| `/bird/sys/usb/devices/usb1-1` | First downstream hub (`USB_HUB=1` → QEMU `usb-hub`) |
-| `/bird/sys/usb/devices/usb1-1.1` | Mass Storage behind that hub port |
+| `/bird/sys/usb/controllers/0` | Reads `xhci` or `dwc2` |
+| `/bird/sys/usb/devices` | Lists the storage device |
+| `/bird/sys/usb/devices/usb1-<port>` | Storage on a root port |
+| `/bird/sys/usb/devices/usb1-<port>.<hub port>` | Storage behind a hub |
+| `.../blocks` | Block count (number) |
+| `.../block_len` | Block length in bytes (number) |
 
-Without a hub, storage may sit directly on the root hub
-(`/bird/sys/usb/devices/usb1-1` as the MSD). Naming follows a Linux-like
-`usbN-…` topology string so hub vs direct attach stays readable in smoke
-logs; Tempori does not implement Linux sysfs.
+The device name uses the prefix `usb1-`. vfsd builds the name from the live
+port numbers. Without storage, `devices` is empty and `controllers/0` fails to open.
 
-vfsd `Sys` lists a **stub** tree under `/bird/sys/usb/…` (text leaf `stub`) so
-`ls` / open of those paths succeeds when vfsd is mounted. Values are not live
-HC state yet.
+vfsd asks `usbinit` for the values through the bootctl bridge:
 
-## What is not wired
+| Code | Value |
+|---|---|
+| 40 | devfs bit mask (bit 16 = `sda`) |
+| 176 | Backend: 1 = xHCI, 2 = DWC2, 0 = none |
+| 177 | `port | hub port << 8` |
+| 178 | Block count |
+| 179 | Block length |
 
-- No OPEN/REGISTER id is assigned for `sda` in `devinit` / `devfs`.
-- Hub port status text under `/bird/sys/usb/…` waits on control transfers
-  (`tempori-usb/src/hub.rs` types only).
-- `user=usb` does not mount vfsd; the serial `usbd: vfs published` line is the
-  guest-visible assertion until a unified init profile wires both.
+## Limits
+
+- `usbd` serves one client session at a time. Requests are read-only.
+- The tree shows the storage device only. Hub nodes and port status text are not published.
+- Zero has no shell in its initrd. `just test-zero2w-usb-bot` checks its
+  registry and peer. `just test-usb-vfs` runs the shell checks on `virt` only.
+- `usbd` is the storage class driver. It is a module, not a separate
+  `usb-storage` process. See [`usb-usbd.md`](usb-usbd.md).
 
 ## Related
 
-- Topology / QEMU: [`docs/usb.md`](usb.md)
-- EL0 `usbd` + HC stubs: [`docs/usb-usbd.md`](usb-usbd.md)
-- Lease / MMIO: [`docs/usb-leases.md`](usb-leases.md)
+- Topology and QEMU: [`docs/usb.md`](usb.md)
+- `usbd` internals: [`docs/usb-usbd.md`](usb-usbd.md)
+- Lease and mapping: [`docs/usb-leases.md`](usb-leases.md)

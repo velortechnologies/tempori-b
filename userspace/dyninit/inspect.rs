@@ -3,7 +3,7 @@ use tempori::inspect::*;
 pub fn test(remote: u8) {
     let error: u64;
     unsafe {
-        core::arch::asm!("svc #26",in("x8")90u64,inlateout("x0")0u64=>_,inlateout("x1")0u64=>error,inlateout("x2")u64::MAX=>_);
+        core::arch::asm!("svc #26",in("x8")crate::sysno::Selector::INSPECT_SYSTEM as u64,inlateout("x0")0u64=>_,inlateout("x1")0u64=>error,inlateout("x2")u64::MAX=>_);
     }
     check(error == 3, 196);
     check(

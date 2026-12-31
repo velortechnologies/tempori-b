@@ -3,13 +3,13 @@
 //!
 //! Buffer-DMA host channels via mapped [`Regs`] MMIO. Completions are
 //! **IRQ-driven** (`HCINT.CHH` raises the core IRQ). HCDMA takes the bus address the kernel
-//! computes from the DTB `dma-ranges` ([`UsbHost::bus_addr`]). Success ends with `usbd: bot sector0 OK` only when
-//! `TEMPORI-USB-SECTOR0` matches.
+//! computes from the DTB `dma-ranges` ([`UsbHost::bus_addr`]).
+//! Bring-up ends once the Bulk-Only interface is configured; `service` probes the disk.
 
 use crate::enumerate::{self, CONFIG_BUF_LEN};
 use crate::irq::UsbIrq;
 use crate::log::{write_dec, write_hex8, write_msd};
-use crate::transport::{self, Dwc2Bulk};
+use crate::service::Storage;
 use tempori::driver::{Regs, UsbHost};
 use tempori::dynamic::sleep_until;
 use tempori::process::now;
@@ -178,11 +178,24 @@ impl Dwc2 {
         hc.bulk_in_pid = PID_DATA0;
         write(b"usbd: dwc2 configured\n");
 
-        hc.bot_read10_lba0()?;
-        write(b"usbd: irq wakes=");
-        write_dec(hc.irq.wakes());
-        write(b"\n");
         Ok(hc)
+    }
+
+    /// Where the configured Bulk-Only interface sits, or `None` without storage.
+    pub fn storage(&self) -> Option<Storage> {
+        self.configured.then_some(Storage {
+            backend: 2,
+            speed: 0,
+            port: 1,
+            hub_port: 0,
+        })
+    }
+
+    /// Prints the IRQ delivery count.
+    pub fn report_irq(&mut self) {
+        write(b"usbd: irq wakes=");
+        write_dec(self.irq.wakes());
+        write(b"\n");
     }
 
     fn core_init(&mut self) -> Result<(), u64> {
@@ -249,13 +262,6 @@ impl Dwc2 {
         let mut empty: [u8; 0] = [];
         self.control(DeviceAddress(self.dev_addr), &setup, &mut empty)?;
         Ok(())
-    }
-
-    fn bot_read10_lba0(&mut self) -> Result<(), u64> {
-        if !self.configured {
-            return Err(8);
-        }
-        transport::read_sector0(Dwc2Bulk::new(self))
     }
 
     /// One host-channel transfer (DMA). `buf_off` is pool offset; length bytes.

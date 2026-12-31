@@ -2,6 +2,8 @@
 //! Bare ELF side only. ABI v1: two contiguous pages, SPSC commands (0),
 //! events (1), image (2) and mailbox (3). No scheduler or allocation.
 mod pages;
+#[path = "../../abi/syscalls.rs"]
+mod sysno;
 use core::sync::atomic::{AtomicU64 as A, Ordering::*};
 use pages::Pages;
 pub const ABI_VERSION: u32 = 1;
@@ -74,7 +76,9 @@ impl Bare {
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub fn exit(code: u64) -> ! {
-    unsafe { core::arch::asm!("svc #26","brk #0", in("x8")6u64,in("x0")code,options(noreturn)) }
+    unsafe {
+        core::arch::asm!("svc #26","brk #0", in("x8")sysno::Selector::EXIT as u64,in("x0")code,options(noreturn))
+    }
 }
 #[test]
 #[cfg(test)]

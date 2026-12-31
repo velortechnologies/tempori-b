@@ -1,14 +1,17 @@
 #![no_std]
 #![no_main]
+#[path = "../../abi/syscalls.rs"]
+mod sysno;
+use sysno::Selector;
 extern crate alloc;
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::arch::asm;
 use tempori::heap::{self, Heap};
 #[global_allocator]
 static HEAP: Heap = Heap;
-fn svc(op: u64, mut x: u64, mut y: u64, len: u64) -> (u64, u64) {
+fn svc(op: Selector, mut x: u64, mut y: u64, len: u64) -> (u64, u64) {
     unsafe {
-        asm!("svc #26",in("x8")op,inlateout("x0")x,inlateout("x1")y,in("x2")len);
+        asm!("svc #26",in("x8") op as u64,inlateout("x0")x,inlateout("x1")y,in("x2")len);
     }
     (x, y)
 }
@@ -22,7 +25,7 @@ fn left() -> u64 {
     heap::free_bytes() as u64
 }
 fn exit(code: u64) -> ! {
-    svc(6, code, 0, 0);
+    svc(Selector::EXIT, code, 0, 0);
     loop {
         core::hint::spin_loop()
     }
@@ -34,7 +37,7 @@ fn check(ok: bool, n: u64) {
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn _start(args: *const u8) -> ! {
-    let id = svc(17, 0, 0, 0).0;
+    let id = svc(Selector::TASK_ID, 0, 0, 0).0;
     let mode = unsafe { *args.add(2) };
     let peer = id ^ 1;
     check(
@@ -89,15 +92,15 @@ unsafe extern "C" fn _start(args: *const u8) -> ! {
         out == p && input != 0 && unsafe { (out as *const u64).read_volatile() } == 0,
         4,
     );
-    check(svc(18, out, peer, 65).1 == 5, 5);
+    check(svc(Selector::TASK_SEND_BYTES, out, peer, 65).1 == 5, 5);
     for seq in 0..256 {
         let own = (id << 32) | seq;
         unsafe { (out as *mut u64).write_volatile(own) }
         for side in 0..2 {
             if id % 2 == side {
-                check(svc(18, out, peer, 8).1 == 0, 6)
+                check(svc(Selector::TASK_SEND_BYTES, out, peer, 8).1 == 0, 6)
             } else {
-                check(svc(20, input, peer, 8) == (8, 0), 7);
+                check(svc(Selector::TASK_RECV_BYTES, input, peer, 8) == (8, 0), 7);
                 check(
                     unsafe { (input as *const u64).read_unaligned() } == ((peer << 32) | seq),
                     8,
@@ -106,7 +109,10 @@ unsafe extern "C" fn _start(args: *const u8) -> ! {
         }
         check(unsafe { (out as *const u64).read_volatile() } == own, 9);
     }
-    check(free(out) && svc(18, out, peer, 8).1 == 5, 10);
+    check(
+        free(out) && svc(Selector::TASK_SEND_BYTES, out, peer, 8).1 == 5,
+        10,
+    );
     // Deliberately leave a three-page region and small allocation live.
     check(take(32, 8) != 0, 22);
     if mode == 12 && id == 1 {

@@ -25,7 +25,7 @@ pub(super) fn call(i: usize, op: u64, cpu: u64, pid: u64) -> Result<u64, u64> {
     let pa = crate::secondary::base(cpu).ok_or(3u64)?;
     let _lock = transaction();
     let owner = &OWNER[cpu];
-    if op == 116 {
+    if op == super::sysno::BARE_GRANT {
         if i != 0 {
             return Err(8);
         }
