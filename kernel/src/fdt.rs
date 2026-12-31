@@ -1400,6 +1400,7 @@ pub fn boot_blob_blocks(pa: u64, len: u64, limit: u64) -> Option<(u64, u64)> {
     Some((pa & !(BLOCK - 1), end.div_ceil(BLOCK) * BLOCK))
 }
 
+pub mod controller;
 #[cfg(test)]
 mod tests {
     use super::*;

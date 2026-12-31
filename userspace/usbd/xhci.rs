@@ -213,10 +213,27 @@ impl Xhci {
         }
 
         if scratch > 0 {
-            // Scratchpad pages collide with DEV_CTX/INPUT/EP rings in the 16-page
-            // pool. qemu-xhci reports 0; refuse rather than half-init BOT.
-            write(b"usbd: xhci scratchpads block BOT pool layout\n");
-            return Err(5);
+            // Keep controller-requested pages after all device and hub rings.
+            let start = pool::HUB_STATUS_RING_OFF + 4096;
+            if !cfg!(usb_discovery) || scratch as usize > crate::DISCOVERY_PAGES - start / 4096 - 1
+            {
+                return Err(5);
+            }
+            write(
+                Line::new(b"usbd: scratch pages=")
+                    .dec(scratch as u64)
+                    .bytes(),
+            );
+            let table = host.bus_addr(start, 4096)?;
+            for i in 0..scratch as usize {
+                let addr = host.bus_addr(start + (1 + i) * 4096, 4096)?;
+                unsafe {
+                    (pool_va.add(start) as *mut u64).add(i).write_volatile(addr);
+                }
+            }
+            unsafe {
+                (pool_va.add(pool::DCBAA_OFF) as *mut u64).write_volatile(table);
+            }
         }
 
         let dcbaap = host.bus_addr(pool::DCBAA_OFF, 4096)?;

@@ -73,10 +73,8 @@ impl Object {
         }
         #[cfg(board = "qemu_virt")]
         let reclaim = !virtio::quarantined(self.pa) && !usb::quarantined(self.pa);
-        #[cfg(board = "rpi_zero2w")]
+        #[cfg(not(board = "qemu_virt"))]
         let reclaim = !usb::quarantined(self.pa);
-        #[cfg(board = "rpi4")]
-        let reclaim = true;
         if reclaim {
             unsafe { ram::give(self.pa, self.pages) }
         }
@@ -192,7 +190,17 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Result<u64, u64
             let l3 = ram::take(1).ok_or(12u64)?;
             let va = unsafe {
                 ptr::write_bytes(l3 as *mut u8, 0, 4096);
-                aspace::shared_install(root, slot, l3, o.pa, o.pages, b == 1)
+                let dma = cfg!(board = "rpi4")
+                    && driver::device(pid) == Some(kernel::driver_policy::USB)
+                    && o.pages == kernel::driver_policy::USB_POOL_PAGES
+                    && o.owner == pid;
+                if dma {
+                    for p in (o.pa..o.pa + o.pages * 4096).step_by(64) {
+                        asm!("dc civac, {}",in(reg)p,options(nostack))
+                    }
+                    asm!("dsb sy", options(nostack));
+                }
+                aspace::shared_install(root, slot, l3, o.pa, o.pages, b == 1, dma)
             };
             o.grants[i].l3 = l3;
             o.grants[i].root = root;
@@ -248,7 +256,6 @@ pub(super) fn process_usage(lock: &mut Guard, pid: u64) -> (u64, u64) {
 
 // Only a mapped owner's own full-generation handle may be pinned. Device
 // ring memory must be private; its descriptor table remains kernel-only.
-#[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
 pub(super) fn dma_owner(
     g: &mut Guard,
     pid: u64,

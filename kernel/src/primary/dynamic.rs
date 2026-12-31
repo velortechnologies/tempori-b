@@ -19,12 +19,12 @@ pub(crate) mod bpoll;
 pub(crate) mod console;
 #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
 pub(crate) mod driver;
+#[cfg(board="rpi4")] #[path="dynamic/pi_driver.rs"] pub(crate) mod driver;
 #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
 pub(crate) mod header;
 mod inspect;
 mod shm;
 mod threads;
-#[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
 pub(crate) mod usb;
 #[cfg(board = "qemu_virt")]
 pub(crate) mod virtio;
@@ -34,10 +34,8 @@ pub(crate) fn release_shm(i: usize) {
     header::cleanup(i);
     #[cfg(board = "qemu_virt")]
     virtio::cleanup(i);
-    #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
     usb::cleanup(i);
     shm::cleanup(i);
-    #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
     driver::cleanup(i)
 }
 use threads::{group, leader};
@@ -148,7 +146,6 @@ enum Block {
     Virtio,
     #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
     Irq,
-    #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
     Usb,
     No,
     Signal(u64),
@@ -428,7 +425,7 @@ fn events(i: usize, spec: [u64; 4]) -> u64 {
     {
         mask |= 8
     }
-    #[cfg(board = "rpi_zero2w")]
+    #[cfg(not(board = "qemu_virt"))]
     if irq == 6 && usb::pending() {
         mask |= 8
     }
@@ -474,7 +471,6 @@ fn ready(i: usize, b: Block) -> bool {
         Block::Virtio => virtio::pending(),
         #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         Block::Irq => driver::ready(),
-        #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         Block::Usb => usb::pending(),
         Block::No => true,
         Block::Signal(mask) => DIR[i].signals.load(Acquire) & mask != 0,
@@ -893,9 +889,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
         sysno::SHM_CREATE..=sysno::SHM_PAGES | sysno::SHM_SEND => shm::call(i, op, a, b, c),
         #[cfg(board = "qemu_virt")]
         sysno::VIRTIO_BIND..=sysno::VIRTIO_RESET => virtio::call(i, op, a, b, c),
-        #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         sysno::USB_BIND..=sysno::USB_ACK => usb::call(i, op, a, b, c),
-        #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         sysno::DRIVER_GRANT..=sysno::DMA_FREE => driver::call(i, op, a, b),
         sysno::INSPECT_SYSTEM..=sysno::INSPECT_THREAD_STATS => inspect::call(i, op, a, b, c),
         sysno::SCHED_TIMER_IRQS => Ok(TICK[sched::cpu_id()].load(Relaxed)),

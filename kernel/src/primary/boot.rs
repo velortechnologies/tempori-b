@@ -1,4 +1,7 @@
 //! OS boot policy and ordinary userspace, not part of the secondary PE loop.
+#[cfg(board = "rpi4")]
+#[path = "storage.rs"]
+pub(super) mod storage;
 use super::*;
 pub(super) fn run(dtb: *const u8) -> ! {
     #[cfg(feature = "pi5-probe")]
@@ -49,6 +52,15 @@ pub(super) fn run(dtb: *const u8) -> ! {
             kernel::bsp::uart::puts("bootargs: FDT read failed\n");
             &[]
         };
+        #[cfg(board = "rpi4")]
+        if bootargs
+            .split(|b| b.is_ascii_whitespace() || *b == 0)
+            .any(|s| s == b"storage=probe")
+        {
+            if let Some(blob) = unsafe { kernel::dtb_as_slice(dtb) } {
+                storage::probe(blob);
+            }
+        }
         #[cfg(any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"))]
         let plan = kernel::topology::parse(bootargs).unwrap_or_else(|e| {
             kernel::bsp::uart::puts("smp: invalid topology: ");

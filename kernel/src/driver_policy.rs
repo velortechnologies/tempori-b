@@ -103,7 +103,7 @@ fn dma_bounds() {
 /// Usb0 owner; DMA arena is a private SHM pool, never an EL0-supplied PA.
 pub const USB: u64 = 4;
 /// Pages pinned for command/event/transfer rings and device contexts.
-pub const USB_POOL_PAGES: usize = 16;
+pub const USB_POOL_PAGES: usize = if cfg!(board = "rpi4") { 64 } else { 16 };
 /// qemu-xhci on `virt` — BAR0 via minimal PCI ECAM walk (ECAM window from the DTB).
 pub const USB_BACKEND_XHCI_PCI: u64 = 1;
 /// Synopsys DWC2 fixed window (Zero 2 W / raspi3ap). Shared with [`crate::usb_dwc2`].

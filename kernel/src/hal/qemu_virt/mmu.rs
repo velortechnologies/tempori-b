@@ -108,7 +108,8 @@ fn pte_l2_table(pa: u64) -> u64 {
 
 #[inline]
 fn pte_l3_page(pa: u64, attr: u64, ap: u64, pxn: u64, uxn: u64) -> u64 {
-    let mut e = pa & 0xffff_f000;
+    // TCR_EL1.IPS = 40 bits. PCI windows can live above 4 GiB.
+    let mut e = pa & 0x00ff_ffff_f000;
     e |= DESC_L3_PAGE;
     e |= attr << 2;
     e |= 1 << 5;
@@ -354,7 +355,7 @@ pub fn pte_l3_page_el1(map_pa: u64, ap: u64, uxn: u64) -> u64 {
 /// Caller runs at EL1 with translation off. The root must be live, visible to
 /// this PE and identity-map the executing code and its private stack.
 pub unsafe fn activate_identity(ttbr: u64) {
-    let mair: u64 = MAIR_ATTR0_NORMAL_WB | (MAIR_ATTR1_DEVICE_NGNRNE << 8);
+    let mair: u64 = MAIR_ATTR0_NORMAL_WB | (MAIR_ATTR1_DEVICE_NGNRNE << 8) | (0x44 << 16); // Attr2: Normal NC
     unsafe {
         asm!("msr MAIR_EL1, {}", in(reg) mair, options(nostack));
     }

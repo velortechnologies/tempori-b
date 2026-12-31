@@ -242,6 +242,12 @@ impl Supervisor {
 
     /// Starts the peer check for a disk that had none.
     fn check_disk(&mut self) {
+        if cfg!(usb_discovery) {
+            if self.sda.is_some() && !self.booted {
+                self.finish_boot();
+            }
+            return;
+        }
         let running = self.clients.iter().flatten().any(|c| c.role == Role::Check);
         if self.sda.is_some() && self.checked != self.generation && !running {
             self.checked = self.generation;

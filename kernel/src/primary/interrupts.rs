@@ -19,7 +19,7 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
         || id == kernel::bsp::gic::virtio0::IRQ
         || primary::dynamic::usb::interrupt(id);
     #[cfg(all(board = "rpi4", feature = "smp"))]
-    let device_irq = primary::dynamic::header::lines::interrupt(id);
+    let device_irq = primary::dynamic::usb::interrupt(id) || primary::dynamic::header::lines::interrupt(id);
     #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
     let device_irq =
         primary::dynamic::usb::interrupt(id) || primary::dynamic::header::lines::interrupt(id);

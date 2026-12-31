@@ -9,7 +9,7 @@
 //! USB_MAP maps the controller registers into the owner as EL0 Device memory. With no IOMMU,
 //! `Usb0` is a trusted-DMA lease. Release halts the controller before the pool is freed.
 use super::*;
-#[cfg(board = "qemu_virt")]
+#[cfg(not(board = "rpi_zero2w"))]
 use kernel::driver_policy::USB_BACKEND_XHCI_PCI;
 use kernel::{
     bsp::{aspace, gic::spi},
@@ -182,13 +182,24 @@ fn quiesce() {
 
 /// Translate the pool through the DTB `dma-ranges` window (identity on `virt`).
 fn pool_bus(pa: u64) -> Result<u64, u64> {
+    #[cfg(board = "rpi4")]
+    if pa.saturating_add(USB_POOL_PAGES as u64 * 4096) > crate::primary_boot::storage::dma_limit() {
+        return Err(5);
+    }
     #[cfg(board = "rpi_zero2w")]
     let Some(range) = kernel::bsp::usb::dma_range() else {
         kernel::bsp::uart::puts("usb: no dma-ranges\n");
         return Err(5);
     };
     #[cfg(not(board = "rpi_zero2w"))]
+    #[cfg(not(board = "rpi4"))]
     let range = kernel::DmaRange::IDENTITY;
+    #[cfg(board = "rpi4")]
+    let range = kernel::DmaRange {
+        bus: crate::primary_boot::storage::dma_bus(),
+        cpu: 0,
+        size: crate::primary_boot::storage::dma_limit(),
+    };
     let Some(bus) = range.to_bus(pa, USB_POOL_PAGES as u64 * 4096) else {
         kernel::bsp::uart::puts("usb: dma window rejects pool\n");
         return Err(5);
@@ -208,6 +219,11 @@ fn bind(pid: u64, pool: u64) -> Result<u64, u64> {
             let bar = unsafe { kernel::hal::qemu_virt::pci::probe_xhci_bar0() }.ok_or(5u64)?;
             let intid = kernel::hal::qemu_virt::pci::intx_intid(bar.devfn, bar.pin).ok_or(5u64)?;
             (bar.base, bar.size, USB_BACKEND_XHCI_PCI, intid)
+        }
+        #[cfg(board = "rpi4")]
+        {
+            let (base, size, irq) = crate::primary_boot::storage::bar().ok_or(5u64)?;
+            (base, size, USB_BACKEND_XHCI_PCI, irq)
         }
         #[cfg(board = "rpi_zero2w")]
         {
@@ -236,7 +252,7 @@ fn bind(pid: u64, pool: u64) -> Result<u64, u64> {
     INTID.store(u64::from(intid), Release);
     PENDING.store(0, Release);
     CPU.store(sched::cpu_id() as u64, Release);
-    #[cfg(board = "qemu_virt")]
+    #[cfg(not(board = "rpi_zero2w"))]
     spi::route(intid, sched::cpu_id());
     // Armed from bind: an IRQ that lands between two waits stays pending for the next wait.
     spi::unmask(intid);

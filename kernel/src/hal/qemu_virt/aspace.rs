@@ -323,6 +323,7 @@ pub unsafe fn shared_install(
     base: usize,
     pages: usize,
     write: bool,
+    noncacheable: bool,
 ) -> u64 {
     assert!(slot < 16 && (1..=512).contains(&pages));
     let bank = 32 + slot;
@@ -331,6 +332,7 @@ pub unsafe fn shared_install(
         assert_eq!(d.read_volatile(), 0);
         for k in 0..pages {
             let leaf = super::mmu::user_leaf((base + k * 4096) as u64, !write) | (1 << 54);
+            let leaf = if noncacheable { leaf | (2 << 2) } else { leaf };
             (l3 as *mut u64).add(k).write(leaf);
         }
         core::arch::asm!("dsb ishst");

@@ -247,7 +247,7 @@ pub(super) fn irq_exists(line: u64) -> bool {
     if header::lines::exists(line) {
         return true;
     }
-    cfg!(not(board = "rpi4")) && kernel::driver_policy::line_device(line).is_some()
+    (cfg!(not(board = "rpi4")) || line==6) && kernel::driver_policy::line_device(line).is_some()
 }
 /// Indicates whether task `i` may wait for interrupt `line`: it leads the process that owns the
 /// device lease of the line.
@@ -256,7 +256,6 @@ pub(super) fn irq_ok(i: usize, line: u64) -> bool {
     if header::lines::allowed(i, line) {
         return true;
     }
-    #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
     if leader(i)
         && kernel::driver_policy::line_device(line)
             .is_some_and(|dev| driver::device(DIR[i].pid.load(Acquire)) == Some(dev))

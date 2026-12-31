@@ -472,7 +472,7 @@ pub unsafe fn prepare_jobs(
         };
         #[cfg(board = "rpi4")]
         assert!(
-            !net && !drivers && !usb && !device_profile,
+            !net && !drivers && !device_profile,
             "virtual devices unavailable"
         );
         #[cfg(board = "qemu_virt")]
@@ -482,7 +482,7 @@ pub unsafe fn prepare_jobs(
         } else if device_profile || drivers || usb {
             dynamic::driver::ENABLE.store(1, Release)
         }
-        #[cfg(board = "rpi_zero2w")]
+        #[cfg(any(board = "rpi_zero2w", board = "rpi4"))]
         if usb {
             dynamic::driver::ENABLE.store(1, Release)
         }
@@ -1188,10 +1188,7 @@ pub(crate) fn shell_metric(key: u64, cpu: u64) -> u64 {
         4 => stats::query(cpu, Some(kernel::bsp::PPI_ARCH_TIMER as u64))
             .map_or(u64::MAX, |row| row[2]),
         5 => dynamic::contexts(),
-        #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
         6 => dynamic::driver::leases(),
-        #[cfg(board = "rpi4")]
-        6 => 0,
         7..=15 => bare::metric(key, id),
         _ => u64::MAX,
     }

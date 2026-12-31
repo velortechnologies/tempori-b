@@ -31,8 +31,13 @@ use tempori::{exit, line::Line, write};
 use xhci::Xhci;
 
 /// Private DMA pool → map → [`UsbHost::bind`] (map required for `dma_owner`).
+const DISCOVERY_PAGES: usize = 64;
 fn try_bind_host() -> Result<(UsbHost, *mut u8), u64> {
-    let pool = create(USB_POOL_PAGES)?;
+    let pool = create(if cfg!(usb_discovery) {
+        DISCOVERY_PAGES
+    } else {
+        USB_POOL_PAGES
+    })?;
     let va = pool.map(Access::ReadWrite)?;
     let host = UsbHost::bind(pool)?;
     Ok((host, va))
