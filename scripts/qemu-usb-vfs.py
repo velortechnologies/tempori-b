@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Guest probe: ``/bird/dev/sda`` registered by ``usbd``, read by a peer, listed by vfsd.
 
-Boots ``USB_XHCI=1 ./run-bird smp=2 user=usb`` and checks, in order:
+Boots ``USB_XHCI=1 ./run-bird smp=2 user=usb`` and checks, in order. With ``TEMPORI_BOARD=zero2w``
+it boots the Zero 2 W on all cores, so ``usbd`` runs on another core than the one that takes the IRQ.
 
   1. The boot log holds the ``blkread:`` lines (the peer compares the bytes itself),
      ``usbinit: peer read OK`` and ``usbinit: registry online``.
   2. ``ls /bird/dev`` lists ``sda``.
-  3. ``cat /bird/sys/usb/controllers/0`` prints ``xhci``.
+  3. ``cat /bird/sys/usb/controllers/0`` prints the controller of the board.
   4. ``ls /bird/sys/usb/devices`` lists a ``usb1-`` device.
 
 The image is read-only. The peer must see ``write protected`` and the image must stay the same.
@@ -16,8 +17,6 @@ the whole image after QEMU ends.
 With ``--break`` the controller has no ``usb-storage`` (``USB_NO_STORAGE=1``). The probe then
 requires ``usbinit: no /bird/dev/sda``, an ``ls /bird/dev`` without ``sda`` and no ``blkread:``
 line. The probe exits 0 only when every expectation of the chosen mode holds.
-
-Zero 2 W has no shell in its initrd. ``qemu-zero2w-usb-bot.py`` covers its registry and peer.
 
 Env: QEMU_AARCH64, QEMU_USB_VFS_TIMEOUT (seconds, default 60), USB_HUB=1, USB_HUB_PORT,
 STRICT_QEMU=1.
@@ -31,8 +30,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from board import BOARD, run_bird
 from qemu_common import PROMPT, Probe, find_qemu, repo_root, stop_session
-from qemu_usb import image_problem
+from qemu_usb import ensure_smoke_image, image_problem
 
 
 def check_boot(probe: Probe) -> bytes:
@@ -61,8 +61,8 @@ def check_storage(probe: Probe, *, writable: bool) -> None:
     if b"sda" not in listing:
         probe.fail("`ls /bird/dev` has no sda")
     controller = probe.run(b"cat /bird/sys/usb/controllers/0")
-    if b"xhci" not in controller:
-        probe.fail("`cat /bird/sys/usb/controllers/0` is not xhci")
+    if BOARD.usb_controller.encode() not in controller:
+        probe.fail(f"`cat /bird/sys/usb/controllers/0` is not {BOARD.usb_controller}")
     devices = probe.run(b"ls /bird/sys/usb/devices")
     if b"usb1-" not in devices:
         probe.fail("`ls /bird/sys/usb/devices` has no usb1- device")
@@ -94,15 +94,13 @@ def main() -> int:
     mode = "break" if broken else "write" if writable else "read-only"
     timeout = float(os.environ.get("QEMU_USB_VFS_TIMEOUT", "60"))
     with tempfile.TemporaryDirectory(prefix="usb-vfs-") as tmp:
-        image = Path(tmp) / "disk.img"
+        image = ensure_smoke_image(Path(tmp) / "disk.img")
         env = os.environ.copy()
-        env["USB_XHCI"] = "1"
+        env.update(BOARD.usb_env(storage=not broken))
         env["USB_IMAGE"] = str(image)
         env["USB_RW"] = "1" if writable else "0"
         env.setdefault("RTOS_KERNEL_RELEASE", "1")
-        if broken:
-            env["USB_NO_STORAGE"] = "1"
-        cmd = [str(root / "run-bird"), "smp=2", "user=usb"]
+        cmd = run_bird("smp=4 user=usb")
         print("qemu-usb-vfs:", " ".join(cmd), mode, flush=True)
         proc = subprocess.Popen(
             cmd,
@@ -124,7 +122,7 @@ def main() -> int:
         problem = image_problem(image, written=writable)
         if problem:
             probe.fail(problem)
-    print(f"qemu-usb-vfs: PASS ({mode})", flush=True)
+    print(f"qemu-usb-vfs: PASS ({BOARD.name}, {mode})", flush=True)
     return 0
 
 

@@ -83,20 +83,14 @@ def empty(guest: Guest) -> None:
     guest.expect_present(SMALL_MIB)
 
 
-def main() -> int:
-    root = repo_root()
-    qemu = find_qemu()
-    if qemu is None:
-        raise SystemExit(f"{NAME}: QEMU missing; set QEMU_AARCH64")
+def run_scenarios(root: Path, qemu: str, img: Path, initrd: Path) -> None:
     timeout = float(os.environ.get("QEMU_USB_HOTPLUG_TIMEOUT", "60"))
-    img = build_kernel_img(root)
     # `usbd` and its clients run on the last shared core. The device IRQ arrives on core 1, so two
     # cores test the local delivery and four cores the remote one.
     for scenario, cores in ((with_storage, 2), (with_storage, 4), (empty, 4)):
         # A unix socket path has a short limit, so the directory sits in /tmp.
         with tempfile.TemporaryDirectory(prefix="usb-hp-", dir="/tmp") as directory:
             tmp = Path(directory)
-            initrd = build_usb_initrd(root, tmp, cfgs={"usbinit": "usb_hold"})
             extra = ["-qmp", f"unix:{tmp / 'qmp'},server=on,wait=off"]
             extra += toggle_trace_args(tmp / "trace")
             if scenario is with_storage:
@@ -130,6 +124,17 @@ def main() -> int:
             if problem:
                 probe.fail(problem)
         print(f"{NAME}: PASS ({scenario.__name__}, smp={cores})", flush=True)
+
+
+def main() -> int:
+    root = repo_root()
+    qemu = find_qemu()
+    if qemu is None:
+        raise SystemExit(f"{NAME}: QEMU missing; set QEMU_AARCH64")
+    img = build_kernel_img(root)
+    with tempfile.TemporaryDirectory(prefix="usb-hp-initrd-") as directory:
+        initrd = build_usb_initrd(root, Path(directory), cfgs={"usbinit": "usb_hold"})
+        run_scenarios(root, qemu, img, initrd)
     return 0
 
 

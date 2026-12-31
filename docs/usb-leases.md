@@ -73,8 +73,11 @@ Code: `hal/qemu_virt/pci.rs`, `primary/dynamic/usb.rs`.
 - `USB_ACK` re-arms the line. Service the controller before the ack.
 - **virt:** qemu-xhci asserts PCI INTx. The DTB `interrupt-map` gives the SPI
   (observed INTID 37). The line is level-sensitive. MSI and the GIC ITS are not used.
-- **Zero:** the DWC2 raises ARMCTRL GPU IRQ 9. The BCM2836 GPU interrupt
-  routing register steers it to the `usbd` core (INTID 73).
+  The line goes to the `usbd` core.
+- **Zero:** the DWC2 raises ARMCTRL GPU IRQ 9 (INTID 73). Core 1 takes all GPU
+  interrupts and sends mail to the `usbd` core. See [`zero2w.md`](zero2w.md#device-interrupts).
+- Only bind and `USB_ACK` unmask the line. `USB_WAIT` does not, because a handler
+  on another core can be active.
 
 ## Release and reset
 

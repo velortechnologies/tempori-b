@@ -13,9 +13,10 @@
 use crate::enumerate::{self, CONFIG_BUF_LEN};
 use crate::host::{ERR_GONE, Storage, StorageHost, retry_delay_ms};
 use crate::irq::UsbIrq;
-use crate::log::{write_dec, write_hex2, write_hex8, write_msd};
+use crate::log::log_msd;
 use tempori::driver::{Regs, UsbHost};
 use tempori::dynamic::sleep_until;
+use tempori::line::Line;
 use tempori::process::now;
 use tempori::write;
 use tempori_usb::descriptor::{self, MsdInterface};
@@ -186,13 +187,15 @@ impl Xhci {
         let scratch = max_scratchpads(hcs2);
         let ctx64 = context_size_64(hcc1);
 
-        write(b"usbd: xhci caps caplen=0x");
-        write_hex8(cap_len as u32);
-        write(b" slots=");
-        write_dec(slots);
-        write(b" ports=");
-        write_dec(ports as u32);
-        write(b"\n");
+        write(
+            Line::new(b"usbd: xhci caps caplen=0x")
+                .hex(cap_len as u32, 8)
+                .text(b" slots=")
+                .dec(u64::from(slots))
+                .text(b" ports=")
+                .dec(u64::from(ports))
+                .bytes(),
+        );
 
         halt_and_reset(&regs, op_base)?;
 
@@ -559,26 +562,27 @@ impl Xhci {
             let port = self.pending.trailing_zeros() as u8;
             self.pending &= self.pending - 1;
             return Some(self.attach_root(port).inspect_err(|&e| {
-                write(b"usbd: xhci port ");
-                self.write_skipped(port, e);
+                self.log_skipped(b"usbd: xhci port ", port, e);
             }));
         }
         let hub = self.hub.as_mut().filter(|h| h.pending != 0)?;
         let port = hub.pending.trailing_zeros() as u8;
         hub.pending &= hub.pending - 1;
         Some(self.attach_hub_port(port).map(|()| true).inspect_err(|&e| {
-            write(b"usbd: xhci hub port ");
-            self.write_skipped(port, e);
+            self.log_skipped(b"usbd: xhci hub port ", port, e);
         }))
     }
 
-    fn write_skipped(&self, port: u8, e: u64) {
-        write_dec(port as u32);
-        write(b" skipped class=0x");
-        write_hex2(self.device_class);
-        write(b" err=");
-        write_dec(e as u32);
-        write(b"\n");
+    fn log_skipped(&self, what: &[u8], port: u8, e: u64) {
+        write(
+            Line::new(what)
+                .dec(u64::from(port))
+                .text(b" skipped class=0x")
+                .hex(self.device_class.into(), 2)
+                .text(b" err=")
+                .dec(e)
+                .bytes(),
+        );
     }
 
     /// Makes the selected Bulk-Only interface the storage.
@@ -620,9 +624,11 @@ impl Xhci {
         self.target = Some(Place { port, hub_port: 0 });
         self.debounce_root(port)?;
         self.attach_port(port)?;
-        write(b"usbd: xhci port PED on=");
-        write_dec(port as u32);
-        write(b"\n");
+        write(
+            Line::new(b"usbd: xhci port PED on=")
+                .dec(u64::from(port))
+                .bytes(),
+        );
 
         let psc = self.regs.read32(portsc_offset(self.op_base, port));
         let speed = portsc::speed(psc);
@@ -632,15 +638,19 @@ impl Xhci {
         }
 
         self.enable_and_address(port, 0, speed)?;
-        write(b"usbd: xhci addressed slot=");
-        write_dec(self.dev.slot_id as u32);
-        write(b"\n");
+        write(
+            Line::new(b"usbd: xhci addressed slot=")
+                .dec(u64::from(self.dev.slot_id))
+                .bytes(),
+        );
 
         let device = enumerate::read_device(self, DeviceAddress(self.dev.slot_id))?;
         self.device_class = device.class;
-        write(b"usbd: xhci root class=0x");
-        write_hex8(device.class as u32);
-        write(b"\n");
+        write(
+            Line::new(b"usbd: xhci root class=0x")
+                .hex(device.class as u32, 8)
+                .bytes(),
+        );
 
         if device.class == CLASS_HUB {
             write(b"usbd: xhci hub path\n");
@@ -676,7 +686,7 @@ impl Xhci {
             write(b"usbd: xhci no Bulk-Only interface\n");
             6u64
         })?;
-        write_msd(&msd);
+        log_msd(&msd);
         self.set_configuration(msd.config_value as u16)?;
         self.msd = Some(msd);
         Ok(())
@@ -691,9 +701,11 @@ impl Xhci {
         let mut hub_desc_buf = [0u8; HubDescriptor::FIXED_LEN];
         self.get_hub_descriptor(&mut hub_desc_buf)?;
         let hub_desc = HubDescriptor::decode_fixed(&hub_desc_buf)?;
-        write(b"usbd: xhci hub ports=");
-        write_dec(hub_desc.b_nbr_ports as u32);
-        write(b"\n");
+        write(
+            Line::new(b"usbd: xhci hub ports=")
+                .dec(u64::from(hub_desc.b_nbr_ports))
+                .bytes(),
+        );
 
         let mut config = [0u8; CONFIG_BUF_LEN];
         let len = enumerate::read_config(self, DeviceAddress(self.dev.slot_id), &mut config)?;
@@ -807,9 +819,11 @@ impl Xhci {
             x.debounce_hub_port(port)?;
             x.reset_hub_port(port)
         })?;
-        write(b"usbd: xhci hub port enabled speed=");
-        write_dec(speed);
-        write(b"\n");
+        write(
+            Line::new(b"usbd: xhci hub port enabled speed=")
+                .dec(u64::from(speed))
+                .bytes(),
+        );
         // The reset changes are cleared. From here a change on the port means a lost device.
         if let Some(hub) = &mut self.hub {
             hub.changed &= !(1 << port);
@@ -819,11 +833,13 @@ impl Xhci {
         self.hub_watch = true;
 
         self.enable_and_address(root_port, route_string(&[port]).ok_or(3u64)?, speed)?;
-        write(b"usbd: xhci msc behind hub slot=");
-        write_dec(self.dev.slot_id as u32);
-        write(b" route=0x");
-        write_hex8(self.dev.route_string);
-        write(b"\n");
+        write(
+            Line::new(b"usbd: xhci msc behind hub slot=")
+                .dec(u64::from(self.dev.slot_id))
+                .text(b" route=0x")
+                .hex(self.dev.route_string, 8)
+                .bytes(),
+        );
         let device = enumerate::read_device(self, DeviceAddress(self.dev.slot_id))?;
         self.device_class = device.class;
         self.select_msd()?;
@@ -845,9 +861,11 @@ impl Xhci {
         self.doorbell(0, 0)?;
         let ev = self.wait_cmd_completion()?;
         if ev.completion_code() != trb_cc::SUCCESS {
-            write(b"usbd: xhci Enable Slot cc=");
-            write_dec(ev.completion_code());
-            write(b"\n");
+            write(
+                Line::new(b"usbd: xhci Enable Slot cc=")
+                    .dec(u64::from(ev.completion_code()))
+                    .bytes(),
+            );
             return Err(6);
         }
         let slot = ev.slot_id();
@@ -880,9 +898,11 @@ impl Xhci {
         self.doorbell(0, 0)?;
         let ev = self.wait_cmd_completion()?;
         if ev.completion_code() != trb_cc::SUCCESS {
-            write(b"usbd: xhci Address Device cc=");
-            write_dec(ev.completion_code());
-            write(b"\n");
+            write(
+                Line::new(b"usbd: xhci Address Device cc=")
+                    .dec(u64::from(ev.completion_code()))
+                    .bytes(),
+            );
             return Err(6);
         }
         self.dev.addressed = true;
@@ -899,11 +919,13 @@ impl Xhci {
         if actual == default {
             return Ok(());
         }
-        write(b"usbd: xhci ep0 mps ");
-        write_dec(default as u32);
-        write(b" -> ");
-        write_dec(actual as u32);
-        write(b"\n");
+        write(
+            Line::new(b"usbd: xhci ep0 mps ")
+                .dec(u64::from(default))
+                .text(b" -> ")
+                .dec(u64::from(actual))
+                .bytes(),
+        );
         let cs = self.ctx_stride();
         unsafe {
             core::ptr::write_bytes(self.pool_va.add(pool::INPUT_CTX_OFF), 0, 0x1000);
@@ -923,9 +945,12 @@ impl Xhci {
         let ev = self.wait_cmd_completion()?;
         if ev.completion_code() != trb_cc::SUCCESS {
             // Keep the speed default. QEMU accepts it; a real device with another size would not.
-            write(b"usbd: xhci Evaluate Context cc=");
-            write_dec(ev.completion_code());
-            write(b" (keeping default ep0 mps)\n");
+            write(
+                Line::new(b"usbd: xhci Evaluate Context cc=")
+                    .dec(u64::from(ev.completion_code()))
+                    .text(b" (keeping default ep0 mps)")
+                    .bytes(),
+            );
         }
         Ok(())
     }
@@ -1005,9 +1030,11 @@ impl Xhci {
         self.doorbell(0, 0)?;
         let ev = self.wait_cmd_completion()?;
         if ev.completion_code() != trb_cc::SUCCESS {
-            write(b"usbd: xhci Configure Hub cc=");
-            write_dec(ev.completion_code());
-            write(b"\n");
+            write(
+                Line::new(b"usbd: xhci Configure Hub cc=")
+                    .dec(u64::from(ev.completion_code()))
+                    .bytes(),
+            );
             return Err(6);
         }
         write(b"usbd: xhci hub configured\n");
@@ -1064,9 +1091,11 @@ impl Xhci {
         self.doorbell(0, 0)?;
         let ev = self.wait_cmd_completion()?;
         if ev.completion_code() != trb_cc::SUCCESS {
-            write(b"usbd: xhci Configure Endpoint cc=");
-            write_dec(ev.completion_code());
-            write(b"\n");
+            write(
+                Line::new(b"usbd: xhci Configure Endpoint cc=")
+                    .dec(u64::from(ev.completion_code()))
+                    .bytes(),
+            );
             return Err(6);
         }
         Ok(())
@@ -1291,9 +1320,11 @@ impl Xhci {
         if cc == trb_cc::SUCCESS || cc == trb_cc::SHORT_PACKET {
             return Ok(());
         }
-        write(b"usbd: xhci transfer cc=");
-        write_dec(cc);
-        write(b"\n");
+        write(
+            Line::new(b"usbd: xhci transfer cc=")
+                .dec(u64::from(cc))
+                .bytes(),
+        );
         Err(6)
     }
 
@@ -1345,10 +1376,12 @@ impl HostController for Xhci {
             }
         }
         if !ped {
-            write(b"usbd: xhci port reset PED timeout PORTSC=0x");
             let s = self.regs.read32(off);
-            write_hex8(s);
-            write(b"\n");
+            write(
+                Line::new(b"usbd: xhci port reset PED timeout PORTSC=0x")
+                    .hex(s, 8)
+                    .bytes(),
+            );
             return Err(6);
         }
         Ok(())
@@ -1600,9 +1633,11 @@ impl Xhci {
             trb_cc::SUCCESS | trb_cc::SHORT_PACKET => Ok((residual as usize).min(requested)),
             trb_cc::STALL_ERROR => Err(XferError::Stall),
             _ => {
-                write(b"usbd: xhci transfer cc=");
-                write_dec(cc);
-                write(b"\n");
+                write(
+                    Line::new(b"usbd: xhci transfer cc=")
+                        .dec(u64::from(cc))
+                        .bytes(),
+                );
                 Err(XferError::Device)
             }
         }
@@ -1622,9 +1657,11 @@ impl Xhci {
         if ev.completion_code() == trb_cc::SUCCESS {
             Ok(())
         } else {
-            write(b"usbd: xhci command cc=");
-            write_dec(ev.completion_code());
-            write(b"\n");
+            write(
+                Line::new(b"usbd: xhci command cc=")
+                    .dec(u64::from(ev.completion_code()))
+                    .bytes(),
+            );
             Err(XferError::Device)
         }
     }
@@ -1798,19 +1835,20 @@ fn write64(regs: &Regs, offset: u64, value: u64) -> Result<(), u64> {
 
 /// Prints `usbd: xhci ports usb3=1..4 usb2=5..8`.
 fn write_port_ranges(table: &ProtocolTable) {
-    write(b"usbd: xhci ports");
+    let mut line = Line::new(b"usbd: xhci ports");
     for (protocol, label) in [
         (Protocol::Usb3, &b" usb3="[..]),
         (Protocol::Usb2, &b" usb2="[..]),
     ] {
         if let Some(range) = table.ranges().iter().find(|r| r.protocol == protocol) {
-            write(label);
-            write_dec(range.first as u32);
-            write(b"..");
-            write_dec(range.last() as u32);
+            line = line
+                .text(label)
+                .dec(range.first.into())
+                .text(b"..")
+                .dec(range.last().into());
         }
     }
-    write(b"\n");
+    write(line.bytes());
 }
 
 /// Initial EP0 max packet size by xHCI port speed ID (xHCI §4.3.5).

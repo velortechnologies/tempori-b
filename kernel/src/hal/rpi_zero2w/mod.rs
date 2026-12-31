@@ -16,7 +16,9 @@ pub const LOCAL_BASE: u64 = 0x4000_0000;
 pub const PL011_BASE: u64 = PERIPH_BASE + 0x20_1000;
 /// GPIO controller (for ALT0 mux on 14/15).
 pub const GPIO_BASE: u64 = PERIPH_BASE + 0x20_0000;
-/// Legacy ARMCTRL interrupt controller (GPU / device IRQs). Unused for timer-only bring-up.
+/// BSC1: I2C on header pins GPIO 2 and 3.
+pub const BSC1_BASE: u64 = PERIPH_BASE + 0x80_4000;
+/// Legacy ARMCTRL interrupt controller (GPU / device IRQs).
 pub const ARMCTRL_IC_BASE: u64 = PERIPH_BASE + 0x00_b200;
 
 /// Placeholder so `lib.rs` board exports match `qemu_virt` / `rpi5` (no distributor).

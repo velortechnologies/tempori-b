@@ -36,9 +36,7 @@ fn deadline() -> u64 {
 }
 
 fn fail(msg: &[u8], code: u64) -> ! {
-    write(b"blkread: ");
-    write(msg);
-    write(b"\n");
+    write(Line::new(b"blkread: ").text(msg).bytes());
     exit(code)
 }
 

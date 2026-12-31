@@ -19,7 +19,7 @@ pub(crate) mod bpoll;
 pub(crate) mod console;
 #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
 pub(crate) mod driver;
-#[cfg(board = "rpi4")]
+#[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
 pub(crate) mod header;
 mod inspect;
 mod shm;
@@ -30,7 +30,7 @@ pub(crate) mod usb;
 pub(crate) mod virtio;
 pub(crate) use threads::drain;
 pub(crate) fn release_shm(i: usize) {
-    #[cfg(board = "rpi4")]
+    #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
     header::cleanup(i);
     #[cfg(board = "qemu_virt")]
     virtio::cleanup(i);
@@ -110,6 +110,15 @@ fn live(p: u64) -> bool {
 }
 fn poke(i: usize) {
     notify(DIR[i].cpu.load(Acquire) as usize);
+}
+/// Passes a device event to the PE of its owner. Returns whether that is this PE, which then has to
+/// reschedule itself.
+fn hand_over(cpu: usize) -> bool {
+    let here = cpu == sched::cpu_id();
+    if !here {
+        notify(cpu);
+    }
+    here
 }
 fn peers() {
     for cpu in 1..MAX_CPUS {
@@ -423,7 +432,7 @@ fn events(i: usize, spec: [u64; 4]) -> u64 {
     if irq == 6 && usb::pending() {
         mask |= 8
     }
-    #[cfg(board = "rpi4")]
+    #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
     if header::lines::ready(i, irq) {
         mask |= 8
     }
@@ -434,8 +443,7 @@ fn wait_any(i: usize, spec: [u64; 4], deadline: u64) -> Result<u64, u64> {
     if a == b && (a != NONE || signals == 0 && irq == 0) {
         return Err(3);
     }
-    #[cfg(not(board = "rpi4"))]
-    if irq != 0 && kernel::driver_policy::line_device(irq).is_none() {
+    if irq != 0 && !bpoll::irq_exists(irq) {
         return Err(3);
     }
     {
@@ -851,7 +859,7 @@ fn invoke(i: usize, op: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u
             Ok(0)
         }
         sysno::CPU_ID => Ok(sched::cpu_id() as u64),
-        #[cfg(board = "rpi4")]
+        #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
         sysno::HEADER_GRANT..=sysno::HEADER_I2C | sysno::HEADER_GENET | sysno::HEADER_SDIO => {
             header::call(i, op, a, b, c)
         }

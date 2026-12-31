@@ -20,26 +20,12 @@ const MBOX0_SET: u64 = LOCAL_BASE + 0x80;
 /// Mailbox 0 read/clear — +0x10*core.
 const MBOX0_CLR: u64 = LOCAL_BASE + 0xc0;
 
-/// GPU IRQ routing — bits 1:0 pick the core for IRQ, bits 3:2 for FIQ.
-#[cfg(feature = "smp")]
-const GPU_INT_ROUTING: u64 = LOCAL_BASE + 0x0c;
-/// ARMCTRL pending-1 (GPU IRQs 0..31).
-#[cfg(feature = "smp")]
-const ARMCTRL_PENDING1: u64 = super::ARMCTRL_IC_BASE + 0x04;
-/// ARMCTRL enable-1 / disable-1 (GPU IRQs 0..31).
-#[cfg(feature = "smp")]
-const ARMCTRL_ENABLE1: u64 = super::ARMCTRL_IC_BASE + 0x10;
-#[cfg(feature = "smp")]
-const ARMCTRL_DISABLE1: u64 = super::ARMCTRL_IC_BASE + 0x1c;
-
 const CNTPNS_BIT: u32 = 1 << 1;
 const MAILBOX0_BIT: u32 = 1 << 4;
 /// Core IRQ source: GPU interrupt line (ARMCTRL).
-#[cfg(feature = "smp")]
 const GPU_BIT: u32 = 1 << 8;
 
 /// Synthetic IAR id for mailbox-0 IPI (matches virt/rpi4 `MAIL_SGI` usage).
-#[cfg(feature = "smp")]
 pub const MAIL_SGI: u32 = 1;
 
 fn core_id() -> u64 {
@@ -51,6 +37,8 @@ fn core_id() -> u64 {
 }
 
 pub fn init() {
+    #[cfg(feature = "smp")]
+    spi::init();
     init_local();
 }
 
@@ -67,41 +55,23 @@ pub fn iar1() -> u32 {
     if src & CNTPNS_BIT != 0 {
         PPI_ARCH_TIMER
     } else if src & MAILBOX0_BIT != 0 {
-        // Clear mailbox 0 so the level does not re-fire.
+        // Clear mailbox 0 so the level does not re-fire. The barrier keeps later reads of the
+        // state behind the mail after the clear, else a mail that lands between them is lost.
         mmio::write32(MBOX0_CLR + 0x10 * core, !0);
-        #[cfg(feature = "smp")]
-        {
+        unsafe { asm!("dsb sy", options(nostack)) }
+        if cfg!(feature = "smp") {
             MAIL_SGI
-        }
-        #[cfg(not(feature = "smp"))]
-        {
+        } else {
             1023
         }
-    } else if gpu_irq(src) {
-        usb_irq(src)
+    } else if src & GPU_BIT != 0 {
+        #[cfg(feature = "smp")]
+        return spi::pending();
+        #[cfg(not(feature = "smp"))]
+        1023
     } else {
         1023
     }
-}
-
-#[cfg(feature = "smp")]
-fn gpu_irq(src: u32) -> bool {
-    src & GPU_BIT != 0
-}
-
-#[cfg(not(feature = "smp"))]
-fn gpu_irq(_src: u32) -> bool {
-    false
-}
-
-#[cfg(feature = "smp")]
-fn usb_irq(src: u32) -> u32 {
-    crate::driver_policy::zero_decode_irq(src, mmio::read32(ARMCTRL_PENDING1))
-}
-
-#[cfg(not(feature = "smp"))]
-fn usb_irq(_src: u32) -> u32 {
-    1023
 }
 
 #[inline]
@@ -140,31 +110,54 @@ pub mod uart1 {
     pub fn route(_cpu: usize) {}
 }
 
-/// DWC2 on the legacy ARMCTRL: GPU IRQ 9, steered to one core by the BCM2836 routing register.
+/// GPU interrupt lines on the legacy ARMCTRL, by synthetic INTID.
 #[cfg(feature = "smp")]
-pub mod usb {
+pub mod spi {
     use super::*;
+    use crate::armctrl;
 
-    /// Synthetic INTID reported by [`iar1()`].
-    pub const IRQ: u32 = crate::driver_policy::ZERO_USB_IRQ;
-    const BIT: u32 = 1 << 9;
+    /// GPU IRQ routing — bits 1:0 pick the core for IRQ, bits 3:2 for FIQ.
+    const GPU_INT_ROUTING: u64 = LOCAL_BASE + 0x0c;
+    /// Core that takes every GPU IRQ. The register steers all lines together, so an owner on
+    /// another core cannot move it. Dynamic profiles always have a shared core 1.
+    const GPU_IRQ_CORE: u32 = 1;
+    /// Pending, enable and disable banks: `+0` holds GPU IRQs 0..31, `+4` holds 32..63.
+    const PENDING: u64 = super::super::ARMCTRL_IC_BASE + 0x04;
+    const ENABLE: u64 = super::super::ARMCTRL_IC_BASE + 0x10;
+    const DISABLE: u64 = super::super::ARMCTRL_IC_BASE + 0x1c;
+    /// ARM-side sources (`basic` bank).
+    const DISABLE_BASIC: u64 = super::super::ARMCTRL_IC_BASE + 0x24;
+    const FIQ_CONTROL: u64 = super::super::ARMCTRL_IC_BASE + 0x0c;
+
+    /// Masks all lines and steers them to core 1. Firmware can leave lines enabled. No owner exists
+    /// yet, so none may fire.
+    pub(super) fn init() {
+        mmio::write32(FIQ_CONTROL, 0);
+        for bank in [DISABLE, DISABLE + 4, DISABLE_BASIC] {
+            mmio::write32(bank, !0);
+        }
+        mmio::write32(GPU_INT_ROUTING, GPU_IRQ_CORE);
+    }
+
+    /// INTID of a pending line, or 1023.
+    pub(super) fn pending() -> u32 {
+        armctrl::decode(mmio::read32(PENDING), mmio::read32(PENDING + 4))
+    }
+
+    fn write(base: u64, intid: u32) {
+        let (bank, bit) = armctrl::bank(intid).expect("not a GPU interrupt");
+        mmio::write32(base + 4 * bank, bit);
+    }
 
     /// Masks the line.
-    pub fn mask() {
-        mmio::write32(ARMCTRL_DISABLE1, BIT);
+    pub fn mask(intid: u32) {
+        write(DISABLE, intid);
         unsafe { asm!("dsb sy", options(nostack)) }
     }
 
-    /// Unmasks the line.
-    pub fn unmask() {
+    /// Unmasks the line. It fires on core 1, whichever core owns the device.
+    pub fn unmask(intid: u32) {
         unsafe { asm!("dsb sy", options(nostack)) }
-        mmio::write32(ARMCTRL_ENABLE1, BIT);
-    }
-
-    /// Steers GPU IRQs to `cpu`. Leaves the line masked.
-    pub fn route(cpu: usize) {
-        assert!(cpu < 4);
-        mask();
-        mmio::write32(GPU_INT_ROUTING, cpu as u32);
+        write(ENABLE, intid);
     }
 }

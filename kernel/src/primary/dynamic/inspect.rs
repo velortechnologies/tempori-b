@@ -24,7 +24,7 @@ fn system() -> Row {
 }
 
 fn mapping(root: u64, cursor: u64, pid: u64) -> Result<Row, u64> {
-    #[cfg(board = "rpi4")]
+    #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
     let _ = pid;
     if cursor >= 49 * 512 {
         return Err(3);
@@ -35,7 +35,7 @@ fn mapping(root: u64, cursor: u64, pid: u64) -> Result<Row, u64> {
         1 => 2,
         2..=17 => 3,
         32..=47 => 4,
-        #[cfg(board = "rpi4")]
+        #[cfg(any(board = "rpi4", board = "rpi_zero2w"))]
         48 => return Ok([0; 8]),
         #[cfg(board = "qemu_virt")]
         48 => match driver::device(pid) {

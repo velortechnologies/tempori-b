@@ -1,8 +1,8 @@
 # Raspberry Pi Zero 2 W
 
-**BROKEN / incomplete board support.** The raspi3ap DWC2 smoke test is an
-emulation fixture. Generic bpoll IRQ descriptors are unavailable on this
-target. Board validation and IRQ integration are outstanding.
+**BROKEN on hardware: no boot on a physical board is verified.** All checks run on
+QEMU `raspi3ap`. There, four cores, device interrupts, the shell, USB and I2C1 work.
+See [Limits](#limits) for the open board work.
 
 Physical board: RP3A0 (BCM2710A1), 4× Cortex-A53, 512 MiB RAM, DWC2 OTG on the
 data micro-USB (host needs an OTG adapter). There is **no GIC**; IRQs use the
@@ -21,6 +21,8 @@ call sites).
 | UART | PL011 @ `0x3f201000`, 48 MHz → IBRD/FBRD 26/3 |
 | Timer IRQ | BCM2836 `CORE0_TIMER_IRQCNTL` bit1 (`CNTPNSIRQ`) |
 | Synthetic IAR | `PPI_ARCH_TIMER` (30) when local source bit1 is set |
+| Core mail | BCM2836 mailbox 0, reported as INTID 1 |
+| Device IRQ | GPU IRQ `n` of the ARMCTRL, reported as INTID `64 + n` |
 
 Build + QEMU (`raspi3ap` is the stand-in machine; QEMU has no `zero2w` name):
 
@@ -57,9 +59,62 @@ DTB. See [`docs/zero2w-el0.md`](zero2w-el0.md) (`just test-zero2w-el0` →
 
 **EL0 `usbinit` / `usbd` / `Usb0`:** `just test-zero2w-usb-bot` runs the DWC2
 host channels, reads and writes `/bird/dev/sda` through `blkread` and compares the disk image.
-The DWC2 IRQ is ARMCTRL GPU IRQ 9, routed to the `usbd` core. See
-[`docs/usb-leases.md`](usb-leases.md). The Zero initrd has no shell, so the shell
-checks run on `virt` only (`just test-usb-vfs`).
+See [`docs/usb-leases.md`](usb-leases.md). `just test-usb-vfs` runs the shell checks on this
+board too.
+
+## Userspace on four cores
+
+```sh
+./run-bird --zero2w                               # shell on four cores
+./run-bird --zero2w smp=4 isolated=2 dedicated=3 user=bsh
+USB_ATTACH=1 ./run-bird --zero2w smp=4 user=usb   # shell with /bird/dev/sda
+```
+
+The boot arguments are the same as on `virt`. The board has cores 0 to 3, so `smp` is 1 to 4.
+Profiles that need VirtIO or the second PL011 of `virt` stop with a message.
+
+```sh
+just test-zero2w-smp     # shell, SMP, dynamic, memory and bare smokes of virt on this board
+just test-zero2w-i2c     # I2C1 lease, interrupt line and driver
+just test-usb-vfs        # USB through the shell, on virt and on this board
+```
+
+`run-bird` and each smoke script take the board from `TEMPORI_BOARD=zero2w`. `--zero2w` sets it for
+one command. `scripts/board.py` holds the facts that differ between the boards.
+
+## Device interrupts
+
+The ARMCTRL has 64 GPU interrupt lines in two banks. `bsp::gic::spi` masks and unmasks one line.
+Boot masks all lines, the ARM-side sources and the FIQ, because the firmware can leave some enabled.
+
+One BCM2836 register steers all GPU lines to one core. The kernel sets it to core 1 at boot and
+never changes it. The handler masks the line, records the event and sends mail to the core of the
+owner. Thus two drivers on different cores can own two lines. Isolated, dedicated and bare cores
+get no device interrupts.
+
+| Device | GPU IRQ | INTID | Lease | bpoll line |
+|---|---|---|---|---|
+| DWC2 | 9 | 73 | `Usb0` | 6 |
+| BSC1 (I2C1) | 53 | 117 | header `I2c1` | 4 |
+
+## I2C1
+
+`drivers=header` enables the header lease. This board mediates `I2c1` only: a grant of GPIO,
+network or Wi-Fi returns error 3. The driver is the `i2cd` of the Pi 4, without changes.
+
+The test bus holds an EEPROM at `0x6a`. QEMU has no pull-ups on GPIO 2 and 3, so the test sets
+both levels before the cores start. The test runs combined register reads and a missing device.
+QEMU cannot run the plain write and plain read of `i2cd`: its FIFO accepts data only during a
+transfer.
+
+## Limits
+
+- No test ran on a physical board.
+- No test holds the DWC2 and the I2C1 line at the same time.
+- No cache maintenance for DMA. QEMU is coherent.
+- The I2C clock divider is the one of the Pi 4. Check the core clock on the board.
+- GPIO, its pulls and edges, the network and Wi-Fi are absent.
+- USB storage behind a hub needs DWC2 split transactions.
 
 ## QEMU USB topology (DWC2)
 

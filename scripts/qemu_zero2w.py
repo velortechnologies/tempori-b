@@ -9,28 +9,79 @@ from __future__ import annotations
 import io
 import os
 import re
+import shutil
+import socket
 import subprocess
-import sys
 import tarfile
 from pathlib import Path
 
 from el0_build import TARGET, build_userspace, build_zero_init
-from qemu_common import find_qemu, stop_session, stream_until
+from qemu_common import THREE_CORE_USERS, find_qemu, kernel_elf, stop_session, stream_until
+from qemu_usb import Qmp
 
 DTS = Path(__file__).resolve().parent / "dts" / "zero2w-qemu.dts"
 MACHINE = "raspi3ap"
 # Traces of the removed fixed-PA initrd. The serial log must never show them.
 FORBIDDEN = (b"fixed initrd", b"ZERO_INITRD")
 
+# RAM that raspi3ap leaves to the cores. The GPU keeps the top 64 MiB of the 512 MiB.
+RAM_BYTES = 448 << 20
+PAGE = 4096
 
-def build_dtb(out: Path, *, dma_ranges: bool = True) -> Path:
+# Register that identifies the emulated I2C device, and its value.
+I2C_DEVICE, I2C_ID_REG, I2C_ID = 0x6A, 0x0F, 0x6B
+
+# Boot words that need the VirtIO or PL011 devices of QEMU ``virt``.
+VIRT_ONLY = frozenset({"user=net", "user=nettest", "user=unified", "user=drivers", "drivers=virt"})
+TWO_CORE_USERS = frozenset({"user=usb", "user=preempt", "user=local"})
+
+
+def cpu_count(words: list[str]) -> int:
+    """Cores that the boot arguments request."""
+    return next((int(w[4:]) for w in words if w.startswith("smp=")), 1)
+
+
+def profile_problem(words: list[str]) -> str | None:
+    """Reason why the board cannot run these boot arguments, else ``None``."""
+    for word in words:
+        if word in VIRT_ONLY:
+            return f"{word} needs the devices of QEMU virt"
+        if word.startswith("smp=") and word[4:] not in ("1", "2", "3", "4"):
+            return "use smp=1..4"
+    needs = 1
+    if THREE_CORE_USERS.intersection(words):
+        needs = 3
+    elif any(w in TWO_CORE_USERS or w.startswith(("job=", "dynroot=")) for w in words):
+        needs = 2
+    if cpu_count(words) < needs:
+        return f"use smp={needs}..4 for this profile"
+    return None
+
+
+def build_dtb(
+    out: Path, *, dma_ranges: bool = True, free_pages: int | None = None, reserved_top: int = 0
+) -> Path:
     """Compile the minimal Zero 2 W DTS.
 
     ``dma_ranges=False`` or ``ZERO_DTS_NO_DMA_RANGES=1`` drops the ``/soc`` window (break-check).
+    ``free_pages`` reserves all RAM but the top pages, to test the kernel without free memory.
+    ``reserved_top`` reserves that many top pages, to test the page accounting.
     """
     text = DTS.read_text()
     if not dma_ranges or os.environ.get("ZERO_DTS_NO_DMA_RANGES") == "1":
         text = re.sub(r"^\s*dma-ranges\s*=.*\n", "", text, flags=re.M)
+    regions = []
+    if free_pages is not None:
+        regions.append((0, RAM_BYTES - free_pages * PAGE))
+    if reserved_top:
+        regions.append((RAM_BYTES - reserved_top * PAGE, reserved_top * PAGE))
+    if regions:
+        nodes = "".join(f"        test@{at:x} {{ reg = <{at:#x} {size:#x}>; }};\n" for at, size in regions)
+        node = (
+            "    reserved-memory {\n        #address-cells = <1>;\n        #size-cells = <1>;\n        ranges;\n"
+            f"{nodes}    }};\n"
+        )
+        text = text.replace("    chosen { };\n", "    chosen { };\n" + node)
     src = out.with_suffix(".dts")
     src.write_text(text)
     subprocess.run(
@@ -38,6 +89,73 @@ def build_dtb(out: Path, *, dma_ranges: bool = True) -> Path:
         check=True,
     )
     return out
+
+
+def i2c_eeprom() -> bytes:
+    """Registers of the emulated I2C device: each holds its own number, but the ID register.
+
+    QEMU rounds a drive up to 512 bytes and keeps bit 8 of the address between transfers. The device
+    has 8-bit registers, so the upper half mirrors them.
+    """
+    data = bytearray(range(256))
+    data[I2C_ID_REG] = I2C_ID
+    return bytes(data) * 2
+
+
+def i2c_device_args(eeprom: Path) -> list[str]:
+    """QEMU arguments for a device on I2C1."""
+    return [
+        "-drive", f"if=none,id=i2c-rom,format=raw,file={eeprom}",
+        "-device", f"at24c-eeprom,bus=i2c-bus.1,address={I2C_DEVICE:#x},rom-size=512,address-size=1,drive=i2c-rom",
+    ]
+
+
+def i2c_bus_control_args(directory: Path) -> list[str]:
+    """QEMU arguments that stop the cores at reset until :func:`release_with_pull_ups`."""
+    return [
+        "-S",
+        "-qmp", f"unix:{directory / 'qmp.sock'},server=on,wait=off",
+        "-qtest", f"unix:{directory / 'qtest.sock'},server=on,wait=off",
+        "-qtest-log", "none",
+    ]
+
+
+def set_i2c_pull_ups(qtest: socket.socket) -> None:
+    """Sets the levels of GPIO 2 and 3 high, as the pull-ups of an idle bus do.
+
+    ``raspi3ap`` models the levels but no pull-ups. The reset clears them, so set them after it.
+    """
+    gpset0 = 0x3F20001C
+    qtest.sendall(f"writel {gpset0:#x} 0xc\n".encode())
+    reply = qtest.makefile("r").readline().strip()
+    if reply != "OK":
+        raise SystemExit(f"qemu-zero2w: QEMU refused the I2C pull-ups: {reply}")
+
+
+def release_with_pull_ups(directory: Path) -> None:
+    """Sets the bus levels of a machine that :func:`i2c_bus_control_args` stopped, then runs it."""
+    qmp = Qmp(directory / "qmp.sock")
+    with socket.socket(socket.AF_UNIX) as qtest:
+        qtest.settimeout(5)
+        qtest.connect(str(directory / "qtest.sock"))
+        set_i2c_pull_ups(qtest)
+    qmp.execute("cont")
+
+
+def run_machine(cmd: list[str], cwd: Path, *, stopped: Path | None = None) -> int:
+    """Runs QEMU on this terminal until it ends.
+
+    ``stopped`` is the directory of :func:`i2c_bus_control_args` when they are part of ``cmd``.
+    """
+    with subprocess.Popen(cmd, cwd=cwd) as qemu:
+        try:
+            if stopped:
+                release_with_pull_ups(stopped)
+        except BaseException:
+            # The paused machine never ends by itself.
+            qemu.kill()
+            raise
+        return qemu.wait()
 
 
 def zero2w_qemu_argv(
@@ -69,23 +187,39 @@ def zero2w_qemu_argv(
     ]
 
 
-def build_kernel_img(root: Path) -> Path:
-    """Builds the Zero 2 W kernel and its raw image."""
-    cmd = ["cargo", "build", "-p", "kernel", "--target", TARGET, "--features", "smp"]
-    if os.environ.get("RTOS_KERNEL_RELEASE") == "1":
-        cmd.append("--release")
-    env = dict(os.environ, RTOS_BOARD="rpi-zero2w")
-    subprocess.run(cmd, cwd=root, check=True, env=env)
-    subprocess.run(
-        [sys.executable, str(root / "scripts/qemu-zero2w-boot.py"), "build"],
-        cwd=root,
-        check=True,
-        env=dict(env, NO_BUILD="1"),
-    )
-    img = root / "target" / "zero2w-kernel.img"
-    if not img.is_file():
-        raise SystemExit(f"qemu-zero2w: missing {img}")
-    return img
+def find_objcopy() -> str:
+    env = os.environ.get("OBJCOPY")
+    if env and shutil.which(env):
+        return env
+    sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+    for p in Path(sysroot).joinpath("lib/rustlib").rglob("llvm-objcopy"):
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    for name in ("rust-objcopy", "llvm-objcopy", "aarch64-linux-gnu-objcopy"):
+        found = shutil.which(name)
+        if found:
+            return found
+    raise SystemExit("qemu-zero2w: no objcopy (set OBJCOPY=… or install llvm-tools)")
+
+
+def build_kernel_img(root: Path, *, smp: bool = True) -> Path:
+    """Builds the Zero 2 W kernel and its raw image. ``NO_BUILD=1`` skips cargo."""
+    release = os.environ.get("RTOS_KERNEL_RELEASE") == "1"
+    if os.environ.get("NO_BUILD") != "1":
+        cmd = ["cargo", "build", "-p", "kernel", "--target", TARGET]
+        if smp:
+            cmd += ["--features", "smp"]
+        if release:
+            cmd.append("--release")
+        subprocess.run(cmd, cwd=root, check=True, env=dict(os.environ, RTOS_BOARD="rpi-zero2w"))
+    elf = kernel_elf(root, release=release)
+    if not elf.is_file():
+        raise SystemExit(f"qemu-zero2w: missing ELF {elf}")
+    out = root / "target" / "zero2w-kernel.img"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([find_objcopy(), "--strip-all", "-O", "binary", str(elf), str(out)], check=True)
+    print(f"image: {out} ({out.stat().st_size} bytes)", flush=True)
+    return out
 
 
 def build_usb_initrd(root: Path, out: Path, *, cfgs: dict[str, str] | None = None) -> Path:

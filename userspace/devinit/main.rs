@@ -15,14 +15,7 @@ fn deadline() -> u64 {
     now() + 1_000_000_000
 }
 fn launch(cpu: u8, path: &[u8], arg: u64) -> Result<Pid, u64> {
-    Launch {
-        cpu,
-        priority: 12,
-        policy: Policy::Fifo,
-        held: true,
-        peer: None,
-    }
-    .spawn(path, arg)
+    Launch::held(cpu).spawn(path, arg)
 }
 fn drain(p: Pid) {
     if p == 0 {

@@ -13,14 +13,16 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
     let id = iar & 1023;
     #[cfg(not(board = "rpi4"))]
     let id = iar & 0xffffff;
+    // True when the device event is for a task of this PE.
     #[cfg(all(board = "qemu_virt", feature = "smp"))]
     let device_irq = id == kernel::bsp::gic::uart1::IRQ
         || id == kernel::bsp::gic::virtio0::IRQ
-        || primary::dynamic::usb::owns(id);
+        || primary::dynamic::usb::interrupt(id);
     #[cfg(all(board = "rpi4", feature = "smp"))]
     let device_irq = primary::dynamic::header::lines::interrupt(id);
     #[cfg(all(board = "rpi_zero2w", feature = "smp"))]
-    let device_irq = primary::dynamic::usb::owns(id);
+    let device_irq =
+        primary::dynamic::usb::interrupt(id) || primary::dynamic::header::lines::interrupt(id);
     #[cfg(all(
         any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),
         feature = "smp"
@@ -45,10 +47,6 @@ pub extern "C" fn irq_dispatch_rust(_frame: *mut El1IrqFrame) {
     #[cfg(board = "qemu_virt")]
     if id == kernel::bsp::gic::uart1::IRQ {
         primary::dynamic::driver::interrupt();
-    }
-    #[cfg(all(any(board = "qemu_virt", board = "rpi_zero2w"), feature = "smp"))]
-    if primary::dynamic::usb::owns(id) {
-        primary::dynamic::usb::interrupt();
     }
     #[cfg(all(
         any(board = "qemu_virt", board = "rpi4", board = "rpi_zero2w"),

@@ -5,7 +5,9 @@ import select
 import time
 import os
 
-base = ["./run-bird", "smp=4", "bare=3", "barejob=3:/sbin/bareio"]
+from board import run_bird
+
+base = run_bird("smp=4 bare=3 barejob=3:/sbin/bareio")
 capture = import_module("smp-pair").capture
 out = capture(base + ["dynroot=/sbin/broot"], b"bare: denied + restart + image + heartbeat OK")
 assert "bare: denied + restart + image + heartbeat OK" in out, out[-800:]

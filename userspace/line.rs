@@ -3,6 +3,19 @@
 
 const CAPACITY: usize = 128;
 
+/// Decimal digits of `n`.
+pub fn decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return &buf[i..];
+        }
+    }
+}
+
 /// Text of one line. Text beyond 127 bytes is dropped, the final newline never is.
 pub struct Line {
     buf: [u8; CAPACITY],
@@ -25,17 +38,16 @@ impl Line {
         self
     }
 
-    pub fn dec(self, mut v: u64) -> Self {
-        let mut digits = [0; 20];
-        let mut i = digits.len();
-        loop {
-            i -= 1;
-            digits[i] = b'0' + (v % 10) as u8;
-            v /= 10;
-            if v == 0 {
-                return self.text(&digits[i..]);
-            }
+    pub fn dec(self, v: u64) -> Self {
+        self.text(decimal(v, &mut [0; 20]))
+    }
+
+    /// The low `digits` hex digits of `v`, with leading zeros.
+    pub fn hex(mut self, v: u32, digits: usize) -> Self {
+        for shift in (0..digits).rev().map(|i| 4 * i) {
+            self = self.text(&[b"0123456789abcdef"[(v >> shift & 15) as usize]]);
         }
+        self
     }
 
     /// The line with its newline.
@@ -65,6 +77,15 @@ mod tests {
             line.bytes(),
             b"blocks=16384 err=0 max=18446744073709551615\n"
         );
+    }
+
+    #[test]
+    fn hex_has_a_fixed_width() {
+        let mut line = Line::new(b"in=0x")
+            .hex(0x81, 2)
+            .text(b" sts=0x")
+            .hex(0x00ab_0c0d, 8);
+        assert_eq!(line.bytes(), b"in=0x81 sts=0x00ab0c0d\n");
     }
 
     #[test]

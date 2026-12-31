@@ -131,6 +131,16 @@ impl I2c {
 }
 pub mod controller {
     use super::*;
+    /// BSC registers.
+    pub const CONTROL: u64 = 0;
+    pub const STATUS: u64 = 4;
+    pub const LENGTH: u64 = 8;
+    pub const ADDRESS: u64 = 12;
+    pub const FIFO: u64 = 16;
+    /// Commands of [`line`]: unmask the interrupt line, mask it, read the SDA and SCL levels.
+    pub const ARM: u64 = 0x104;
+    pub const DISARM: u64 = 0x108;
+    pub const LEVELS: u64 = 0x10c;
     pub fn gpio(pin: u64, mode: u64, value: u64) -> Result<u64, u64> {
         invoke(Selector::HEADER_GPIO, pin, mode, value)
     }

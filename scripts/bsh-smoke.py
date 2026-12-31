@@ -5,12 +5,15 @@ import select
 import subprocess
 import time
 
+from board import BOARD, run_bird
+
 isolated = "--isolated" in sys.argv
-args = ["smp=8", "isolated=2", "dedicated=3", "user=bsh"] if isolated else []
+# Without arguments run-bird starts the shell on all cores.
+args = f"{BOARD.reserved} user=bsh" if isolated else ""
 single = "--single" in sys.argv
 if single:
-    args = ["smp=1", "user=bsh"]
-p = subprocess.Popen(["./run-bird", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    args = "smp=1 user=bsh"
+p = subprocess.Popen(run_bird(args), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=subprocess.STDOUT, start_new_session=True)
 
 
@@ -30,11 +33,11 @@ def expect(marker):
 try:
     boot = expect(b"Bird Shell\r\nbsh> ")
     assert boot.count(b"vfsd: /bird/sys + /bird/proc + /bird/dev mounted")==1
-    for cpu in range(0 if single else 8):
+    for cpu in range(0 if single else BOARD.cores):
         role = {2: "isolated", 3: "dedicated"}.get(cpu, "shared") if isolated else "shared"
         if f"smp: CPU{cpu} {role} online".encode() not in boot:
             raise RuntimeError(boot[-1500:])
-    if not single and boot.count(b"affinity OK") != 7:
+    if not single and boot.count(b"affinity OK") != BOARD.cores - 1:
         raise RuntimeError(boot[-1500:])
     cases = [
         (b"cat /bird/proc/self/status", b"Pid: 3\nCPU: 0\nState: waiting-rpc\n"),

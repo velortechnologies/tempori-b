@@ -6,11 +6,13 @@ import signal
 import subprocess
 import time
 
+from board import BOARD, run_bird
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def boot(n, fault):
-    args = ["./run-bird", f"smp={n}", "user=pi-fault" if fault else "user=pi"]
+    args = run_bird(f"smp={n} user={'pi-fault' if fault else 'pi'}")
     if n >= 4:
         args += ["isolated=2", "dedicated=3"]
     text = capture(args, b"] 0: ready")
@@ -61,12 +63,12 @@ if __name__ == "__main__":
         ("smp=2 user=local", "same CPU verified rounds=1000"),
         ("smp=3 user=gone", "peer exit verified"),
         ("smp=3 user=quad", "quad verified rounds=2000"),
-        ("smp=8 isolated=2 dedicated=3 user=quad", "quad verified rounds=2000"),
+        (f"{BOARD.reserved} user=quad", "quad verified rounds=2000"),
         ("smp=4 job=3:/sbin/init", "Hello from userspace! Pi!"),
         ("smp=3 dedicated=1 user=local", "invalid job placement"),
     ]:
-        capture(["./run-bird", *opts.split()], expected.encode())
+        capture(run_bird(opts), expected.encode())
         print(f"{opts}: OK", flush=True)
     for i in range(20):
-        boot((3, 4, 8, 8)[i % 4], (i // 4 + i) % 2 == 1)
+        boot((3, 4, BOARD.cores, BOARD.cores)[i % 4], (i // 4 + i) % 2 == 1)
         print(f"EL0 pair {i+1}/20 OK", flush=True)

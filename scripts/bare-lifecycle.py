@@ -4,7 +4,10 @@ import select
 import subprocess
 import time
 import signal
-p = subprocess.Popen(["./run-bird","smp=4","bare=2-3","barejob=2:/sbin/bareio","barelock=2","user=bsh"],
+
+from board import run_bird
+
+p = subprocess.Popen(run_bird("smp=4 bare=2-3 barejob=2:/sbin/bareio barelock=2 user=bsh"),
     stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
 def until(marker):
     buf=b""

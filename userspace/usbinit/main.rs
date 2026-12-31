@@ -73,18 +73,6 @@ fn deadline() -> u64 {
     now() + 1_000_000_000
 }
 
-fn spawn_held(path: &[u8], cpu: u8, arg: u64) -> Pid {
-    Launch {
-        cpu,
-        priority: 12,
-        policy: Policy::Fifo,
-        held: true,
-        peer: None,
-    }
-    .spawn(path, arg)
-    .unwrap()
-}
-
 fn fail(msg: &[u8], code: u64) -> ! {
     write(msg);
     exit(code)
@@ -265,7 +253,7 @@ impl Supervisor {
         let Some(slot) = self.clients.iter().position(Option::is_none) else {
             return;
         };
-        let pid = spawn_held(BLKREAD, self.cpu, role as u64);
+        let pid = Launch::held(self.cpu).spawn(BLKREAD, role as u64).unwrap();
         let fd = Fd::ipc(pid).unwrap();
         let token = Token(self.next_token);
         self.next_token += 1;
@@ -284,12 +272,11 @@ impl Supervisor {
 
     /// Answers the `OPEN` request of a client.
     fn on_client(&mut self, token: Token, flags: u32) {
-        let found = self
+        let slot = self
             .clients
             .iter()
-            .enumerate()
-            .find_map(|(slot, c)| c.filter(|c| c.token == token).map(|c| (slot, c)));
-        let Some((slot, client)) = found else {
+            .position(|c| c.is_some_and(|c| c.token == token));
+        let Some((slot, client)) = slot.and_then(|slot| Some((slot, self.clients[slot]?))) else {
             return;
         };
         if let Ok(req) = recv(client.pid, now()) {
@@ -449,7 +436,7 @@ pub unsafe extern "C" fn _start(_args: *const u64) -> ! {
         .find(|&n| sys.role(n) == Some(inspect::Role::Shared))
         .unwrap() as u8;
 
-    let usbd = spawn_held(USBD, cpu, 0);
+    let usbd = Launch::held(cpu).spawn(USBD, 0).unwrap();
     grant(usbd, Device::Usb0).unwrap_or_else(|_| fail(b"usbinit: grant Usb0 failed\n", 230));
     assert_eq!(grant(usbd, Device::Usb0), Err(2));
     let supervisor =

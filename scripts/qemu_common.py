@@ -15,6 +15,16 @@ from pathlib import Path
 from typing import NoReturn
 
 
+# Kernel profiles that need two shared cores beside core 0.
+THREE_CORE_USERS = frozenset(
+    f"user={name}"
+    for name in (
+        "dynamic", "aspace", "bird", "proc", "caps", "heap", "heap-fault", "load", "contract",
+        "cycle", "donate", "pi", "pi-fault", "quad", "gone",
+    )
+)
+
+
 def repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
 

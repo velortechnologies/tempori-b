@@ -1,10 +1,13 @@
 """Unit tests for scripts/qemu_zero2w.py (no QEMU needed; `dtc` builds the DTB)."""
 
 import os
+import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,9 +17,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from qemu_zero2w import (  # noqa: E402
     FORBIDDEN,
     build_dtb,
+    cpu_count,
     dma_break_verdict,
     find_forbidden,
+    i2c_bus_control_args,
+    i2c_device_args,
+    i2c_eeprom,
     next_out_toggle,
+    profile_problem,
+    run_machine,
+    set_i2c_pull_ups,
     toggle_problem,
     zero2w_qemu_argv,
 )
@@ -45,6 +55,19 @@ class DtbTest(unittest.TestCase):
 
         self.assertNotIn("dma-ranges", dts)
         self.assertIn("usb@7e980000", dts)
+
+    def test_reserved_memory_leaves_the_top_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dts = decompile(build_dtb(Path(tmp) / "z.dtb", free_pages=48))
+
+        # The GPU of raspi3ap keeps the top 64 MiB of the 512 MiB.
+        self.assertIn(f"reg = <0x00 {hex((448 << 20) - 48 * 4096)}>", dts)
+        self.assertIn("reserved-memory", dts)
+
+    def test_top_pages_can_be_reserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = decompile(build_dtb(Path(tmp) / "z.dtb", reserved_top=2))
+        self.assertIn("reg = <0x1bffe000 0x2000>", re.sub(r"\s+", " ", text))
 
     def test_env_switch_drops_dma_ranges(self):
         with mock.patch.dict(os.environ, {"ZERO_DTS_NO_DMA_RANGES": "1"}):
@@ -160,6 +183,79 @@ class ToggleTest(unittest.TestCase):
 
     def test_trace_without_an_even_transfer_proves_nothing(self):
         self.assertIn("no bulk transfer", toggle_problem(transfer(0, 1) + transfer(1, 1)))
+
+
+class I2cTest(unittest.TestCase):
+    def test_device_registers_hold_their_number_but_the_id(self):
+        data = i2c_eeprom()
+
+        self.assertEqual(len(data), 512)
+        self.assertEqual([data[i] for i in (0, 0x0E, 0x0F, 0x10, 0xFF)], [0, 0x0E, 0x6B, 0x10, 0xFF])
+
+    def test_upper_half_mirrors_the_registers(self):
+        data = i2c_eeprom()
+
+        self.assertEqual(data[256:], data[:256])
+
+    def test_device_sits_on_the_header_bus(self):
+        args = " ".join(i2c_device_args(Path("/x/rom.bin")))
+
+        self.assertIn("bus=i2c-bus.1,address=0x6a", args)
+        self.assertIn("file=/x/rom.bin", args)
+
+    def test_pull_ups_are_set_while_the_cores_are_stopped(self):
+        args = i2c_bus_control_args(Path("/x"))
+
+        self.assertIn("-S", args)
+        self.assertIn("unix:/x/qtest.sock,server=on,wait=off", args)
+
+    def test_pull_ups_raise_both_bus_lines(self):
+        ours, qemu = socket.socketpair()
+        with ours, qemu:
+            qemu.sendall(b"OK\n")
+            set_i2c_pull_ups(ours)
+            self.assertEqual(qemu.recv(64), b"writel 0x3f20001c 0xc\n")
+
+    def test_refused_pull_ups_stop_the_run(self):
+        ours, qemu = socket.socketpair()
+        with ours, qemu:
+            qemu.sendall(b"FAIL Unknown command\n")
+            with self.assertRaises(SystemExit):
+                set_i2c_pull_ups(ours)
+
+    def test_a_failed_release_stops_the_paused_machine(self):
+        start = time.monotonic()
+        with mock.patch("qemu_zero2w.release_with_pull_ups", side_effect=SystemExit("refused")):
+            with self.assertRaisesRegex(SystemExit, "refused"):
+                run_machine(["sleep", "10"], Path.cwd(), stopped=Path("/x"))
+        self.assertLess(time.monotonic() - start, 5)
+
+
+class ProfileTest(unittest.TestCase):
+    def test_counts_the_requested_cores(self):
+        self.assertEqual(cpu_count([]), 1)
+        self.assertEqual(cpu_count(["user=bsh", "smp=4"]), 4)
+
+    def test_accepts_the_profiles_without_virtual_devices(self):
+        for line in ("smp=4 user=bsh", "smp=1 user=bsh", "smp=4 isolated=2 user=dynamic", "smp=2 user=usb", "user=bsh", ""):
+            self.assertIsNone(profile_problem(line.split()), line)
+
+    def test_rejects_more_cores_than_the_board_has(self):
+        for word in ("smp=5", "smp=0", "smp=probe", "smp="):
+            self.assertIn("smp=1..4", profile_problem([word]), word)
+
+    def test_rejects_profiles_that_need_devices_of_virt(self):
+        for word in ("user=net", "user=nettest", "user=unified", "user=drivers", "drivers=virt"):
+            self.assertIn(word, profile_problem(["smp=4", word]), word)
+
+    def test_rejects_a_profile_with_too_few_cores(self):
+        for line, cores in (
+            ("user=usb", 2),
+            ("smp=1 dynroot=/sbin/i2ccheck", 2),
+            ("job=1:/sbin/init", 2),
+            ("smp=2 user=dynamic", 3),
+        ):
+            self.assertIn(f"smp={cores}..4", profile_problem(line.split()) or "", line)
 
 
 if __name__ == "__main__":

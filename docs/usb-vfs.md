@@ -151,9 +151,7 @@ vfsd asks `usbinit` for the values through the bootctl bridge:
 - There is one node, `sda`. A second disk waits until the first one leaves.
 - LBA is 32-bit (READ(10) and WRITE(10)): 2 TiB with 512-byte blocks.
 - The tree shows the storage device only. Hub nodes and port status text are not published.
-- Zero has no shell in its initrd. `just test-zero2w-usb-bot` checks its
-  registry and peer. `just test-usb-vfs` runs the shell checks on `virt` only.
-  `just test-usb-hotplug` covers unplug and replug on both.
+- `just test-usb-vfs` and `just test-usb-hotplug` cover `virt` and the Zero 2 W.
 - `usbd` is the storage class driver. It is a module, not a separate
   `usb-storage` process. See [`usb-usbd.md`](usb-usbd.md).
 

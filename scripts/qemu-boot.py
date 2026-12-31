@@ -31,12 +31,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from qemu_common import (
-    find_qemu,
-    kernel_elf,
-    qemu_machine,
-    repo_root,
-)
+from qemu_common import THREE_CORE_USERS, find_qemu, kernel_elf, qemu_machine, repo_root
 
 _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
@@ -81,7 +76,7 @@ def main() -> int:
     if network and (count=="probe" or cpus<2 or uart1 or usb_user or any(w.startswith(("mode=", "dynroot=")) for w in words)):
         raise SystemExit("use smp=2..8 user=net or user=nettest")
     users = [w for w in words if w.startswith("user=")]
-    if any(w in ("user=dynamic", "user=aspace", "user=bird", "user=proc", "user=caps", "user=heap", "user=heap-fault", "user=load", "user=contract", "user=cycle", "user=donate", "user=pi", "user=pi-fault", "user=quad", "user=gone") for w in users):
+    if THREE_CORE_USERS.intersection(users):
         if cpus < 3 or len(users) != 1 or any(w.startswith("mode=") for w in words):
             raise SystemExit("use ./run-bird smp=3..8 user=pi or user=pi-fault without mode=")
     jobs = [w for w in words if w.startswith("job=")]

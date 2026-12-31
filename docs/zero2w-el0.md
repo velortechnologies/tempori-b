@@ -1,8 +1,7 @@
 # Zero 2 W · smallest EL0 + initrd path
 
-**BROKEN / incomplete board support.** The raspi3ap DWC2 smoke test is an
-emulation fixture. Generic bpoll IRQ descriptors are unavailable on this
-target. Board validation and IRQ integration are outstanding.
+**BROKEN on hardware: no boot on a physical board is verified.** All checks run on
+QEMU `raspi3ap`. For the shell on four cores see [`zero2w.md`](zero2w.md#userspace-on-four-cores).
 
 Goal: run a tiny EL0 `_start` on `RTOS_BOARD=rpi-zero2w` under QEMU
 `raspi3ap` that prints `zero-el0: hello` on UART. This is the gate before
@@ -91,7 +90,7 @@ BOT: `scripts/qemu-zero2w-usb-bot.py`.
 bulk), the Bulk-Only probe and `/bird/dev/sda`. The peer `blkread` reads and
 writes blocks (see [`usb-vfs.md`](usb-vfs.md)). The script boots with a read-only and
 with a writable medium and compares the disk image. Completions wait for the DWC2 IRQ
-(ARMCTRL GPU IRQ 9, routed to the `usbd` core).
+(ARMCTRL GPU IRQ 9).
 
-Limits: the initrd has no shell, so the shell checks run on `virt`. BOT behind
-a hub needs DWC2 split transactions and is out of scope.
+Limits: these initrds have no shell. `./run-bird --zero2w` builds the one with the shell.
+BOT behind a hub needs DWC2 split transactions and is out of scope.

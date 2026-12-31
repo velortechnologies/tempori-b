@@ -1,11 +1,6 @@
 #![no_std]
 #![no_main]
 use tempori::{exit, header::controller::*, process::now};
-const CONTROL: u64 = 0;
-const STATUS: u64 = 4;
-const LENGTH: u64 = 8;
-const ADDRESS: u64 = 12;
-const FIFO: u64 = 16;
 fn clear() -> Result<(), u64> {
     write(CONTROL, 0x30)?;
     write(STATUS, 0x302)
@@ -34,7 +29,7 @@ fn recover() -> Result<(), u64> {
         write(0x110, 0)?;
         pause();
         for _ in 0..9 {
-            let levels = line(0x10c)?;
+            let levels = line(LEVELS)?;
             if levels & 2 == 0 {
                 return Err(6);
             }
@@ -46,14 +41,14 @@ fn recover() -> Result<(), u64> {
             write(0x110, 0)?;
             pause();
         }
-        if line(0x10c)? != 3 {
+        if line(LEVELS)? != 3 {
             return Err(6);
         }
         for mask in [2, 3, 1, 0] {
             write(0x110, mask)?;
             pause();
         }
-        if line(0x10c)? != 3 {
+        if line(LEVELS)? != 3 {
             return Err(6);
         }
         Ok(())
@@ -63,13 +58,13 @@ fn recover() -> Result<(), u64> {
 }
 fn transaction(addr: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), u64> {
     clear()?;
-    if line(0x10c)? != 3 {
+    if line(LEVELS)? != 3 {
         recover()?
     }
     write(ADDRESS, addr as u64)?;
     let end = now() + 20_000_000;
     let combined = !tx.is_empty() && !rx.is_empty();
-    line(0x104)?;
+    line(ARM)?;
     if !tx.is_empty() {
         write(LENGTH, tx.len() as u64)?;
         if combined {
@@ -90,7 +85,7 @@ fn transaction(addr: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), u64> {
         write(LENGTH, rx.len() as u64)?;
         write(CONTROL, 0x8181)?;
         if combined {
-            line(0x104)?;
+            line(ARM)?;
         }
     }
     if irq(end)? & 2 == 0 {
@@ -118,9 +113,9 @@ fn handle(r: u64) -> Result<u64, u64> {
 }
 fn transfer(r: u64) -> Result<u64, u64> {
     let v = handle(r);
-    line(0x108)?;
+    line(DISARM)?;
     clear()?;
-    if v == Err(6) && line(0x10c)? != 3 {
+    if v == Err(6) && line(LEVELS)? != 3 {
         recover()?
     }
     v
