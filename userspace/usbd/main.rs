@@ -1,5 +1,5 @@
 //! EL0 USB host daemon (`usbd`). Owns the Host Controller backend, enumerates the bus,
-//! registers `/bird/dev/sda` with the supervisor and serves block reads.
+//! registers `/bird/dev/sda` with the supervisor while a disk is present and serves its blocks.
 //!
 //! # Grant path (supervisor, before resume)
 //!
@@ -17,18 +17,18 @@
 
 mod dwc2;
 mod enumerate;
+mod host;
 mod irq;
 mod log;
 mod service;
-mod transport;
 mod xhci;
 
 use dwc2::Dwc2;
+use host::StorageHost;
 use log::write_dec;
 use tempori::driver::{USB_POOL_PAGES, UsbBackend, UsbHost};
 use tempori::shm::{Access, create};
 use tempori::{exit, write};
-use transport::{Dwc2Bulk, XhciBulk};
 use xhci::Xhci;
 
 /// Private DMA pool → map → [`UsbHost::bind`] (map required for `dma_owner`).
@@ -65,26 +65,8 @@ fn run() -> Result<(), u64> {
             write_dec(regs.len() as u32);
             write(b"\n");
             match host.backend() {
-                UsbBackend::XhciPci => {
-                    let mut hc = Xhci::bring_up(host, regs, pool_va)?;
-                    let Some(storage) = hc.storage() else {
-                        service::no_device();
-                        return Ok(());
-                    };
-                    service::serve(XhciBulk::new(&mut hc), storage)?;
-                }
-                UsbBackend::Dwc2 => {
-                    let mut hc = match Dwc2::bring_up(host, regs, pool_va) {
-                        Ok(hc) => hc,
-                        Err(e) => {
-                            write(b"usbd: dwc2 bring_up failed\n");
-                            service::no_device();
-                            return Err(e);
-                        }
-                    };
-                    let storage = hc.storage().ok_or(6u64)?;
-                    service::serve(Dwc2Bulk::new(&mut hc), storage)?;
-                }
+                UsbBackend::XhciPci => serve(Xhci::bring_up(host, regs, pool_va))?,
+                UsbBackend::Dwc2 => serve(Dwc2::bring_up(host, regs, pool_va))?,
             }
         }
         Err(e) => {
@@ -94,6 +76,17 @@ fn run() -> Result<(), u64> {
     }
 
     Ok(())
+}
+
+fn serve<H: StorageHost>(host: Result<H, u64>) -> Result<(), u64> {
+    match host {
+        Ok(mut host) => service::run(&mut host),
+        Err(e) => {
+            write(b"usbd: controller bring-up failed\n");
+            service::no_device();
+            Err(e)
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

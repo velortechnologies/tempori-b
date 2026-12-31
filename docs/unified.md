@@ -22,7 +22,10 @@ messages, not for gateway ARP. No network cable is required. An init error
 prints a recovery notice. Ctrl+D drains the service group, reaps children
 and verifies page balance on clean shutdown. No persistent storage or
 hardware deployment. The console uses a synchronous bounded CPU0 bridge
-(5 s spin deadline, one outstanding request; timeout closes the bridge).
+(5 s spin deadline, one outstanding request). A request that init did not take
+before the deadline is withdrawn and never runs. A request that init took can
+still finish later: its reply is discarded, and the next request waits for it
+inside its own 5 s. The bridge serves requests again after a timeout.
 The manager and driver sleep on events. This is not a fully scheduled shell.
 
 ## Policy and authority
@@ -54,3 +57,5 @@ Run python3 scripts/unified-smoke.py. The optional test fixture injects
 one EL0 exception in beacon only in a test build, then checks that its PID
 changes while the stack survives. The normal cases check UDP during shell
 commands, repeated network restart, status and teardown on 2/3/8 CPUs.
+The slow case (argument slow runs it alone) builds init with replies that take
+6 s. It checks the next command and the shutdown after each kind of timeout.

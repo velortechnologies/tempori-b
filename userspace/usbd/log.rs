@@ -2,6 +2,7 @@
 
 use tempori::write;
 use tempori_usb::descriptor::MsdInterface;
+use tempori_usb::msc::{Error, XferError};
 
 /// Writes `v` as eight lowercase hex digits.
 pub fn write_hex8(v: u32) {
@@ -43,6 +44,26 @@ pub fn write_msd(msd: &MsdInterface) {
     write_hex2(msd.bulk_out.address);
     write(b" mps=");
     write_dec(u32::from(msd.bulk_in.max_packet));
+    write(b"\n");
+}
+
+/// Prints the name of a storage error.
+pub fn log_msc_error(e: Error) {
+    write(b"usbd: msc error ");
+    let name: &[u8] = match e {
+        Error::Transport(XferError::Stall) => b"transport-stall",
+        Error::Transport(XferError::Timeout) => b"transport-timeout",
+        Error::Transport(XferError::Device) => b"transport-device",
+        Error::InvalidCsw => b"invalid-csw",
+        Error::PhaseError => b"phase-error",
+        Error::Check(_) => b"check-condition",
+        Error::NotReady => b"not-ready",
+        Error::BadLength => b"bad-length",
+        Error::OutOfRange => b"out-of-range",
+        Error::Protected => b"protected",
+        Error::ShortTransfer => b"short-transfer",
+    };
+    write(name);
     write(b"\n");
 }
 

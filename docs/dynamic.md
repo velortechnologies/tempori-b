@@ -83,7 +83,9 @@ QEMU validates semantics, not latency on silicon.
 
 Dynamic SVC 118 / wait_any([Option<Pid>;2], signal_mask, Interrupt, deadline)
 returns non-consuming readiness: 1/2 inbox, 4 signal, 8 owned device IRQ,
-16/32 peer gone during wait. NONE = u64::MAX. PID generations and channel
+16/32 peer gone during wait. NONE = u64::MAX. The interrupt argument names a
+line (1 VirtIO, 2 UART, 6 USB). A wait without the lease of that device
+returns error 8, an unknown line returns error 3. PID generations and channel
 access are checked on entry. A peer lost before entry can return error 3.
 Timeout 6. Recheck by recv, poll_signal or device wait. No priority donation
 for multiplexed waits. Single-peer waits retain donation.

@@ -15,6 +15,8 @@ pub use fdt::{
     DmaRange, IntxMap, PciHost, VirtRam, dma_range, pci_host, pci_intx_map, pci_intx_spi, virt_ram,
 };
 #[cfg(any(test, feature = "smp"))]
+pub mod bridge;
+#[cfg(any(test, feature = "smp"))]
 pub mod caps;
 pub mod ipc;
 #[cfg(any(test, feature = "smp"))]

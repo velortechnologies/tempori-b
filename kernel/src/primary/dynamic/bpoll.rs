@@ -23,6 +23,8 @@ enum Kind {
     Bare(usize),
     Tcp(u64, u64),
     Udp(u64, u64),
+    /// Requests of the boot shell and child exits, the wake sources of `CONSOLE_NEXT`.
+    Console,
 }
 #[derive(Clone, Copy)]
 struct Entry {
@@ -188,6 +190,7 @@ impl Table {
             Kind::Bare(cpu) => bare_client::level(i, cpu).unwrap_or(ERR | HUP),
             Kind::Tcp(h, id) => shm::tcp_level(i, h, id).unwrap_or(ERR | HUP),
             Kind::Udp(h, lane) => shm::udp_level(i, h, lane).unwrap_or(ERR | HUP),
+            Kind::Console => u64::from(console::ready()) * R,
         }
     }
     fn scan(
@@ -235,23 +238,14 @@ impl Table {
         Ok((n, until))
     }
 }
-fn irq_ok(i: usize, line: u64) -> bool {
-    // No generic IRQ FD grant on Zero yet. USB uses its own wait/ack lease.
-    #[cfg(board = "rpi_zero2w")]
-    {
-        let _ = (i, line);
-        false
-    }
-    #[cfg(board = "qemu_virt")]
+/// Indicates whether task `i` may wait for interrupt `line`: it leads the process that owns the
+/// device lease of the line.
+pub(super) fn irq_ok(i: usize, line: u64) -> bool {
+    #[cfg(any(board = "qemu_virt", board = "rpi_zero2w"))]
     {
         leader(i)
-            && matches!(line, 1 | 2)
-            && driver::device(DIR[i].pid.load(Acquire))
-                == Some(if line == 1 {
-                    kernel::driver_policy::VIRTIO
-                } else {
-                    kernel::driver_policy::UART
-                })
+            && kernel::driver_policy::line_device(line)
+                .is_some_and(|dev| driver::device(DIR[i].pid.load(Acquire)) == Some(dev))
     }
     #[cfg(board = "rpi4")]
     {
@@ -338,6 +332,7 @@ pub(super) fn call(i: usize, op: u64, a: u64, b: u64, c: u64) -> Res {
                 8 if bare_client::level(i, b as usize).is_some() => (Kind::Bare(b as usize), tid),
                 10 if shm::tcp_level(i, b, c).is_some() => (Kind::Tcp(b, c), tid),
                 9 if shm::udp_level(i, b, c).is_some() => (Kind::Udp(b, c), tid),
+                11 if console::serves(i) => (Kind::Console, tid),
                 _ => return Err(8),
             };
             return t.add(k, owner);
@@ -490,6 +485,7 @@ pub(crate) fn inspect(op: u64, p: u64, key: u64, out: &mut [u8; 256]) -> Result<
                 Kind::Bare(_) => b"bare",
                 Kind::Tcp(..) => b"socket:tcp",
                 Kind::Udp(..) => b"socket:udp",
+                Kind::Console => b"console",
                 Kind::Empty => return Err(-2),
             };
             out[..label.len()].copy_from_slice(label);

@@ -32,6 +32,11 @@ fn drain(p: &mut Pid) -> Result<(), u64> {
     }
     Ok(())
 }
+/// Outlasts the 5 s wait of the kernel console bridge.
+#[cfg(slow_console)]
+fn stall() {
+    sleep_until(now() + 6_000_000_000)
+}
 struct Services {
     p: [Pid; 6],
     cpu: u8,
@@ -146,7 +151,17 @@ pub extern "C" fn _start() -> ! {
             }
             _ => 3,
         };
+        // Hold a claimed request: the boot START and `enable beacon`.
+        #[cfg(slow_console)]
+        if matches!(cmd, 1 | 3) {
+            stall()
+        }
         bootctl::reply(result).unwrap();
+        // Leave the next request unclaimed: after `enable net`.
+        #[cfg(slow_console)]
+        if cmd == 2 {
+            stall()
+        }
     }
 }
 #[panic_handler]

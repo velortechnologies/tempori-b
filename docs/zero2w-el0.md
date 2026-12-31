@@ -88,8 +88,9 @@ BOT: `scripts/qemu-zero2w-usb-bot.py`.
 `user=usb` from `-append`, `usb-storage` on `usb-bus.0`).
 
 `just test-zero2w-usb-bot` adds the DWC2 host channels (port reset, control,
-bulk), the Bulk-Only probe and `/bird/dev/sda`. The peer `blkread` reads LBA 0
-and prints `blkread: /bird/dev/sda lba0 OK`. Completions wait for the DWC2 IRQ
+bulk), the Bulk-Only probe and `/bird/dev/sda`. The peer `blkread` reads and
+writes blocks (see [`usb-vfs.md`](usb-vfs.md)). The script boots with a read-only and
+with a writable medium and compares the disk image. Completions wait for the DWC2 IRQ
 (ARMCTRL GPU IRQ 9, routed to the `usbd` core).
 
 Limits: the initrd has no shell, so the shell checks run on `virt`. BOT behind

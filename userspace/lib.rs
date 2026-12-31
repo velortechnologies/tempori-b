@@ -11,6 +11,8 @@ pub use abi::*;
 #[path = "netd/ether.rs"]
 mod ether;
 #[cfg(test)]
+mod line;
+#[cfg(test)]
 mod link;
 
 #[cfg(test)]
@@ -18,6 +20,9 @@ mod socket;
 
 #[cfg(test)]
 mod bare;
+
+#[cfg(test)]
+mod block;
 
 #[cfg(test)]
 mod devfs;

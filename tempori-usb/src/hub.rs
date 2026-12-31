@@ -133,6 +133,20 @@ impl PortStatus {
         self.w_port_change & port_change::C_RESET != 0
     }
 
+    /// Features to clear so that the hub stops reporting this change.
+    pub fn change_features(&self) -> impl Iterator<Item = PortFeature> + use<> {
+        let change = self.w_port_change;
+        [
+            (port_change::C_CONNECTION, PortFeature::CConnection),
+            (port_change::C_ENABLE, PortFeature::CEnable),
+            (port_change::C_SUSPEND, PortFeature::CSuspend),
+            (port_change::C_OVER_CURRENT, PortFeature::COverCurrent),
+            (port_change::C_RESET, PortFeature::CReset),
+        ]
+        .into_iter()
+        .filter_map(move |(bit, feature)| (change & bit != 0).then_some(feature))
+    }
+
     pub fn powered(&self) -> bool {
         self.w_port_status & port_status::POWER != 0
     }
@@ -147,6 +161,12 @@ impl PortStatus {
             1 // Full-speed
         }
     }
+}
+
+/// Byte count of the status change report: bit 0 is the hub, bit `n` is port `n`
+/// (USB 2.0 §11.12.4).
+pub const fn status_change_len(ports: u8) -> usize {
+    ports as usize / 8 + 1
 }
 
 /// Builds the xHCI Slot Context route string for a hub port path (xHCI §8.9).
@@ -170,7 +190,7 @@ pub fn route_string(path: &[u8]) -> Option<u32> {
 mod test {
     use super::{
         CLASS_HUB, DESCRIPTOR_TYPE_HUB, HubDescriptor, HubRequest, PortFeature, PortStatus,
-        port_change, port_status, route_string,
+        port_change, port_status, route_string, status_change_len,
     };
 
     #[test]
@@ -223,5 +243,25 @@ mod test {
         assert_eq!(route_string(&[0]), None);
         assert_eq!(route_string(&[16]), None);
         assert_eq!(route_string(&[1, 1, 1, 1, 1, 1]), None);
+    }
+
+    #[test]
+    fn status_change_report_covers_the_hub_and_every_port() {
+        assert_eq!([1, 7, 8, 15].map(status_change_len), [1, 1, 2, 2]);
+    }
+
+    #[test]
+    fn change_features_match_the_change_bits() {
+        let st = PortStatus::decode(&[0, 0, 0b1_0011, 0]);
+
+        assert!(st.change_features().eq([
+            PortFeature::CConnection,
+            PortFeature::CEnable,
+            PortFeature::CReset,
+        ]));
+        assert_eq!(
+            PortStatus::decode(&[3, 1, 0, 0]).change_features().count(),
+            0
+        );
     }
 }

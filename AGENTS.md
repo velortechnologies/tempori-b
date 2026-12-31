@@ -28,7 +28,7 @@ tithe is **small modules, explicit invariants, verified output** — not cargo-c
 - QEMU smoke (boot banner + `CurrentEL=1` + multiple `A`/`B` thread lines): `just test` or
   `python3 scripts/qemu-smoke.py`
 - Interactive boot (serial on stdio): `just boot-debug` / `just boot` (release), optional args → QEMU `-append` (e.g. `just boot-debug mode=test-timer`), or `python3 scripts/qemu-boot.py …`
-- USB host QEMU: `just test-usb` / `just test-usb-e2e`; guest `just test-usb-guest` (virt direct + hub, Zero DWC2 BOT, then `just test-usb-vfs`: `/bird/dev/sda` read by peer `blkread`) on `virt`+`qemu-xhci`; Zero BOT alone `just test-zero2w-usb-bot` — see `docs/usb.md`.
+- USB host QEMU: `just test-usb` / `just test-usb-e2e`; guest `just test-usb-guest` (virt direct + hub, Zero DWC2 BOT, then `just test-usb-vfs`: `/bird/dev/sda` read by peer `blkread`, then `just test-usb-hotplug`: unplug and replug) on `virt`+`qemu-xhci`; Zero BOT alone `just test-zero2w-usb-bot` — see `docs/usb.md`.
 - Allocate new SVC selectors via docs/syscalls.md and abi/syscalls.rs, never a new literal in the legacy range.
 - Zero 2 W **BROKEN** (`RTOS_BOARD=rpi-zero2w`): `just test-zero2w` / `just test-zero2w-el0` / `just test-zero2w-usb-el0` — HAL + EL0 + Usb0 Dwc2; boots with DTB + `-initrd` + `-append` (`docs/zero2w.md`, `docs/zero2w-el0.md`).
 - Release boot: `just boot-release` (sets `RTOS_KERNEL_RELEASE=1` for `qemu-boot.py`)

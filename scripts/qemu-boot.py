@@ -13,6 +13,8 @@ Env:
   RTOS_KERNEL_RELEASE=1 — `cargo build --release` and run `target/.../release/kernel`
   USB_XHCI=1 — attach ``qemu-xhci`` + ``usb-storage`` (opt-in; default boot unchanged)
   USB_NO_STORAGE=1 — attach the controller only (no ``usb-storage``)
+  USB_QMP=path — QMP server on this unix socket (``qemu_usb.Qmp`` plugs and unplugs devices)
+  USB_TRACE=path — log the xHCI slot commands of the guest
   USB_HUB=1 / USB_IMAGE / USB_RW=1 — same knobs as ``scripts/qemu_usb.py`` when USB_XHCI is set
 
 CLI (consumed, not passed to ``-append``):
@@ -190,6 +192,12 @@ def main() -> int:
                 storage=not _env_flag("USB_NO_STORAGE"),
             )
         )
+        qmp = os.environ.get("USB_QMP")
+        if qmp:
+            cmd.extend(["-qmp", f"unix:{qmp},server=on,wait=off"])
+        trace = os.environ.get("USB_TRACE")
+        if trace:
+            cmd.extend(["-trace", "enable=usb_xhci_slot_*", "-D", trace])
     if uart1:
         cmd.extend(["-serial","mon:stdio","-serial",os.environ.get("TEMPORI_UART1","null")])
     append = " ".join(words).strip()

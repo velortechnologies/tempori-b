@@ -56,7 +56,7 @@ DTB. See [`docs/zero2w-el0.md`](zero2w-el0.md) (`just test-zero2w-el0` →
 `zero-el0: hello`).
 
 **EL0 `usbinit` / `usbd` / `Usb0`:** `just test-zero2w-usb-bot` runs the DWC2
-host channels, reads LBA 0 through `/bird/dev/sda` and checks it in `blkread`.
+host channels, reads and writes `/bird/dev/sda` through `blkread` and compares the disk image.
 The DWC2 IRQ is ARMCTRL GPU IRQ 9, routed to the `usbd` core. See
 [`docs/usb-leases.md`](usb-leases.md). The Zero initrd has no shell, so the shell
 checks run on `virt` only (`just test-usb-vfs`).

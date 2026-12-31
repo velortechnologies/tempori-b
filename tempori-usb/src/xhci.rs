@@ -107,6 +107,7 @@ pub mod ep_type {
     pub const BULK_OUT: u32 = 2;
     pub const CONTROL: u32 = 4;
     pub const BULK_IN: u32 = 6;
+    pub const INTERRUPT_IN: u32 = 7;
 }
 
 /// One 16-byte TRB (little-endian fields as four dwords).
@@ -163,6 +164,13 @@ impl Trb {
             ctrl |= 1;
         }
         t.d3 = ctrl;
+        t
+    }
+
+    /// Disable Slot: frees `slot_id` and ends all its transfers (xHCI §4.6.4).
+    pub fn disable_slot(slot_id: u8, cycle: bool) -> Self {
+        let mut t = Self::zero();
+        t.d3 = (trb_type::DISABLE_SLOT << 10) | u32::from(slot_id) << 24 | u32::from(cycle);
         t
     }
 
@@ -334,6 +342,11 @@ impl Trb {
         ((self.d3 >> 24) & 0xff) as u8
     }
 
+    /// Endpoint ID (device context index) of a Transfer Event.
+    pub fn endpoint_id(&self) -> u8 {
+        (self.d3 >> 16 & 0x1f) as u8
+    }
+
     pub fn encode(self) -> [u8; TRB_SIZE] {
         let mut b = [0u8; TRB_SIZE];
         b[0..4].copy_from_slice(&self.d0.to_le_bytes());
@@ -418,6 +431,8 @@ pub mod pool {
     pub const DEV_CTX2_OFF: usize = 0xA000;
     /// Second EP0 transfer ring (device behind hub).
     pub const EP0_RING2_OFF: usize = 0xB000;
+    /// Transfer ring of the hub status change endpoint.
+    pub const HUB_STATUS_RING_OFF: usize = 0xC000;
 }
 
 /// Intra-page offsets inside [`pool::XFER_BUF_OFF`].
@@ -429,6 +444,8 @@ pub mod xfer_off {
     /// Control transfer data (up to [`CTRL_LEN`] bytes).
     pub const CTRL: usize = 128;
     pub const CTRL_LEN: usize = 512;
+    /// Status change report of the hub.
+    pub const HUB_STATUS: usize = CTRL + CTRL_LEN;
     /// Bulk data bounce area (up to [`DATA_LEN`] bytes).
     pub const DATA: usize = 1024;
     pub const DATA_LEN: usize = 3072;
@@ -497,12 +514,61 @@ pub fn dci(ep_num: u8, dir_in: bool) -> u8 {
     }
 }
 
+/// Endpoint Context Interval of an interrupt endpoint (xHCI §6.2.3.6).
+///
+/// `speed` is the port speed ID. Full and low speed give `bInterval` in frames of 1 ms, the
+/// faster speeds give the exponent plus one.
+pub fn interrupt_interval(speed: u32, b_interval: u8) -> u32 {
+    match speed {
+        1 | 2 => (u32::from(b_interval.max(1)) * 8).ilog2(),
+        _ => u32::from(b_interval.clamp(1, 16)) - 1,
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::{
-        ErstEntry, Trb, cap_length, context_size_64, dci, max_ports, max_slots, trb_cc, trb_type,
-        xecp_offset,
+        ErstEntry, Trb, cap_length, context_size_64, dci, interrupt_interval, max_ports, max_slots,
+        trb_cc, trb_type, xecp_offset,
     };
+
+    #[test]
+    fn disable_slot_trb() {
+        let t = Trb::disable_slot(5, true);
+
+        assert_eq!(t.trb_type(), trb_type::DISABLE_SLOT);
+        assert_eq!(t.slot_id(), 5);
+        assert!(t.cycle());
+    }
+
+    #[test]
+    fn transfer_event_names_its_endpoint() {
+        let mut t = Trb::zero();
+        t.d3 = (trb_type::TRANSFER_EVENT << 10) | (3 << 16) | (7 << 24);
+
+        assert_eq!((t.slot_id(), t.endpoint_id()), (7, 3));
+    }
+
+    /// xHCI Table 6-12: the period is `2^interval * 125 us`.
+    #[test]
+    fn interrupt_interval_by_speed() {
+        for (speed, b_interval, want) in [
+            (1, 1, 3),
+            (2, 10, 6),
+            (1, 255, 10),
+            (1, 0, 3),
+            (3, 12, 11),
+            (4, 1, 0),
+            (3, 0, 0),
+            (3, 200, 15),
+        ] {
+            assert_eq!(
+                interrupt_interval(speed, b_interval),
+                want,
+                "{speed} {b_interval}"
+            );
+        }
+    }
 
     #[test]
     fn trb_link_layout() {

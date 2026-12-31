@@ -26,11 +26,11 @@ def _rlib(root: Path, name: str, src: str, out: Path, *, deny_warnings: bool, ex
     return lib
 
 
-def build_userspace(root: Path, out: Path, apps: list[str], *, warnings_as_errors: set[str]) -> None:
+def build_userspace(root: Path, out: Path, apps: list[str], *, warnings_as_errors: set[str], cfgs: dict[str, str] | None = None) -> None:
     """Build ``libtempori.rlib``, ``libtempori_usb.rlib`` and each app into ``out/<app>``.
 
     Apps named in ``warnings_as_errors`` compile with ``-D warnings``. The USB
-    apps also link ``tempori_usb``.
+    apps also link ``tempori_usb``. ``cfgs`` maps an app to its ``--cfg`` option.
     """
     tempori = _rlib(root, "tempori", "userspace/lib.rs", out, deny_warnings=False, externs={})
     usb = _rlib(root, "tempori_usb", "tempori-usb/src/lib.rs", out, deny_warnings=True, externs={})
@@ -46,6 +46,8 @@ def build_userspace(root: Path, out: Path, apps: list[str], *, warnings_as_error
         ]
         if app in USB_APPS:
             cmd += [f"-Ldependency={out}", f"--extern=tempori_usb={usb}"]
+        if cfgs and app in cfgs:
+            cmd += ["--cfg", cfgs[app]]
         cmd += [f"userspace/{app}/main.rs", "-o", str(out / app)]
         subprocess.run(cmd, cwd=root, check=True)
 
